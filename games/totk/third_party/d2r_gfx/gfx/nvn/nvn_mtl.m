@@ -14498,6 +14498,7 @@ static double g_ui_xs = 1;
 static int ui_mat_on(void) { return g_ui_moff != 0 || g_ui_xs != 1; }
 static __strong id<MTLTexture> g_flash_hdr_source;   // diagnostic: tone-map input (may be reused later in the frame)
 static __strong id<MTLTexture> g_flash_tonemap_target; // diagnostic: tone-map output, before FXAA
+static pthread_mutex_t g_flash_hdr_mu = PTHREAD_MUTEX_INITIALIZER;
 static int ui_mat_ok(void) { const p_bind_buf *u = &S.ubo[0][0]; void *mb; uint64_t mo; return u->addr && u->size >= 64 && u->size <= 4096 && !pend_hits(u->addr, u->size) && mtl_addr(u->addr, u->size, &mb, &mo); }
 /* zeldaVR: the head bone scaled to nothing (user 2026-10-30: "头骨缩到 0 能关闭洞吗", "按建议 都做"; VRChat's head chop): hiding
    the head's meshes leaves the neck open where the body's mesh meets them. Instead the player's meshes are drawn with the
@@ -15717,8 +15718,10 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
         enc_r_args((id<MTL4RenderCommandEncoder>)en,MTLRenderStageFragment,b.gpuAddress+off,30);
     }
     if (!sh->ae) return 1;
-    if (nvn_stage == 1 && !strncmp(sh->key, "0ac9a54938974396", 16) && getenv("DM_NVN_FLASHHDR") && R.rt.n && R.rt.color[0])
-        g_flash_tonemap_target = tex_mtl(R.rt.color[0]);
+    if (nvn_stage == 1 && TOTK_DIAG_COMPOSE(sh) && getenv("DM_NVN_FLASHHDR") && R.rt.n && R.rt.color[0]) {
+        id<MTLTexture> t = tex_mtl(R.rt.color[0]);
+        pthread_mutex_lock(&g_flash_hdr_mu); g_flash_tonemap_target = t; pthread_mutex_unlock(&g_flash_hdr_mu);
+    }
     uint64_t slots[NVN_REFL_MAXB] = {0};
     args_sync_dirty();
     static int ab_noreuse = -1; if (ab_noreuse < 0) ab_noreuse = getenv("DM_NVN_AB_NOREUSE") != NULL;   // TOTK diagnostic: never reuse a shader's argument buffer within a pass
@@ -15898,7 +15901,9 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
         } else if (b->kind == NVN_RB_TEX) {
             int tid = reg < 128 ? (int)(S.tex[nvn_stage][reg] & 0xfffff) : 0;
             void *tv = NULL; uint64_t trid = tid ? tex_fast_rid(tid, &tv) : 0; __unsafe_unretained id<MTLTexture> t = (__bridge id<MTLTexture>)tv;
-            if (nvn_stage == 1 && reg == 0 && !strncmp(sh->key, "0ac9a54938974396", 16) && getenv("DM_NVN_FLASHHDR")) g_flash_hdr_source = t;
+            if (nvn_stage == 1 && reg == 0 && TOTK_DIAG_COMPOSE(sh) && getenv("DM_NVN_FLASHHDR")) {
+                pthread_mutex_lock(&g_flash_hdr_mu); g_flash_hdr_source = t; pthread_mutex_unlock(&g_flash_hdr_mu);
+            }
             if (g_eye_pass == 1 && g_eseg_n && t && tid < g_ntreg) eseg_tex(EKEY(&g_treg[tid].t));   // stereo replay: what this segment samples
             if (t && tid < g_ntreg) use_rec("tex", (uint64_t)g_treg[tid].t.mem, g_treg[tid].t.L.size, tid, &g_treg[tid].t);
             if (t && passdump() && tid < g_ntreg) PD("R %llu st%d ser=%llu mem=%p sz=%llu", g_stat_pass, nvn_stage, g_treg[tid].t.serial, (void *)g_treg[tid].t.mem, (unsigned long long)g_treg[tid].t.L.size);
@@ -20255,8 +20260,15 @@ static int easu_site(__unsafe_unretained NvShader *fs, id<MTLTexture> *src_out, 
      * highlights above 1, so request HDR processing. Exact-shader GPU probe:
      * scripts/upscale_color_probe.m (RGB/HDR + deliberately missing gain).
      * Both variants use the same con0 and integer output-size layout below. */
+#ifdef GAME_TOTK2
+    /* Tears of the Kingdom NS2 (agl_technique_pfx.sharcb): 1afa0655 is 1.4.3's 1/3.5..*3.5 EASU (ac58fc18);
+     * 4bc7679d is the gather EASU without the 3.5 scale (a3a570eb). Both use the same fp_c3[0] / fp_c3[4].xy layout. */
+    int hdr = !strncmp(fs->key, "1afa0655ea0aabad54dd4b384e34204f61444a1e591c6a23d48a592a4f63ffd0-", 65);
+    if (!hdr && strncmp(fs->key, "4bc7679d1d1ac2302e5c009885495cf5154a775a2e3065712503d7db3ac0e12b-", 65)) return -1;
+#else
     int hdr = !strncmp(fs->key, "ac58fc18eda5f3878b16074dc28cd441644a66710f1b73954d39e57ac357561b-", 65); BOTW_MFXUP_DOCK_KEY(fs)
     if (!hdr BOTW_AND_NOT_DOCK && strncmp(fs->key, "a3a570eb159202f14bc86479b0d3a012ecd830b8550505536eb70bf82372e4bb-", 65)) return -1;
+#endif
     int color_mode = hdr || g_hdr_draw_native ? MFXUP_HDR : MFXUP_PERCEPTUAL;   // g_hdr_draw_native: only with HDR on (PR #1129)
     const view_t *cv = &R.rt.cview[0]; int hv = R.rt.has_cview[0];
     int why = 0;
@@ -21067,7 +21079,7 @@ static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
        cannot establish which pass first introduced a false-colour frame. */
     { static int on = -1; static FILE *f; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
       if (on < 0) { const char *path = getenv("DM_NVN_TONEIN_LOG"); on = path && (f = fopen(path, "w")) != NULL; }
-      if (on && pr && pr->sh[1] && !strncmp(pr->sh[1]->key, "0ac9a54938974396", 16)) {
+      if (on && pr && pr->sh[1] && TOTK_DIAG_COMPOSE(pr->sh[1])) {
           int tid = (int)(S.tex[1][0] & 0xfffff);
           int btid = (int)(S.tex[1][1] & 0xfffff);
           id<MTLTexture> src = tid > 0 && tid < g_ntreg && g_treg[tid].ok ? tex_mtl(&g_treg[tid].t) : nil;
@@ -24622,10 +24634,12 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
         NSUInteger x0 = (NSUInteger)(rr[0] * src.width), y0 = (NSUInteger)(rr[1] * src.height), w = (NSUInteger)(rr[2] * src.width) - x0, h = (NSUInteger)(rr[3] * src.height) - y0;
         id<MTLBuffer> rb = [g_dev newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
         const char *hdr_dir = getenv("DM_NVN_FLASHHDR");
-        id<MTLTexture> ht = hdr_dir && g_flash_hdr_source && g_flash_hdr_source.pixelFormat == MTLPixelFormatRG11B10Float ? g_flash_hdr_source : nil;
+        id<MTLTexture> hs = nil, ts = nil;
+        if (hdr_dir) { pthread_mutex_lock(&g_flash_hdr_mu); hs = g_flash_hdr_source; ts = g_flash_tonemap_target; pthread_mutex_unlock(&g_flash_hdr_mu); }
+        id<MTLTexture> ht = hs && hs.pixelFormat == MTLPixelFormatRG11B10Float ? hs : nil;
         NSUInteger hw = ht ? ht.width : 0, hh = ht ? ht.height : 0;
         id<MTLBuffer> hb = ht ? [g_dev newBufferWithLength:hw * hh * 4 options:MTLResourceStorageModeShared] : nil;
-        id<MTLTexture> tt = hdr_dir && g_flash_tonemap_target && g_flash_tonemap_target.pixelFormat == MTLPixelFormatRG11B10Float ? g_flash_tonemap_target : nil;
+        id<MTLTexture> tt = ts && ts.pixelFormat == MTLPixelFormatRG11B10Float ? ts : nil;
         NSUInteger tw = tt ? tt.width : 0, th = tt ? tt.height : 0;
         id<MTLBuffer> tb = tt ? [g_dev newBufferWithLength:tw * th * 4 options:MTLResourceStorageModeShared] : nil;
         id<MTLCommandBuffer> cb = q_cb(); id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
