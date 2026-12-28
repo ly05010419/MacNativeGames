@@ -12,7 +12,15 @@
 static int failures, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); } } while (0)
 
+#ifdef GAME_BOTW2
+enum { AT = 0x428b80, WORDS = 7, MAIN_SIZE = 0x429000 };
+#define EXPECT_BID "417ADA05F4C747CD"
+#define PROBE_NAME "botw2-durability"
+#else
 enum { AT = 0x7b09e0, WORDS = 7, MAIN_SIZE = 0x7b1000 };
+#define EXPECT_BID "CD57B23FA4BBAD65"
+#define PROBE_NAME "botw190-durability"
+#endif
 static uint8_t *main_mem;
 static int ok(uint64_t a, unsigned n) { return a >= (uintptr_t)main_mem && a - (uintptr_t)main_mem + n <= MAIN_SIZE; }
 static int rd(void *c, uint64_t a, void *out, unsigned n) { (void)c; if (!ok(a, n)) return 0; memcpy(out, (void *)(uintptr_t)a, n); return 1; }
@@ -51,7 +59,7 @@ int main(void) {
     char err[128] = "";
     main_mem = calloc(1, MAIN_SIZE);
     int n = cheat_parse(mng_cheats_text, cs, 8, err, sizeof err);
-    CHECK(n == 2 && !strcmp(MNG_CHEATS_BID, "CD57B23FA4BBAD65"), "parse: %d %s", n, err);
+    CHECK(n == 2 && !strcmp(MNG_CHEATS_BID, EXPECT_BID), "parse: %d %s", n, err);
     memcpy(main_mem + AT, wear_retail_words, 4 * WORDS);
     for (int i = 0; i < 2; i++) { run(&cs[1], saved); CHECK(!memcmp(main_mem + AT, wear_cheat_words, 4 * WORDS), "run %d: not the words run here", i); }
     const uint32_t other = 0x12345678;
@@ -70,6 +78,6 @@ int main(void) {
         life = lives[a];
         CHECK(wear_cheat(&life, &component, &weapon) == 0 && life == lives[a] && calls == 2, "cheat: %d -> %d", lives[a], life);
     }
-    printf("{\"probe\":\"botw190-durability\",\"build\":\"%s\",\"checks\":%d,\"failures\":%d}\n", MNG_CHEATS_BID, checks, failures);
+    printf("{\"probe\":\"" PROBE_NAME "\",\"build\":\"%s\",\"checks\":%d,\"failures\":%d}\n", MNG_CHEATS_BID, checks, failures);
     return failures ? 1 : 0;
 }

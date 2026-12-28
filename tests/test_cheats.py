@@ -83,24 +83,26 @@ class TheTwoZeldaGames(unittest.TestCase):
     def test_the_download_names_the_build(self):
         """One source per binary: the build id once, every other % doubled; Breath of the Wild's name the binary's version."""
         sources = re.findall(r'#define SETTINGS_CHEATS_SOURCE "([^"]+)"', game_text(self.GAME))
-        self.assertEqual(len(sources), 4)                              # Tears of the Kingdom, BotW 1.9.0, BotW 1.6.0, the NS2 Edition
+        self.assertEqual(len(sources), 5)                              # Tears of the Kingdom, BotW 1.9.0, BotW 1.6.0, TotK NS2, BotW NS2
         for source in sources:
             self.assertEqual(source.count('%s'), 1)
             self.assertEqual(len(re.findall(r'%(?!%|s)', source.replace('%%', ''))), 0)
         self.assertIn('v1.9.0_', sources[1])
         self.assertIn('v1.6.0_', sources[2])
-        self.assertEqual(sources[3], sources[0])   # the NS2 Edition asks the same collection for its own build
+        self.assertEqual(sources[3], sources[0])   # the TotK NS2 Edition asks the same collection for its own build
+        self.assertEqual(sources[4], sources[1])   # the BotW NS2 Edition asks the same collection as 1.9.0 for its own build
 
     def test_built_into_the_zelda_binaries_only(self):
         lines = [l for l in game_text(MAKEFILE).splitlines() if l.startswith('\txcrun clang') and '$(RUNTIME_SRC)' in l]
         with_cheats = [l for l in lines if 'runtime/cheats.c runtime/cheat_vm.c' in l]
         self.assertEqual(len(lines), 10)                               # every program of games/totk/Makefile
         self.assertRegex(game_text(MAKEFILE), r'(?m)^SOME_PROGRAMS := .*\bcheats\.c cheat_vm\.c\b')   # not in $(RUNTIME_SRC): only where named
-        self.assertEqual(len(with_cheats), 6)                          # 1.0.0 / 1.2.1 / 1.4.3, BotW 1.6.0 / 1.9.0, the NS2 Edition
+        self.assertEqual(len(with_cheats), 7)                          # 1.0.0 / 1.2.1 / 1.4.3, BotW 1.6.0 / 1.9.0, TotK NS2, BotW NS2
         self.assertEqual(sum('GAME_BOTW=1' in l for l in with_cheats), 2)
         ns2 = [l for l in with_cheats if 'GAME_NS2' in l]
-        self.assertEqual(len(ns2), 1)                                  # of the Switch 2 games only the Edition (no Bananza, Pokopia)
-        self.assertIn('-DGAME_TOTK2=1', ns2[0])
+        self.assertEqual(len(ns2), 2)                                  # of the Switch 2 games only the two Zelda Editions (no Bananza, Pokopia, Splatoon)
+        self.assertTrue(any('-DGAME_TOTK2=1' in l for l in ns2))
+        self.assertTrue(any('-DGAME_BOTW2=1' in l for l in ns2))
 
     def test_the_rewrite_record_for_both(self):
         build = game_text((ROOT/'build_app.py'))
@@ -131,7 +133,7 @@ class TheEngine(unittest.TestCase):
         """An iPhone's code is a signed file's shared pages: no cheat may write it (loader.c)."""
         self.assertIn('#if !TARGET_OS_IPHONE', self.src.split('\n#include "runtime.h"')[0])
         loader = game_text((ROOT/'games/totk/runtime/loader.c'))
-        self.assertEqual(loader.count('#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE'), 2)
+        self.assertEqual(loader.count('#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE'), 2)
 
     def test_the_runtime_patches_are_seen_around_them(self):
         loader = game_text((ROOT/'games/totk/runtime/loader.c'))
@@ -710,7 +712,8 @@ class TheAppsOwnCheats(unittest.TestCase):
         for build in ('277178B7DBA1B6D4', '6FC84352F8FF2990'):   # 1.4.3, then the NS2 Edition (GAME_TOTK2)
             self.assertIn(f'"build":"{build}","cheats":26,', out.stdout)
         self.assertIn('"probe":"botw190-durability","build":"CD57B23FA4BBAD65"', out.stdout)   # Breath of the Wild 1.9.0 (GAME_BOTW190)
-        self.assertEqual(out.stdout.count('"failures":0'), 3)
+        self.assertIn('"probe":"botw2-durability","build":"417ADA05F4C747CD"', out.stdout)     # Breath of the Wild NS2 Edition (GAME_BOTW2)
+        self.assertEqual(out.stdout.count('"failures":0'), 4)
 
 
 class TheNintendoSwitch2EditionsCheats(unittest.TestCase):
@@ -753,33 +756,38 @@ class TheNintendoSwitch2EditionsCheats(unittest.TestCase):
         wear of equipment in use is changed: the code every life shares (main+0xb952b8) also cuts tree trunks into wood."""
         header = (ROOT/'games/totk/runtime/cheats_mng.h').read_text()
         self.assertLess(header.index('#elif defined(GAME_BOTW190)'), header.index('#define MNG_CHEATS_BID "CD57B23FA4BBAD65"'))
-        words = self.text('botw190').split(']')[-1].split()
-        stores = [int(words[i + 1], 16) for i, w in enumerate(words) if w == '04000000']
-        self.assertEqual(stores, [0x7b09e4, 0x7b09f8])
-        for i, w in enumerate(words):
-            if w == '04000000':
-                self.assertEqual(words[i - 3:i - 1], ['14050000', words[i + 1]], f'code write at word {i} without its check')
+        self.assertLess(header.index('#elif defined(GAME_BOTW2)'), header.index('#define MNG_CHEATS_BID "417ADA05F4C747CD"'))
+        for build, expected in (('botw190', [0x7b09e4, 0x7b09f8]), ('bw2', [0x428b84, 0x428b98])):
+            words = self.text(build).split(']')[-1].split()
+            stores = [int(words[i + 1], 16) for i, w in enumerate(words) if w == '04000000']
+            self.assertEqual(stores, expected, build)
+            for i, w in enumerate(words):
+                if w == '04000000':
+                    self.assertEqual(words[i - 3:i - 1], ['14050000', words[i + 1]], f'{build}: code write at word {i} without its check')
 
     def test_the_runtime_page_and_record(self):
         make = (ROOT/'games/totk/Makefile').read_text()
-        link = next(l for l in make.splitlines() if '-DGAME_TOTK2=1 -DGAME_NS2=1 -Ibuild' in l and '$(RUNTIME_SRC)' in l)
-        self.assertIn('runtime/cheats.c runtime/cheat_vm.c', link)
+        for define in ('-DGAME_TOTK2=1 -DGAME_NS2=1 -Ibuild', '-DGAME_BOTW2=1 -DGAME_NS2=1 -Ibuild'):
+            link = next(l for l in make.splitlines() if define in l and '$(RUNTIME_SRC)' in l)
+            self.assertIn('runtime/cheats.c runtime/cheat_vm.c', link, define)
         settings = (ROOT/'games/totk/runtime/settings_game.h').read_text()
-        block = settings[settings.index('#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE'):]
-        block = block[:block.index('#endif')]
-        self.assertIn('#define SETTINGS_HAS_CHEATS 1', block)
-        self.assertIn('#define SETTINGS_CHEATS_SOURCE', block)
+        for guard_head in ('#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE', '#if defined(GAME_BOTW2) && !TARGET_OS_IPHONE'):
+            block = settings[settings.index(guard_head):]
+            block = block[:block.index('#endif')]
+            self.assertIn('#define SETTINGS_HAS_CHEATS 1', block, guard_head)
+            self.assertIn('#define SETTINGS_CHEATS_SOURCE', block, guard_head)
         import build_app
         self.assertEqual(build_app.carried_rewritten_words('tk2'), ROOT/'games/totk2/assets/rewritten-words/tk2.bin')
         src = (ROOT/'build_app.py').read_text()
         self.assertIn("if game not in ('totk', 'botw', 'tk2'):", src)
-        # the loader starts the engine (and the input file's "cheat" command reaches it) on the Edition too: a GAME_NS2 build
-        # leaves GAME_TOTK unset (run k2-cheats, 2026-12-12: linked but never started, no "[cheats]" line)
-        guard = '#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE'
+        # the loader starts the engine (and the input file's "cheat" command reaches it) on the Editions too: a GAME_NS2 build
+        # leaves GAME_TOTK and GAME_BOTW unset (run k2-cheats, 2026-12-12: linked but never started, no "[cheats]" line)
+        loader_guard = '#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE'
         loader = (ROOT/'games/totk/runtime/loader.c').read_text()
-        self.assertIn(guard + '\n /* cheats.c:', loader)
-        self.assertIn(guard + '\n if(!strcmp(argv[2],"boot"))runtime_cheats_start();', loader)
-        self.assertIn(guard + '\n            runtime_cheats_set(', (ROOT/'games/totk/runtime/input_file.h').read_text())
+        self.assertIn(loader_guard + '\n /* cheats.c:', loader)
+        self.assertIn(loader_guard + '\n if(!strcmp(argv[2],"boot"))runtime_cheats_start();', loader)
+        input_guard = '#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE'
+        self.assertIn(input_guard + '\n            runtime_cheats_set(', (ROOT/'games/totk/runtime/input_file.h').read_text())
 
 
 if __name__ == '__main__':

@@ -208,6 +208,13 @@ BUILDS = {
 BOTW190_DURABILITY = [(0x7b09e4, 0xaa0003e1, 0x910023e1), (0x7b09f8, 0x2a0003f5, 0x2a1f03f5)]
 BUILDS['botw190'] = dict(bid='CD57B23FA4BBAD65', game='Breath of the Wild 1.9.0', define='GAME_BOTW190', durability=BOTW190_DURABILITY)
 
+# Breath of the Wild Nintendo Switch 2 Edition 1.9.0 (build id 417ADA05F4C747CD): main+0x428a94 is the same equipment wear
+# function (the identical seven words at main+0x428b80..0x428b98 around the damage-subtract virtual call, spare stack slot
+# [sp, #8] free on the normal path): hands [sp, #8] instead of the life address and answers "not changed", leaving felled
+# tree trunks and unrelated code untouched.
+BOTW2_DURABILITY = [(0x428b84, 0xaa0003e1, 0x910023e1), (0x428b98, 0x2a0003f5, 0x2a1f03f5)]
+BUILDS['bw2'] = dict(bid='417ADA05F4C747CD', game='Breath of the Wild Nintendo Switch 2 Edition', define='GAME_BOTW2', durability=BOTW2_DURABILITY)
+
 ARMOR_PLACES = 300   # String64Array Pouch.Armor.Content.Name
 ARMOR_SETS = [  # the armour each "armour set" cheat adds (actor names)
     ['Armor_1040_Head', 'Armor_1110_Upper', 'Armor_1095_Head', 'Armor_1095_Upper', 'Armor_1095_Lower', 'Armor_061_Head',
@@ -292,12 +299,14 @@ def c_string(s): return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 def header():
     """One build's cheats in each app: the NS2 Edition's under GAME_TOTK2 (its own runtime build), Breath of the Wild
-    1.9.0's under GAME_BOTW190, 1.4.3's otherwise; the first and the last have the same names."""
+    1.9.0's under GAME_BOTW190, Breath of the Wild NS2 Edition's under GAME_BOTW2, 1.4.3's otherwise; the first and the
+    last have the same names."""
     lines = ['/* Written by games/totk/scripts/make_mng_cheats.py (where every number comes from is there); do not edit. */',
              '#pragma once', '']
-    tk2, botw190, v143 = BUILDS['tk2'], BUILDS['botw190'], BUILDS['v143']
+    tk2, botw190, bw2, v143 = BUILDS['tk2'], BUILDS['botw190'], BUILDS['bw2'], BUILDS['v143']
     assert [n for n, _, _ in cheats(tk2)] == [n for n, _, _ in cheats(v143)]
-    for k, at in enumerate((tk2, botw190, v143)):
+    assert [n for n, _, _ in cheats(bw2)] == [n for n, _, _ in cheats(botw190)]
+    for k, at in enumerate((tk2, botw190, bw2, v143)):
         lines += [f'#{"elif" if k else "if"} defined({at["define"]})' if at['define'] else '#else',
                   f'#define MNG_CHEATS_BID "{at["bid"]}"',
                   f"/* MacNativeGames' own cheats for {at['game']}, in the Atmosphère cheat format: the 金手指 page lists them first. */",
@@ -306,7 +315,7 @@ def header():
         lines[-1] += ';'
     lines += ['#endif', '/* Their Chinese names (shown when the UI is Chinese). */',
               'static const struct { const char *name, *zh; } mng_cheat_names_zh[] = {']
-    lines += [f'#if defined({botw190["define"]})'] + [f'    {{{c_string(n)}, {c_string(z)}}},' for n, z, _ in cheats(botw190)]
+    lines += [f'#if defined({botw190["define"]}) || defined({bw2["define"]})'] + [f'    {{{c_string(n)}, {c_string(z)}}},' for n, z, _ in cheats(botw190)]
     lines += ['#else'] + [f'    {{{c_string(n)}, {c_string(z)}}},' for n, z, _ in cheats()] + ['#endif']
     lines += ['};', '']
     return '\n'.join(lines)

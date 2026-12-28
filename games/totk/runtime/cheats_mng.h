@@ -2036,6 +2036,18 @@ static const char mng_cheats_text[] =
     "007B09F8 2A0003F5 04000000 007B09F8\n"
     "2A1F03F5 20000000\n"
     "\n";
+#elif defined(GAME_BOTW2)
+#define MNG_CHEATS_BID "417ADA05F4C747CD"
+/* MacNativeGames' own cheats for Breath of the Wild Nintendo Switch 2 Edition, in the Atmosphère cheat format: the 金手指 page lists them first. */
+static const char mng_cheats_text[] =
+    "[MacNativeGames]\n"
+    "\n"
+    "[MNG: Equipment Never Wears Out]\n"
+    "14050000 00428B84 AA0003E1 04000000\n"
+    "00428B84 910023E1 20000000 14050000\n"
+    "00428B98 2A0003F5 04000000 00428B98\n"
+    "2A1F03F5 20000000\n"
+    "\n";
 #else
 #define MNG_CHEATS_BID "277178B7DBA1B6D4"
 /* MacNativeGames' own cheats for 1.4.3, in the Atmosphère cheat format: the 金手指 page lists them first. */
@@ -4062,7 +4074,7 @@ static const char mng_cheats_text[] =
 #endif
 /* Their Chinese names (shown when the UI is Chinese). */
 static const struct { const char *name, *zh; } mng_cheat_names_zh[] = {
-#if defined(GAME_BOTW190)
+#if defined(GAME_BOTW190) || defined(GAME_BOTW2)
     {"MacNativeGames", "MacNativeGames 自带"},
     {"MNG: Equipment Never Wears Out", "武器、弓和盾的耐久不减"},
 #else
