@@ -4535,6 +4535,8 @@ void dm_gfx_set_flag(const char *name, int v) {
     if (!strcmp(name, "mfx_interp")) { mfx_set(v); return; }
     if (!strcmp(name, "state_reporting")) { totk_sr_set(v); return; }   // TOTK_STATE_REPORTING while playing (A/B in one session)
     if (!strcmp(name, "mfx_mv_dyn")) { mfx_set_mv_dyn(v); return; }
+    if (!strcmp(name, "even_rate")) { void nvn_even_set(int); nvn_even_set(v); return; }
+    if (!strcmp(name, "own_clock")) { void nvn_own_clock_set(int); nvn_own_clock_set(v); return; }
     if (!strcmp(name, "link_pause")) { void mtl_link_pause(int on); mtl_link_pause(v); MLOG("[flag] link_pause = %d (the display link stops calling back, as when the system stalls it)", v != 0); return; }   // tests the display-link rescue
     if (!strcmp(name, "vr_res")) {   // VR settings without the panel (tests): 0 1344x1408, 1 1680x1760, 2 1920x2048, 3 2048x2208
         static const int sz[4][2] = { { 1344, 1408 }, { 1680, 1760 }, { 1920, 2048 }, { 2048, 2208 } };
@@ -23837,6 +23839,7 @@ int front_display_link_hz(void);   /* runtime/frontend_ios.m */
    the main display) is what builds without the Mac frontend link, such as probes; frontend.m's definition replaces it. */
 __attribute__((weak)) int front_display_hz(void) { return 0; }
 __attribute__((weak)) int front_display_holds_80(void) { return 0; }   // runtime/frontend.m: the window's display can show a picture for 12.5 ms
+int mtl_display_holds_any(void) { return front_display_holds_80() && mtl_display_hz() == 120; }   // ProMotion: a picture lasts any number of 1/240 s from 8.3 ms up
 #endif
 /* The leaderboard's picture settings (runtime/board_upload.h): the resolutions and MetalFX upscale as the FPS box shows
    them now (fps_overlay's draw below); 0 for a size not known yet. */
@@ -23867,9 +23870,11 @@ int mtl_display_hz(void) {
 }
 /* The rate the display link is asked for and the game's frames are counted in: the display's, or 80 Hz for 40+40 on a
    display that can hold a picture for 12.5 ms (nvn_pair_link_hz). */
+int nvn_even_link_rate(void);   // hle_nvn.c
 int mtl_link_hz(void) {
     int hz = mtl_display_hz();
 #if TARGET_OS_OSX
+    if (mtl_display_holds_any()) { int even = nvn_even_link_rate(); if (even) return even; }
     return nvn_pair_link_hz(hz, mfx_enabled() == MFX_40 ? 40 : 0, front_display_holds_80());
 #else
     return hz;
@@ -25542,6 +25547,8 @@ uint64_t mtl_udc_saved_bytes(void) { return g_udc_saved_bytes; }
 int mtl_has_window(void) { return front_metal_layer() != NULL; }
 int mtl_link_active(void) { return link_on(); }
 void mtl_link_pause(int on) { CAMetalDisplayLink *l = g_link; if (l) l.paused = on != 0; }   // 测试用（DM_TEST_BG）：模仿系统在后台停掉节拍回调 | For testing (DM_TEST_BG): imitates the system stopping the display-link callback in the background
+static _Atomic uint64_t g_link_late_ns;   // how far past its refresh the last frame started (nvn_even_rate.h)
+uint64_t mtl_link_late_take(void) { return atomic_exchange(&g_link_late_ns, 0); }
 int mtl_link_wait_tick(uint64_t timeout_ns, unsigned frame_ticks) {
     if (!mtl_link_active()) return 0;
     // 只在跑得比显示快时才等节拍：上一帧开工之后若已经过了节拍（这一帧已落后），立刻开工，不再白等到下一个节拍——
@@ -25558,6 +25565,7 @@ int mtl_link_wait_tick(uint64_t timeout_ns, unsigned frame_ticks) {
        advances game time by exactly that interval, so presenting faster would speed the game up. */
     const uint64_t step = (uint64_t)(g_dm_present_link == 2 ? 2 : 1) * (frame_ticks ? frame_ticks : 1);   // 一帧占几拍：游戏出图间隔 × 每个 60 Hz 节拍对应的节拍数（120 Hz 节拍为 2） | Ticks per frame: the game's present interval times display-link ticks per 60 Hz tick (2 at 120 Hz)
     pthread_mutex_lock(&g_link_mu);
+    if (started_tick && g_link_tick_n > started_tick + step) { int hz = mtl_link_hz(); atomic_store(&g_link_late_ns, (g_link_tick_n - started_tick - step) * (1000000000ull / (uint64_t)(hz > 0 ? hz : 60))); }
     if (g_link_tick_n >= started_tick + step) { started_tick = g_link_tick_n; pthread_mutex_unlock(&g_link_mu); return 1; }
     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
     ts.tv_sec += timeout_ns / 1000000000ull; ts.tv_nsec += timeout_ns % 1000000000ull;

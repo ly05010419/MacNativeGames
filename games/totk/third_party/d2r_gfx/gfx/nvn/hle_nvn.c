@@ -3229,6 +3229,27 @@ void runtime_phone_fps_set(int fps) { atomic_store(&g_phone_hold30, fps == 30); 
    panel never leaves on together with a lock. */
 #include "totk_fps_limit.h"
 static _Atomic int g_fps_lock;
+/* The unlocked frame rate on a ProMotion display, held at the fastest rate the display shows evenly and the machine keeps up
+   with: 120, 80, 60, 48 or 40 (nvn_even_rate.h). Default on in Ocarina of Time only, the one game measured (M4 Max, Low
+   Power Mode, 2026-12-27: 72 fps with 29-39 % of the pictures longer or shorter than the one before, against 76 with
+   79-83 %); TOTK_EVEN_RATE=0 / 1, flag even_rate. A frame lock and MetalFX interpolation are left alone. */
+#include "nvn_even_rate.h"
+#ifdef GAME_OOT
+enum { EVEN_RATE_DEFAULT = 1 };
+#else
+enum { EVEN_RATE_DEFAULT = 0 };
+#endif
+static _Atomic int g_even_on = -1, g_even_now;   // the setting; the rate held now, 0: not in use
+static nvn_even_rate g_even;                      // the present thread's
+static int even_on(void) {
+    int v = atomic_load(&g_even_on);
+    if (v < 0) { const char *e = getenv("TOTK_EVEN_RATE"); v = e && *e ? strcmp(e, "0") != 0 : EVEN_RATE_DEFAULT; atomic_store(&g_even_on, v); }
+    return v;
+}
+void nvn_even_set(int on) { atomic_store(&g_even_on, on != 0); LOG("[flag] even_rate = %d", on != 0); }
+int nvn_even_rate_now(void) { return atomic_load(&g_even_now); }
+int nvn_even_link_rate(void) { int r = atomic_load(&g_even_now); return r ? nvn_even_link_hz(r) : 0; }
+int mtl_display_holds_any(void); uint64_t mtl_link_late_take(void);   // nvn_mtl.m
 void nvn_fps_lock_set(int fps) {
     if (!totk_fps_limit_valid(fps)) return;
     if (atomic_exchange(&g_fps_lock, fps) != fps) { if (fps) LOG("[nvn] 锁帧：%d 帧", fps); else LOG("[nvn] 锁帧：关"); }
@@ -3250,6 +3271,7 @@ static int game_hold_fps(void) {
 #endif
     return rate;
 #else
+    if (!m && !atomic_load(&g_fps_lock) && nvn_even_rate_now()) return nvn_even_rate_now();
     return m ? m : atomic_load(&g_fps_lock);
 #endif
 }
@@ -3258,7 +3280,7 @@ static int game_hold_fps(void) {
 void nvn_board_pacing(int *lock, int *interp) {
     int m = mfx_enabled(), hold = mfx_hold_fps(m);
     *interp = m == MFX_OFF ? 0 : hold ? hold : 1;
-    *lock = m == MFX_OFF ? game_hold_fps() : 0;
+    *lock = m == MFX_OFF && !nvn_even_rate_now() ? game_hold_fps() : 0;   // an even rate is the unlocked setting
 }
 static int uncapped_now(void) { int m = mfx_enabled(); return g_uncapped && !game_hold_fps() && (m == MFX_OFF || m == MFX_MAX); }
 /* A held rate on a display whose rate is not a multiple of it (30 on the user's 100 Hz): the game is paced by our own clock
@@ -3267,7 +3289,24 @@ static int uncapped_now(void) { int m = mfx_enabled(); return g_uncapped && !gam
 /* 40+40 on an 80 Hz link (mtl_link_hz) too, although 80 divides: a frame that misses its refresh starts at the next one and the
    lost time is never made up, so the GPU looks idle and macOS keeps it slow. Ocarina of Time at 2K in Low Power Mode (M4 Max,
    2026-12-26): 26-33 fps by the refreshes, 36-40 by our clock, where 50+50 (our clock) held. */
-static int mfx_own_clock(void) { int r = game_hold_fps(); return r && (g_paced_hz <= 0 || g_paced_hz % r || (r == 40 && g_paced_hz == 80)); }
+/* 60 a second (the 60 lock, 60+60) on a ProMotion display too: by the refreshes, macOS showed every second picture 4 ms
+   late for tens of seconds (12.5 + 20.8 ms) with the GPU half idle, and 60+60 lost real pictures. Ocarina of
+   Time, M4 Max, Low Power Mode, 2026-12-27: pictures as long as the one before 7-84 % by the refreshes, 58-98 % by our clock;
+   60+60 showed 51 of 60 real pictures a second, 58-59 by our clock. 30+30 got worse (22 % uneven against none) and stays on
+   the refreshes. Default on in Ocarina of Time only, the one game measured; TOTK_OWN_CLOCK=0 / 1, flag own_clock. */
+#ifdef GAME_OOT
+enum { OWN_CLOCK_DEFAULT = 1 };
+#else
+enum { OWN_CLOCK_DEFAULT = 0 };
+#endif
+static _Atomic int g_own_clock = -1;
+static int own_clock_on(void) {
+    int v = atomic_load(&g_own_clock);
+    if (v < 0) { const char *e = getenv("TOTK_OWN_CLOCK"); v = e && *e ? strcmp(e, "0") != 0 : OWN_CLOCK_DEFAULT; atomic_store(&g_own_clock, v); }
+    return v;
+}
+void nvn_own_clock_set(int on) { atomic_store(&g_own_clock, on != 0); LOG("[flag] own_clock = %d", on != 0); }
+static int mfx_own_clock(void) { int r = game_hold_fps(); return r && (g_paced_hz <= 0 || g_paced_hz % r || (r == 40 && g_paced_hz == 80) || (r == 60 && g_paced_hz == 120 && own_clock_on() && !nvn_even_rate_now() && mtl_display_holds_any())); }
 /* Opt-in until live scene/clock validation (Breath of the Wild: on by default, UNCAPPED_INTERVAL_FROM_ENV in nvn_obj.h).
    Only applies to the existing Mac real-time uncapped path; original timing, MetalFX and deterministic tests
    retain the guest interval. GPU/texture lifetime waits are unchanged. */
@@ -4089,6 +4128,13 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     uint64_t period = present_period(o), now = dm_detclock_enabled() ? guest_ns() : now_ns();
     if (totk_sr_on()) sr_frame(o);
     nvn_pacer pc = {o->pace};
+    if (even_on() && period && !atomic_load(&g_fps_lock) && mfx_enabled() == MFX_OFF && !runtime_cutscene_fps() && !dm_detclock_enabled() && mtl_display_holds_any()) {
+        const uint64_t late = o->follow ? mtl_link_late_take() : pc.target && now > pc.target + period ? now - pc.target - period : 0;
+        const int was = nvn_even_rate_now(); if (!was) g_even.cap = 0;   // starts at the top again after a lock, a menu setting or a cutscene
+        const int r = nvn_even_step(&g_even, 120, now, was ? late : 0, g_hn ? g_hr[(g_hn - 1) % HRN] : 0);
+        if (r != was) { atomic_store(&g_even_now, r); LOG("[even] %d -> %d fps at frame %llu%s", was, r, (unsigned long long)g_frame, g_even.trial ? " (trial)" : ""); }
+        trow(g_frame, "@even_fps", r); trow(g_frame, "@even_late_ms", late / 1e6);
+    } else atomic_store(&g_even_now, 0);
     uint64_t slot = now;   // a frame the display link paced is shown from its present on, and the beat follows it (nvn_pace_follow)
     if (o->follow) nvn_pace_follow(&pc, now); else slot += nvn_pace(&pc, now, period);
     o->pace = pc.target;
