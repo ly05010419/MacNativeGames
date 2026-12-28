@@ -356,6 +356,7 @@ static NSArray<NSDictionary *> *par_ga_dirs(void) {   // @{path, own}
     return dirs;
 #else
 #ifdef PSO4_BUILT
+static int par4_on(void);                                              // nvn_pso4.h: off with TOTK_PSO_MTL4=0 or device libs
 static NSUInteger par4_load_dir(id<MTLDevice> dev, uint64_t *bytes);   // nvn_pso4.h: the Metal 4 archive's own files
 static BOOL par4_name(NSString *name);                                 // a Metal 4 file's name (m4:<base>, m4-<stem>)
 static void par4_open_all(id<MTLDevice> dev);                          // every Metal 4 file opened in the background
@@ -522,6 +523,11 @@ static NSUInteger par_load_prebuilt(id<MTLDevice> dev) {
     for (NSString *line in [index componentsSeparatedByString:@"\n"]) {
         NSArray<NSString *> *c = [line componentsSeparatedByString:@"\t"];
         if (c.count != 2 || !c[0].length || !c[1].length || [c[1] containsString:@"/"]) continue;
+#ifdef PSO4_BUILT
+        /* TOTK_PSO_MTL4=0 (A/B): skip the app's Metal 4 entries before duplicate tracking so they neither shadow local
+           legacy files, trigger false duplicate counts, nor stop par_write from filling the legacy archive on this run. */
+        if (!par4_on() && par4_name(c[1])) continue;
+#endif
         /* A key listed twice: the App's index must give each key one file (build_app.py mac_pipeline_files). 2026-11-15:
            a pipeline written again stayed listed in its old file too, the old row came first, and the game took that
            stale pipeline, which Metal refused (14 mesh pipelines compiled again at every start): red, so it is seen. */
