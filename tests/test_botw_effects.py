@@ -36,38 +36,50 @@ class AoSwitch(unittest.TestCase):
         self.assertLess(body.index(switch), body.index('if (all(p == float4(0.0))) return stock;'))
         self.assertIn('if (fmod(p.w, 2.0) >= 0.5)', helper('k_ssao_helper_totk'))   # TOTK's own, unchanged
 
-    def test_available_on_190_ao_grass_and_shadows(self):
+    def test_the_botw2_helper_and_entry(self):
+        body = helper('k_ssao_helper_bw2').split('static inline float bw2_ssao_ao(')[1]
+        switch = 'if (fmod(p.w, 2.0) >= 0.5)'
+        self.assertEqual(body.count(switch), 1)
+        self.assertLess(body.index('p = select(p, float4(0.0), isnan(p));'), body.index(switch))
+        self.assertLess(body.index(switch), body.index('return stock_ao;'))
+        self.assertIn('{"9cdb346fa26cfe73", 8, k_ssao_helper_bw2,', SSAO)
+        self.assertIn('"_294 = as_type<int>(_1687);"', SSAO)
+        self.assertIn('(*spvDescriptorSet0.fp_c1)._m0[8]', SSAO)
+
+    def test_available_on_190_and_botw2_ao_grass_and_shadows(self):
         avail = branch(FX, 'int dm_gfx_fx_available(int i) {', '\n}\n')
-        botw190 = branch(avail, '#if defined(GAME_BOTW190)', '#elif')
+        botw190 = branch(avail, '#if defined(GAME_BOTW190) || defined(GAME_BOTW2)', '#elif')
         self.assertIn('return (i == FX_AO && ssao_on()) || i == FX_GRASS || i == FX_SHADOW;', botw190)
         self.assertIn('(void)i; return 0;', branch(avail, '#elif defined(GAME_BOTW)', '#else'))
         self.assertIn('{"ao", ', FX)
         self.assertIn('if (i == FX_AO) ssao_set_off(!on);', FX)              # the switch writes the helper's w
 
-    def test_grass_is_its_own_fragment_vertex_pair_on_190(self):
+    def test_grass_is_its_own_fragment_vertex_pair_on_190_and_botw2(self):
         table = branch(FX, 'static const fx_effect k_fx[] = {', '\n};\n')
-        botw190 = branch(table, '#if defined(GAME_BOTW190)', '#else')
+        botw190 = branch(table, '#if defined(GAME_BOTW190)', '#elif defined(GAME_BOTW2)')
         self.assertIn('{"grass", "草", "Grass", {"d0cead9357ae8c7b/9a3f53268b7c3433"}, {0}},', botw190)   # P8: the pair seen
+        botw2 = branch(table, '#elif defined(GAME_BOTW2)', '#elif defined(GAME_TOTK2)')
+        self.assertIn('{"grass", "草", "Grass", {"bf45a221f152b06c/8256afd18332542e"}, {0}},', botw2)
         self.assertIn('{"grass", "草", "Grass", {"33099f8c133950f5"}, {0}},', branch(table, '#else', '#endif'))   # TOTK's unchanged
-        self.assertEqual(table.count('{"grass", '), 3)   # 1.9.0's, the NS2 Edition's (test_tk2_shader_rows), 1.4.3's
+        self.assertEqual(table.count('{"grass", '), 4)   # 1.9.0's, BotW NS2's, TotK NS2's (test_tk2_shader_rows), 1.4.3's
         self.assertIn('FX_GRASS = 2', FX)
         ids = re.findall(r'\{"(\w+)", "', table)
         self.assertEqual(ids[:3], ['ao', 'shadow', 'grass'])   # FX_GRASS = 2 names it, on both sides of the #if
 
     def test_shadows_off_is_the_samplers_alone_on_botw(self):
         body = branch(FX, 'if (i == FX_SHADOW) {', '\n    }\n')
-        self.assertIn('#ifndef GAME_BOTW\n        ssao_set_shadow_off(!on);', body)   # TOTK's pre-pass bit, not BotW's
+        self.assertIn('#if !defined(GAME_BOTW) && !defined(GAME_BOTW2)\n        ssao_set_shadow_off(!on);', body)   # TOTK's pre-pass bit, not BotW's
         self.assertIn('dm_gfx_shadow_samplers_off(!on);', body.split('#endif')[1])
 
 
 class Page(unittest.TestCase):
-    def test_included_on_190_only(self):
+    def test_included_on_190_and_botw2_only(self):
         self.assertEqual(PANEL.count('#include "botw_effects.h"'), 1)
         before = PANEL[:PANEL.index('#include "botw_effects.h"')]
-        self.assertTrue(before.rstrip().endswith('#ifdef GAME_BOTW190'))
-        self.assertIn('#elif defined(GAME_BOTW190)\nstatic void settings_effects_restore(void);', PANEL)
+        self.assertTrue(before.rstrip().endswith('#if defined(GAME_BOTW190) || defined(GAME_BOTW2)'))
+        self.assertIn('#elif defined(GAME_BOTW190) || defined(GAME_BOTW2)\nstatic void settings_effects_restore(void);', PANEL)
         reset = branch(PANEL, 'static void settings_effects_reset(void) {', '\n}\n')
-        self.assertIn('settings_botw_effects_reset();', branch(reset, '#ifdef GAME_BOTW190', '#endif'))
+        self.assertIn('settings_botw_effects_reset();', branch(reset, '#if defined(GAME_BOTW190) || defined(GAME_BOTW2)', '#endif'))
 
     def test_rows_in_the_order_of_143(self):
         rows = branch(PAGE, 'settings_effect_rows(void) {', '\n}\n')
@@ -104,7 +116,7 @@ class Page(unittest.TestCase):
     def test_the_shadow_row_offers_off_where_the_switch_acts(self):
         row = branch(PANEL, 'static TOTKSettingRow *settings_botw_shadow_row(void) {', '\n}\n')
         self.assertIn('return settings_botw190_shadow_row(t);', branch(row, '#else', '#endif'))
-        self.assertIn('Not in this version', branch(row, '#ifndef GAME_BOTW190', '#else'))   # 1.6.0 unchanged
+        self.assertIn('Not in this version', branch(row, '#if !defined(GAME_BOTW190) && !defined(GAME_BOTW2)', '#else'))   # 1.6.0 unchanged
         own = branch(PAGE, 'static TOTKSettingRow *settings_botw190_shadow_row(NSString *t) {', '\n}\n')
         plain, with_off = own.split('if(fx<0||!dm_gfx_fx_available(fx))')[1].split('\n return settings_row(', 1)
         self.assertIn('@[@0,@2048]', plain); self.assertNotIn('@-1', plain)   # without the switch: the sizes only

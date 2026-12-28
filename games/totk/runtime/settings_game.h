@@ -153,6 +153,8 @@
 #endif
 #if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(GAME_TOTK2)
 #define SETTINGS_HAS_AA_ROWS 1   /* the effects page's quality row follows the method (settings_aa_rebuild, part 2) */
+#elif defined(GAME_BOTW2)
+#define SETTINGS_HAS_AA_ROWS 1
 #endif
 #include "totk_fps_limit.h"   /* totk_fps_limits: the frame lock choices */
 #include "aspect_math.h"     /* aspect_near, ASPECT_GAME */
@@ -173,6 +175,19 @@ void dm_gfx_keepalive_start(int on); int dm_gfx_keepalive_locked(void); int dm_g
 int runtime_shadow_res_available(void); int runtime_shadow_res_locked(void); int runtime_shadow_res_saved(void);
 void runtime_shadow_res_save(int size);   /* game_patches_botw.c */
 double runtime_fov_scale(void); void runtime_fov_scale_set(double k); int runtime_fov_scale_locked(void); int runtime_fov_available(void);
+int dm_gfx_smaa_quality(void); void dm_gfx_smaa_quality_set(int q);   /* gfx/nvn/totk_aa_config.h: 1.4.3's rows (botw_effects.h) */
+int dm_gfx_aa_method(void); void dm_gfx_aa_method_set(int method);
+int dm_gfx_fxaa_quality(void); void dm_gfx_fxaa_quality_set(int q);
+#elif defined(GAME_BOTW2)
+/* Weak fallbacks so GAME_BOTW2 builds standalone without FOV / shadow-resolution game patches, and lights them up once linked. */
+__attribute__((weak)) int runtime_shadow_res_available(void) { return 0; }
+__attribute__((weak)) int runtime_shadow_res_locked(void) { return 0; }
+__attribute__((weak)) int runtime_shadow_res_saved(void) { return 0; }
+__attribute__((weak)) void runtime_shadow_res_save(int size) { (void)size; }
+__attribute__((weak)) double runtime_fov_scale(void) { return 1.0; }
+__attribute__((weak)) void runtime_fov_scale_set(double k) { (void)k; }
+__attribute__((weak)) int runtime_fov_scale_locked(void) { return 0; }
+__attribute__((weak)) int runtime_fov_available(void) { return 0; }
 int dm_gfx_smaa_quality(void); void dm_gfx_smaa_quality_set(int q);   /* gfx/nvn/totk_aa_config.h: 1.4.3's rows (botw_effects.h) */
 int dm_gfx_aa_method(void); void dm_gfx_aa_method_set(int method);
 int dm_gfx_fxaa_quality(void); void dm_gfx_fxaa_quality_set(int q);
@@ -296,7 +311,7 @@ static void settings_save_frame(void) {
 }
 /* Ambient occlusion (PR #1316): ssao.txt holds off or the strength and radius in percent, read before the guest starts
    because the shaders are patched as they load. The levels the row offers; a hand-written percent is kept too. */
-#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(TOTK_GAME_V121) || defined(GAME_TOTK2)
+#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(GAME_BOTW2) || defined(TOTK_GAME_V121) || defined(GAME_TOTK2)
 #define SETTINGS_SSAO 1
 #endif
 static int settingsSsao;   /* the saved choice: 0 off, else percent */
@@ -349,7 +364,7 @@ static void settings_effects_restore(void) {
  if(runtime_setting_word("graphics-dof.txt",word,sizeof word)&&!strncmp(word,"off",3))runtime_dof_set(0);
  if(!runtime_far_scale_locked()&&settings_read_number("graphics-far.txt",0.1,1000,&d))runtime_far_scale_set(d/100);
 }
-#elif defined(GAME_BOTW190)
+#elif defined(GAME_BOTW190) || defined(GAME_BOTW2)
 static void settings_effects_restore(void);   /* botw_effects.h */
 #else
 static void settings_effects_restore(void) {}
@@ -767,8 +782,8 @@ static NSArray<TOTKSettingRow *> *settings_effect_rows(void) {
 #else
 static TOTKSettingRow *settings_botw_shadow_row(void);   /* below: Breath of the Wild 1.9.0's, greyed elsewhere */
 static TOTKSettingRow *settings_botw_fov_row(void);      /* below: Breath of the Wild 1.9.0's, greyed elsewhere */
-#ifdef GAME_BOTW190
-#include "botw_effects.h"   /* Breath of the Wild 1.9.0's page: the effect switches its shaders allow (PR #1602) */
+#if defined(GAME_BOTW190) || defined(GAME_BOTW2)
+#include "botw_effects.h"   /* Breath of the Wild 1.9.0 and NS2's page: the effect switches its shaders allow (PR #1602) */
 #else
 static NSArray<TOTKSettingRow *> *settings_effect_rows(void) {   /* other versions: the page says so */
  NSString *none=settings_text("这个版本没有","Not in this version");
@@ -809,7 +824,7 @@ static void settings_effects_reset(void) {
  for(const char *const *f=(const char *const[]){"graphics-fov.txt","graphics-lod.txt","graphics-far.txt","graphics-fxaa.txt","graphics-smaa-quality.txt","graphics-aa-method.txt","graphics-fxaa-quality.txt","graphics-sharpen.txt","graphics-effects.txt","graphics-shadow.txt","graphics-dof.txt",NULL};*f;f++)
   runtime_setting_remove(*f);
 #endif
-#ifdef GAME_BOTW190
+#if defined(GAME_BOTW190) || defined(GAME_BOTW2)
  if(runtime_shadow_res_available()&&!runtime_shadow_res_locked()){runtime_shadow_res_save(0);runtime_setting_remove("shadows.txt");}
  if(runtime_fov_available()&&!runtime_fov_scale_locked()){runtime_fov_scale_set(1);runtime_setting_remove("graphics-fov.txt");}
  settings_botw_effects_reset();
@@ -823,7 +838,7 @@ static void settings_effects_reset(void) {
 #ifndef SETTINGS_EFFECTS_PATCHED
 static TOTKSettingRow *settings_botw_shadow_row(void) {
  NSString *t=settings_text("阴影分辨率","Shadow resolution");
-#ifndef GAME_BOTW190
+#if !defined(GAME_BOTW190) && !defined(GAME_BOTW2)
  return settings_fixed(t,settings_text("这个版本没有","Not in this version"));
 #else
  return settings_botw190_shadow_row(t);   /* botw_effects.h */
@@ -833,7 +848,7 @@ static TOTKSettingRow *settings_botw_shadow_row(void) {
    1x up only (1x to 1.5x is the useful range, PR #1575). A file or TOTK_FOV_SCALE value outside it is still shown. */
 static TOTKSettingRow *settings_botw_fov_row(void) {
  NSString *t=settings_text("视野（FOV）","Field of view (FOV)");
-#ifndef GAME_BOTW190
+#if !defined(GAME_BOTW190) && !defined(GAME_BOTW2)
  return settings_fixed(t,settings_text("这个版本没有","Not in this version"));
 #else
  if(!runtime_fov_available())return settings_fixed(t,settings_text("这个版本没有","Not in this version"));

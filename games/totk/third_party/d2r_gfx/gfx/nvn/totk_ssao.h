@@ -309,6 +309,66 @@ static const char k_ssao_helper_tk2[] =
     "    return (-occ) + 1.0;\n"
     "}\n"
     "// ---- end TOTK_SSAO ----\n";
+/* Breath of the Wild NS2's shadow pre-pass (9cdb346fa26cfe73, uking_sys.product.sbfsha uking_deferred_enable_direct_ssao=1):
+   Nintendo replaced 1.9.0's 4-tap pair AO with 8-tap Alchemy AO using a 4x4 dither table in c1[0..7], radius in c4[64].w,
+   material bias in _1283 (c4[64].x or 0.03) and strength gain in _1675 (c4[64].y[*c4[64].z]). c1[8] is zero-filled and unread. */
+static const char k_ssao_helper_bw2[] =
+    "// ---- TOTK_SSAO (BotW NS2's Alchemy AO in the shadow pre-pass 9cdb346fa26cfe73): live parameters in c1[8] ----\n"
+    "static inline float bw2_ssao_tap(float2 uv, float2 dir, float d, float2 fr, float2 pj, float3 pc, float3 nrm,\n"
+    "                                 float zs, float zb, float bias, texture2d<float> tex, sampler smp)\n"
+    "{\n"
+    "    float2 t = float2(fma(dir.x, d, uv.x), fma(dir.y, d, uv.y));\n"
+    "    float z = fma(tex.sample(smp, select(t, float2(0.0), isnan(t))).x, zs, zb);\n"
+    "    float tx = fma(pj.x, 0.5, t.x + (-0.5));\n"
+    "    float ty = fma(pj.y, -0.5, t.y + (-0.5));\n"
+    "    float vx = fma(-z, fr.x * tx, -pc.x);\n"
+    "    float vy = fma(-z, fr.y * ty, -pc.y);\n"
+    "    float vz = pc.z + (-z);\n"
+    "    float nv = fma(nrm.z, vz, fma(nrm.x, vx, nrm.y * vy));\n"
+    "    float vv = fma(vz, vz, fma(vx, vx, vy * vy));\n"
+    "    return precise::clamp((nv + (-bias)) * (1.0 / spvFAdd(vv, 9.9999997473787516355514526367188e-05)), 0.0, 1.0);\n"
+    "}\n"
+    "\n"
+    "static inline float bw2_ssao_ao(float stock_ao, float stock_sum, float gain, float bias, float rad, float4 p,\n"
+    "                                float2 uv, float2 dir, float2 fr, float2 pj, float3 pc, float3 nrm,\n"
+    "                                float zs, float zb, texture2d<float> tex, sampler smp)\n"
+    "{\n"
+    "    p = select(p, float4(0.0), isnan(p));\n"
+    "    if (fmod(p.w, 2.0) >= 0.5)\n"
+    "        return 1.0;\n"
+    "    if (all(p.xyz == float3(0.0)))\n"
+    "        return stock_ao;\n"
+    "    const float s = p.x > 0.0 ? min(p.x, 8.0) : 1.0;\n"
+    "    const float r = p.y > 0.0 ? clamp(p.y, 0.25, 4.0) : 1.0;\n"
+    "    const int n = p.z >= 0.5 ? int(min(p.z, 8.0) + 0.5) : 0;\n"
+    "    float sum = stock_sum;\n"
+    "    if (r != 1.0)\n"
+    "    {\n"
+    "        sum = 0.0;\n"
+    "        for (int k = 0; k < 4; k++)\n"
+    "        {\n"
+    "            const float d = (0.125 + 0.25 * float(k)) * rad * r;\n"
+    "            sum += bw2_ssao_tap(uv, dir, d, fr, pj, pc, nrm, zs, zb, bias, tex, smp)\n"
+    "                 + bw2_ssao_tap(uv, dir, -d, fr, pj, pc, nrm, zs, zb, bias, tex, smp);\n"
+    "        }\n"
+    "    }\n"
+    "    if (n > 0)\n"
+    "    {\n"
+    "        const float2 perp = float2(-dir.y, dir.x);\n"
+    "        const float R = rad * r;\n"
+    "        float e = 0.0;\n"
+    "        for (int k = 1; k <= n; k++)\n"
+    "        {\n"
+    "            const float d = R * ((float(k) - 0.5) / float(n));\n"
+    "            e += bw2_ssao_tap(uv, perp, d, fr, pj, pc, nrm, zs, zb, bias, tex, smp)\n"
+    "               + bw2_ssao_tap(uv, perp, -d, fr, pj, pc, nrm, zs, zb, bias, tex, smp);\n"
+    "        }\n"
+    "        sum += e;\n"
+    "    }\n"
+    "    const float occ = precise::clamp(gain * sum * (1.0 / float(8 + 2 * n)) * s * r, 0.0, 1.0);\n"
+    "    return (-occ) + 1.0;\n"
+    "}\n"
+    "// ---- end TOTK_SSAO ----\n";
 /* shadow_store / shadow_call (TOTK): the sun's shadow term, the colour target's .x (traced to the five shadow-map
    sample_compare taps of fp_t_tcb_14, 2026-10-30; its own default is 1.0, lit): 1.0 while the shadows switch is off. */
 static const struct { const char *prefix; int slot; const char *helper, *store, *call, *shadow_store, *shadow_call; } k_ssao_keys[] = {
@@ -344,6 +404,10 @@ static const struct { const char *prefix; int slot; const char *helper, *store, 
     {"0eeb23f2b287a638", 3, k_ssao_helper_botw,
      "_302 = as_type<int>(_1051);",
      "_302 = as_type<int>(totk_ssao_botw(_1051, (*spvDescriptorSet0.fp_c1)._m0[3], (*spvDescriptorSet0.fp_c1)._m0[0], (*spvDescriptorSet0.fp_c1)._m0[1], (*spvDescriptorSet0.fp_c1)._m0[2], (*spvDescriptorSet0.fp_c3)._m0[16].x, spvDescriptorSet0.fp_t_tcb_20, spvDescriptorSet0.fp_t_tcb_20Smplr, _853, _851, _847, _849, _839, _78, _891, _893, _905, _909));", NULL, NULL},
+    /* Breath of the Wild NS2 (helper above): checked on both seed variants (-b7530f698e76_b and -8b961ecd903b_b) and compiled offline. */
+    {"9cdb346fa26cfe73", 8, k_ssao_helper_bw2,
+     "_294 = as_type<int>(_1687);",
+     "_294 = as_type<int>(bw2_ssao_ao(_1687, _1677, _1675, _1283, (*spvDescriptorSet0.fp_c4)._m0[64].w, (*spvDescriptorSet0.fp_c1)._m0[8], float2(_96, _98), float2(_1103, _1105), float2(_1181, _1183), float2((*spvDescriptorSet0.fp_c3)._m0[7].z, (*spvDescriptorSet0.fp_c3)._m0[8].z), float3(_179, _185, _191), float3(_277, _279, _281), (*spvDescriptorSet0.fp_c3)._m0[16].x, (*spvDescriptorSet0.fp_c3)._m0[14].x, spvDescriptorSet0.fp_t_tcb_22, spvDescriptorSet0.fp_t_tcb_22Smplr));", NULL, NULL},
 };
 static int ssao_entry(const char *key) {
     for (int i = 0; i < (int)(sizeof k_ssao_keys / sizeof *k_ssao_keys); i++) if (!strncmp(key, k_ssao_keys[i].prefix, 16)) return i;
