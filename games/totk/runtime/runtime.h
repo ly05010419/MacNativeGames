@@ -214,6 +214,7 @@ int runtime_amiibo_count(void);              /* runtime/amiibo_reader.h (RUNTIME
 const char *runtime_amiibo_name(int index);
 int runtime_amiibo_current(void);            /* the figure on the reader or waiting for the next scan, -1 none */
 void runtime_amiibo_place(int index);        /* main thread: put a figure on the reader for one scan, -1 lifts it */
+int runtime_amiibo_rescan_current(void);     /* main thread: put the last/current tag back for another scan, 0 when none */
 void runtime_front_amiibo_key(int code);     /* runtime/amiibo_picker.h: a test's key press in the open picker; any thread */
 int runtime_front_amiibo_picker_active(void); /* allow the dedicated scan key while the picker captures controller input */
 void runtime_front_amiibo_picker(int show);  /* runtime/amiibo_picker.h (RUNTIME_AMIIBO): the picker follows the game's scan; any thread */

@@ -74,6 +74,9 @@ int main(void) {
     assert(!nfp_stop_detection(&handle) && !nfp_start_detection(&handle) && picker == 1);
     runtime_amiibo_place(0); assert(runtime_amiibo_current() == 0 && !nfp_mount(&handle, 0));
     assert(!nfp_stop_detection(&handle) && runtime_amiibo_current() == -1);
+    assert(runtime_amiibo_rescan_current() == 1 && runtime_amiibo_current() == 0);
+    assert(!nfp_start_detection(&handle) && !nfp_mount(&handle, 0));
+    assert(!nfp_stop_detection(&handle) && runtime_amiibo_current() == -1);
     assert(runtime_amiibo_scan(first) == 1 && !nfp_start_detection(&handle) && !nfp_mount(&handle, 0));
     assert(runtime_amiibo_queue_next_index() == 0);
     /* A cancelled scan lifts an imported tag immediately, and finalizing the

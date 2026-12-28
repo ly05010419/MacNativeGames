@@ -45,6 +45,9 @@ static int nfp_device = DEVICE_INIT, nfp_figure = -1;   /* the figure on the rea
 static void *activate_event, *deactivate_event;
 #define NFP_IMPORTED (-2)
 static uint8_t nfp_import_dump[0x60];
+static int nfp_last_figure = -1;
+static uint8_t nfp_last_import_dump[0x60];
+static int nfp_last_import_valid;
 static char **nfp_queue;
 static size_t nfp_queue_count, nfp_next;
 static uint64_t nfp_queue_version, nfp_import_version, nfp_import_generation;
@@ -69,6 +72,8 @@ void runtime_amiibo_place(int i) {
     void *lift = NULL, *seen = NULL;
     pthread_mutex_lock(&nfp_lock);
     if (nfp_device == DEVICE_ACTIVE || nfp_device == DEVICE_MOUNT) { nfp_device = DEVICE_DEACTIVE; lift = deactivate_event; }
+    if (i >= 0) { nfp_last_figure = i; nfp_last_import_valid = 0; }
+    else { nfp_last_figure = -1; nfp_last_import_valid = 0; }
     nfp_figure = i; nfp_import_lift_at = 0; ++nfp_import_generation; nfp_area.dirty = nfp_area.open = 0;
     if (i >= 0 && nfp_device == DEVICE_SEARCH) { nfp_device = DEVICE_ACTIVE; seen = activate_event; }
     pthread_mutex_unlock(&nfp_lock);
@@ -163,6 +168,8 @@ static int nfp_place_dump(const char *path, int queued, uint64_t version) {
         return -1;
     }
     memcpy(nfp_import_dump, dump, sizeof dump);
+    memcpy(nfp_last_import_dump, dump, sizeof dump);
+    nfp_last_import_valid = 1; nfp_last_figure = -1;
     nfp_figure = NFP_IMPORTED; nfp_import_queued = queued; nfp_import_advanced = 0;
     nfp_import_version = version; nfp_import_lift_at = 0; ++nfp_import_generation; nfp_area_load();
     void *seen = NULL;
@@ -200,6 +207,41 @@ int runtime_amiibo_next(void) {
     if (!path) return -1;
     int result = nfp_place_dump(path, 1, version); free(path); return result;
 }
+/* Put the last selected tag back on the reader. This is useful when the game has
+   finished a scan and the same amiibo should be read again without reopening the picker. */
+int runtime_amiibo_rescan_current(void) {
+    uint8_t dump[0x60]; int figure = -1, imported = 0; void *lift = NULL, *seen = NULL; uint64_t off = 0;
+    pthread_mutex_lock(&nfp_lock);
+    off = nfp_expire_imported_locked();
+    if (nfp_figure == NFP_IMPORTED && nfp_area.dirty) {
+        pthread_mutex_unlock(&nfp_lock);
+        if (off) hle_signal_system_event_binding(off);
+        return -1;
+    }
+    if (nfp_figure >= 0) figure = nfp_figure;
+    else if (nfp_figure == NFP_IMPORTED) { imported = 1; memcpy(dump, nfp_import_dump, sizeof dump); }
+    else if (nfp_last_import_valid) { imported = 1; memcpy(dump, nfp_last_import_dump, sizeof dump); }
+    else if (nfp_last_figure >= 0) figure = nfp_last_figure;
+    else {
+        pthread_mutex_unlock(&nfp_lock);
+        if (off) hle_signal_system_event_binding(off);
+        return 0;
+    }
+    if (nfp_device == DEVICE_ACTIVE || nfp_device == DEVICE_MOUNT) { nfp_device = DEVICE_DEACTIVE; lift = deactivate_event; }
+    nfp_import_lift_at = 0; ++nfp_import_generation; nfp_area.dirty = nfp_area.open = 0;
+    if (imported) {
+        memcpy(nfp_import_dump, dump, sizeof dump); nfp_figure = NFP_IMPORTED;
+        nfp_import_queued = nfp_import_advanced = 0; nfp_import_version = nfp_queue_version; nfp_area_load();
+    } else nfp_figure = figure;
+    if (nfp_device == DEVICE_SEARCH || nfp_device == DEVICE_DEACTIVE) { nfp_device = DEVICE_ACTIVE; seen = activate_event; }
+    pthread_mutex_unlock(&nfp_lock);
+    if (off) hle_signal_system_event_binding(off);
+    if (lift) hle_signal_system_event(lift);
+    if (seen) { runtime_front_amiibo_picker(0); hle_signal_system_event(seen); }
+    fprintf(stderr, "[amiibo] rescan %s%s\n", imported ? "Imported amiibo" : figures[figure].name,
+            seen ? " (seen by the game)" : " (waiting for the next scan)");
+    return 1;
+}
 void runtime_amiibo_remove(void) { runtime_amiibo_place(-1); }
 int runtime_amiibo_present(void) {
     pthread_mutex_lock(&nfp_lock);
@@ -226,7 +268,7 @@ static void nfp_arm_imported_lift_locked(void) {
 }
 static unsigned nfp_finalize(void) {
     pthread_mutex_lock(&nfp_lock);
-    nfp_state = 0; nfp_device = DEVICE_INIT; nfp_figure = -1;
+    nfp_state = 0; nfp_device = DEVICE_INIT; nfp_figure = -1; nfp_last_figure = -1; nfp_last_import_valid = 0;
     nfp_import_lift_at = 0; nfp_area.open = nfp_area.dirty = 0;
     ++nfp_import_generation; activate_event = deactivate_event = NULL; nfp_deactivate_binding = 0;
     pthread_mutex_unlock(&nfp_lock);

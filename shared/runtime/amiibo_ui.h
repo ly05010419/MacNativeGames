@@ -77,6 +77,15 @@ static void settings_amiibo_rows(NSMutableArray<TOTKSettingRow *> *rows) {
     [rows addObject:settings_amiibo_button_row(settings_text("读卡器","Reader"), ^NSString *{
         return runtime_amiibo_present()?settings_text("amiibo 在读卡器上","amiibo on reader"):settings_text("空","Empty");
     },settings_text("移开","Remove"),^{runtime_amiibo_remove();settings_refresh_all();})];
+    [rows addObject:settings_amiibo_button_row(settings_text("重刷当前 amiibo","Rescan current amiibo"), ^NSString *{
+        return settings_text("重复读取最近一次使用的 amiibo","Read the last amiibo again");
+    },settings_text("重刷","Rescan"),^{
+        int result=runtime_amiibo_rescan_current();
+        settings_footer_note(result>0?settings_text("已放上读卡器，等待游戏读取","On reader; waiting for the game"):
+            result<0?settings_text("当前 amiibo 正在写入应用区","The current amiibo application area is being written"):
+            settings_text("没有可重刷的 amiibo","No amiibo to rescan"),result<=0);
+        settings_refresh_all();
+    })];
     NSMutableArray<NSString *> *buttons=[NSMutableArray arrayWithObject:settings_text("未设置（默认）","Unassigned (default)")];
     NSMutableArray<NSNumber *> *values=[NSMutableArray arrayWithObject:@(-1)];
 #ifdef MNG_SWITCH2_PRO
