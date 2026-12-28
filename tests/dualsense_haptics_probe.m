@@ -233,7 +233,8 @@ int main(void) { @autoreleasepool {
     in = firsts + nexts; rumble_for(200, 0.5f, 0.5f); assert(firsts + nexts == in);
     slowLink = 0; ds_haptics_pad(YES); settle(); rumble_until(LIMIT_MS, 0.5f, 0.5f, ^BOOL { return firsts + nexts > in; }); assert(dsPlaying && firsts + nexts > in);
     runtime_haptics_choose(0); settle(); assert(!dsPlaying && !btPad); runtime_haptics_choose(1); settle(); assert(dsPlaying && btPad);
-    linkLost = 1; rumble_until(LIMIT_MS, 0.5f, 0.5f, ^BOOL { return !dsPlaying; }); settle(); assert(!dsPlaying && !btPad); linkLost = 0;            /* the controller went away */
+    /* The controller went away: the stream's thread stops playing first and queues the close after it, so wait for both. */
+    linkLost = 1; rumble_until(LIMIT_MS, 0.5f, 0.5f, ^BOOL { settle(); return !dsPlaying && !btPad; }); assert(!dsPlaying && !btPad); linkLost = 0;
     ds_haptics_pad(YES); settle(); assert(dsPlaying && btPad);
     dispatch_sync(rumbleQueue, ^{ wireless = 0; }); cable(1); assert(dsPlaying && !btPad && dsDevice);          /* the cable wins */
     assert(hidCloses == hidOpens - 1);

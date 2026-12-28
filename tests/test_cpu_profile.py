@@ -136,7 +136,10 @@ class CpuProfile(unittest.TestCase):
         self.assertGreater(rounds, SPAN_S * 1e6 / ROUND_US * 0.5)
         self.assertAlmostEqual(per, span * 1e3 / rounds, delta=0.01)
         self.assertEqual(self.head.group(9), 'waits reading the clock')
-        self.assertGreater(float(self.head.group(8)), 0.5)   # the sampler spins between rounds
+        # The sampler spins between rounds: about a core, or the share a Mac short of cores leaves it (2026-12-28 CI: 0.47,
+        # 0.48). One that sleeps between them takes 0.02-0.03, as the run on a timer shows.
+        asleep = next(m for m in map(HEAD.search, self.sleep_out.splitlines()) if m)
+        self.assertGreater(float(self.head.group(8)), max(0.2, 4 * float(asleep.group(8))), self.out)
         self.assertEqual([int(self.head.group(i)) for i in (10, 11, 12)], [0, 0, 0], self.out)
         self.assertEqual(int(self.head.group(6)), sum(self.samples.values()), self.out)
         self.assertEqual(int(self.head.group(7)), len(self.stacks))
