@@ -213,11 +213,11 @@ static int path_ok(const char *p);
    original is then the build's checked file, so the RomFS original is not read again. A mod's file also replaces the
    texture pack's: the pack is the picture's ground, the mod the player's choice for that one. Any other collision stops the
    start. */
-#if !TARGET_OS_IPHONE && !defined(GAME_NS2)
-/* Tears of the Kingdom and Breath of the Wild on the Mac (PR #2341; Tears of the Kingdom too since 2026-11-22, user's call):
+#if !TARGET_OS_IPHONE && (!defined(GAME_NS2) || defined(GAME_TOTK2))
+/* Tears of the Kingdom (1.4.3 and its NS2 Edition) and Breath of the Wild on the Mac (PR #2341; Tears of the Kingdom too since 2026-11-22, user's call):
    a verification record for the player's mods (TOTK_ROMFS_MODS), as the RomFS image has one. Breath of the Wild's HD
    texture pack is 3,657 files: its full check hashes 24.5 GB (the pack and the RomFS originals it replaces) and took 61 s
-   at every start on the M2 Air (2026-11-20). iOS and the Switch 2 games keep the full check. The record is a SHA-256 over the manifest's bytes, the RomFS image's
+   at every start on the M2 Air (2026-11-20). iOS and the other Switch 2 games keep the full check. The record is a SHA-256 over the manifest's bytes, the RomFS image's
    identity (the originals are slices of it) and each listed file's identity (device, inode, size, mtime, birth time; ctime
    left out as in chunk_proofs). It lives in TOTK_ROMFS_PROOF_DIR (the player's data folder), never in the mods folder, and
    holds one set: another pack or a changed file hashes again. Like the RomFS record it is a startup shortcut for unchanged
@@ -264,7 +264,7 @@ static void overlay_load(const char *dir,int required,int mods) {
  if(!m&&required){fprintf(stderr,"[totk] RomFS overlay: %s missing; build it with scripts/make_output_res_overlay.py <w>x<h>\n",path);runtime_fail("true-2K HeapDef overlay missing (make romfs-patches-out OUTPUT_RES=<w>x<h>)");}
  if(!m){fprintf(stderr,"[totk] RomFS overlay: none (%s)\n",path);return;}
  char line[8192];size_t first=noverlay,replaced=0,packs=0;uint64_t hashed=0,t0=runtime_now_ns();
-#if !TARGET_OS_IPHONE && !defined(GAME_NS2)
+#if !TARGET_OS_IPHONE && (!defined(GAME_NS2) || defined(GAME_TOTK2))
  /* only the player's mods folder: the button icons (TOTK_ROMFS_BUTTON_ICONS) are also loaded as a mod, and a second record
     for them would overwrite this one at every start; they are small and hash in milliseconds */
  const char *mv=getenv("TOTK_ROMFS_MODS");
@@ -296,7 +296,7 @@ static void overlay_load(const char *dir,int required,int mods) {
  fclose(m);
  if(packs)fprintf(stderr,"[totk] RomFS overlay: %zu files from %s replace the texture pack's\n",packs,dir);
  if(noverlay-first>16)fprintf(stderr,"[totk] RomFS overlay: %zu files from %s (%zu more not listed)\n",noverlay-first+replaced,dir,noverlay-first-16);
-#if !TARGET_OS_IPHONE && !defined(GAME_NS2)
+#if !TARGET_OS_IPHONE && (!defined(GAME_NS2) || defined(GAME_TOTK2))
  if(trusted&&(noverlay>first||replaced)){fprintf(stderr,"[totk] RomFS overlay: %s checked, %zu files, unchanged since their full SHA-256 check: record reused in %.2f s (TOTK_ROMFS_VERIFY=full hashes again)\n",dir,noverlay-first+replaced,(runtime_now_ns()-t0)/1e9);return;}
  if(mkeyok&&(noverlay>first||replaced)){uint8_t again[32];if(mods_key(dir,pre,again)&&!memcmp(again,mkey,32))mods_proof_write(mkey);}   /* only when nothing moved during the hash */
 #endif

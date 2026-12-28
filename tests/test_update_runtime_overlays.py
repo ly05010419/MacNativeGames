@@ -124,8 +124,9 @@ class Ns2Overlays(unittest.TestCase):
         self.assertIn("for size in sizes:", source)
 
     def test_native_5k_of_the_edition_is_the_builds_choice(self):
-        """tk2's 5120x2880 overlay comes only from a full build with native 5K (--native-5k, or 32 GB-plus by default);
-        the build first removes an earlier one, and an express update neither makes nor removes it (the table has 4K)."""
+        """tk2's 5120x2880 overlay is controlled by native-5k (not unconditional NS2_OUTPUT_OVERLAYS, which stays 4K):
+        full builds remove any earlier 5K overlay first and add 5120x2880 only when native 5K is enabled, while
+        update_runtime.py manages 5120x2880 separately via prepare_native_5k / replace_native_5k."""
         source = (ROOT / 'build_app.py').read_text()
         block = source[source.index("    sizes = NS2_OUTPUT_OVERLAYS.get(v, ())"):source.index("    for size in sizes:")]
         for text in ("if v == 'tk2':", 'remove_large_output_overlays(tree, v)', 'native_5k_enabled(args.platform, v, args.native_5k)',

@@ -47,6 +47,7 @@ class Tk2BowWiring(unittest.TestCase):
         text = code(RUNTIME / 'feedback_game.h')
         self.assertIn('defined(GAME_TOTK2)', text.split('#define BOW_STATE_SUPPORTED 1')[0])
         branch = text.split('#elif defined(GAME_TOTK2)')[1].split('#else')[0]
+        self.assertIn('if (!runtime_save_opened()) return BOW_UNKNOWN;', branch)
         self.assertIn('bow_state_totk_at(main_base, TOTK2_SCENE_SLOT, TOTK2_SCENE, TOTK2_ACTOR_NAME', branch)
 
     def test_probe_is_off_by_default(self):
