@@ -250,6 +250,8 @@ typedef struct thr {
     volatile uintptr_t *hle_slot;   // this thread's host-stack TSD slot (0 while it runs a host function), read by core waiters (totk_kick, BotW's core_kick)
     volatile uint16_t *tlr16;       // TOTK: its ThreadLocalRegion (+0x100 disable_count, +0x102 interrupt_flag)
     uint64_t ap_sig_ns;             // TOTK: when a core waiter last signalled it; BotW: when the signal not yet handled was sent (0 once handled)
+    _Atomic uint64_t sig_pause_epoch;   // non-zero while parked inside SIGUSR2 pause barrier (async-signal-safe, matches g_pause_epoch)
+    _Atomic int sig_pause_pending;      // set before pause sends SIGUSR2 so handler never falls through to G on rollback
 #ifdef GAME_BOTW
     uint64_t cwait_ns;            // when it last queued for a virtual core (starvation rule, core_beats)
     uint64_t protect_until;       // given a core by the starvation rule: no priority preemption before this
@@ -281,6 +283,39 @@ static struct { int type; void *obj; } g_h[MAX_H];
 static pthread_key_t g_keythr;
 static uint64_t g_next_id = 0x51;
 static thr_t *g_wait;          // 全部在等的线程（锁 / 条件 / 地址 / 同步） | All waiting threads (lock / condition / address / synchronization)
+#if !defined(GAME_LM3) && !defined(GAME_MVDK) && !defined(GAME_ORI) && !defined(GAME_TOMODACHI) && !defined(GAME_UNICORN) && !defined(GAME_WONDER) && !defined(GAME_OT0) && !defined(GAME_PLA) && !defined(GAME_PSV) && !defined(GAME_SSBU) && !defined(GAME_TMNT) && !defined(GAME_XC3) && !defined(GAME_ALC) && !defined(GAME_BY3) && !defined(GAME_DREAD) && !defined(GAME_EOW) && !defined(GAME_XCX) && !defined(GAME_ACNH) && !defined(GAME_KIRBY)
+#define THREADS_HAS_PAUSE 1
+#include <stdatomic.h>
+#include <sys/select.h>
+/* Pause state: 0 = running, 1 = pausing (barrier in progress), 2 = paused.
+   One atomic word avoids any tear between "pausing" and "paused"; g_pause_epoch
+   prevents ABA races when a thread parked in SIGUSR2 resumes just before another pause. */
+static _Atomic int g_pause_state = 0;
+static _Atomic uint64_t g_pause_epoch = 0;
+static _Atomic uint64_t g_pause_sig_taken = 0;
+static pthread_cond_t g_pause_cv = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_pause_ack_cv = PTHREAD_COND_INITIALIZER;
+/* Strictly async-signal-safe pause parking inside SIGUSR2: uses only C11 atomics
+   and POSIX async-signal-safe select(2), never touches pthread_mutex/pthread_cond
+   or libc allocator locks. */
+static void pause_signal_park(thr_t *t) {
+    int saved = errno;
+    uint64_t ep = atomic_load_explicit(&g_pause_epoch, memory_order_acquire);
+    atomic_store_explicit(&t->sig_pause_epoch, ep, memory_order_release);
+    while (atomic_load_explicit(&g_pause_state, memory_order_acquire) != 0) {
+        struct timeval tv = {0, 1000};   /* 1 ms */
+        (void)select(0, NULL, NULL, NULL, &tv);
+        uint64_t cur_ep = atomic_load_explicit(&g_pause_epoch, memory_order_acquire);
+        if (cur_ep != ep && atomic_load_explicit(&g_pause_state, memory_order_acquire) != 0) {
+            ep = cur_ep;
+            atomic_store_explicit(&t->sig_pause_epoch, ep, memory_order_release);
+        }
+    }
+    atomic_store_explicit(&t->sig_pause_epoch, 0, memory_order_release);
+    atomic_fetch_add_explicit(&g_pause_sig_taken, 1, memory_order_relaxed);
+    errno = saved;
+}
+#endif
 
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
 #ifdef GAME_BOTW
@@ -1010,7 +1045,10 @@ static void core_put(thr_t *t) {   // holding G
     int c = t->cur_core; t->cur_core = -1; t->preempt = 0; t->kicked = 0; g_core_owner[c] = NULL; core_grant(c);
 #else
     if (dm_core_diag_enabled() && t->core_since) t->core_held_ns += now_ns() - t->core_since;   // core_table
-    int c = t->cur_core; t->cur_core = -1; t->preempt = 0; g_core_owner[c] = NULL; core_grant(c);
+    int c = t->cur_core; t->cur_core = -1; t->preempt = 0; g_core_owner[c] = NULL;
+    if (atomic_load_explicit(&g_pause_state, memory_order_relaxed) != 0)
+        pthread_cond_broadcast(&g_pause_ack_cv);
+    else core_grant(c);
 #endif
 #endif
 #endif
@@ -1948,6 +1986,7 @@ static void core_unqueue(thr_t *t) {   // holding G: out of the core wait queue,
    Holding G. */
 static int g_wake_queue_on = -1;   /* TOTK_WAKE_QUEUE=0: a woken thread queues only when it reaches core_take (old) */
 static void wake_queue(thr_t *t) {
+    if (atomic_load_explicit(&g_pause_state, memory_order_relaxed) != 0) return;
     if (g_wake_queue_on < 0) { const char *e = getenv("TOTK_WAKE_QUEUE"); g_wake_queue_on = !(e && !strcmp(e, "0")); fprintf(stderr, "[threads] woken threads compete for a core at once: %s\n", g_wake_queue_on ? "on" : "off (TOTK_WAKE_QUEUE=0)"); }
     if (!g_wake_queue_on || !cores_enabled() || t->cur_core >= 0 || t->cqueued || !t->started || t->exited) return;
     for (int i = 0; i < NCORE; i++) if (core_allowed(t, i) && !g_core_owner[i]) return;   /* a free core: core_take takes it */
@@ -2080,7 +2119,10 @@ static int totk_kick(thr_t *t) {   // holding G, t waiting: mark (and signal) th
 static void totk_preempt_signal(int sig, siginfo_t *si, void *context) {
     (void)sig; (void)si;
     thr_t *t = me_or_null();
-    if (!t || !__atomic_load_n(&t->preempt, __ATOMIC_ACQUIRE) || t->cur_core < 0) return;
+    if (!t || t->cur_core < 0) return;
+    int pause_sig = atomic_exchange_explicit(&t->sig_pause_pending, 0, memory_order_acq_rel);
+    int pausing = atomic_load_explicit(&g_pause_state, memory_order_acquire) != 0;
+    if (!pausing && !pause_sig && !__atomic_load_n(&t->preempt, __ATOMIC_ACQUIRE)) return;
     uint64_t pc = (uint64_t)((ucontext_t *)context)->uc_mcontext->__ss.__pc;
     uintptr_t tp; __asm__ volatile("mrs %0, tpidrro_el0" : "=r"(tp));
     if (!runtime_hle_tsd_off || !*(volatile uintptr_t *)(tp + runtime_hle_tsd_off) || !runtime_guest_code_pc(pc)) {
@@ -2093,8 +2135,18 @@ static void totk_preempt_signal(int sig, siginfo_t *si, void *context) {
        held, on the same core. The TLR is the game's tpidrro, which the loader keeps in runtime_keys[2]. */
     { volatile uint16_t *tlr = *(uint16_t *volatile *)(tp + (uintptr_t)runtime_keys[2] * 8);
       if (tlr && tlr[0x100 / 2]) { tlr[0x102 / 2] = 1; __atomic_fetch_add(&g_ap_deferred, 1, __ATOMIC_RELAXED); return; } }
+    if (pausing || pause_sig) {
+        if (atomic_load_explicit(&g_pause_state, memory_order_acquire) != 0) pause_signal_park(t);
+        return;   /* never fall through to pthread_mutex_lock / core_take after a pause SIGUSR2 */
+    }
     int saved = errno;
     pthread_mutex_lock(&G);
+    if (atomic_load_explicit(&g_pause_state, memory_order_relaxed) != 0) {
+        pthread_mutex_unlock(&G);
+        pause_signal_park(t);
+        errno = saved;
+        return;
+    }
     if (t->cur_core >= 0 && totk_should_yield(t)) { core_put(t); core_take(t); g_ap_taken++; }
     else t->preempt = 0;
     pthread_mutex_unlock(&G);
@@ -2105,6 +2157,11 @@ static void totk_preempt_signal(int sig, siginfo_t *si, void *context) {
 #endif
 static void core_take(thr_t *t) {   // holding G; waits until a core in t's mask is handed over
     if (!cores_enabled() || t->cur_core >= 0) return;
+#ifdef THREADS_HAS_PAUSE
+    while (atomic_load_explicit(&g_pause_state, memory_order_relaxed) != 0)
+        pthread_cond_wait(&g_pause_cv, &G);
+    if (!cores_enabled() || t->cur_core >= 0) return;
+#endif
     if (!(t->mask & ((1u << NCORE) - 1))) die("thread %#x core mask %#llx has no application core", t->handle, (unsigned long long)t->mask);
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_EOW) || defined(GAME_XCX)
     int c = t->core >= 0 && t->core < NCORE && core_allowed(t, t->core) && !g_core_owner[t->core] ? t->core : -1;
@@ -2168,6 +2225,9 @@ static void core_reserve_for(thr_t *w) {   // holding G
     int reported = 0, tlc = tl_on();
     if (tlc) totk_tl(TLK_CW_IN, 0, 0);
     while (t->cur_core < 0) {   // kicked owners are signalled again every millisecond; otherwise look again every 20 ms (starvation, inheritance)
+        if (atomic_load_explicit(&g_pause_state, memory_order_relaxed) != 0) {
+            pthread_cond_wait(&g_pause_cv, &G); continue;
+        }
         struct timespec again = {0, core_kick(t) ? 1000000 : 20000000};
         pthread_cond_timedwait_relative_np(&t->cv, &G, &again);
         if (!reported && t->cur_core < 0 && t->cwait_ns && now_ns() - t->cwait_ns >= STARVE_NS) { if (core_diag_on()) core_wait_report(t, t->cwait_ns); reported = 1; }
@@ -2180,6 +2240,9 @@ static void core_reserve_for(thr_t *w) {   // holding G
     if (core_migrate(t)) return;
     int reported = 0;
     while (t->cur_core < 0) {   // the owners it beats are marked (and, with the asynchronous preemption, signalled again every millisecond)
+        if (atomic_load_explicit(&g_pause_state, memory_order_relaxed) != 0) {
+            pthread_cond_wait(&g_pause_cv, &G); continue;
+        }
         int kick = totk_kick(t) && totk_ap_on();
         if (!kick && (reported || !core_diag_on())) { pthread_cond_wait(&t->cv, &G); continue; }
         struct timespec again = {0, kick ? 1000000 : CORE_DIAG_NS};   // TOTK_CORE_DIAG: one look at the owners once a wait gets long
@@ -2260,13 +2323,26 @@ static void preempt_signal(int sig, siginfo_t *si, void *context) {
     (void)sig; (void)si;
     thr_t *t = me_or_null();
     if (t) __atomic_store_n(&t->ap_sig_ns, 0, __ATOMIC_RELEASE);   // handled: core_kick may signal it again
-    if (!t || !__atomic_load_n(&t->preempt, __ATOMIC_ACQUIRE) || t->cur_core < 0) return;
+    if (!t || t->cur_core < 0) return;
+    int pause_sig = atomic_exchange_explicit(&t->sig_pause_pending, 0, memory_order_acq_rel);
+    int pausing = atomic_load_explicit(&g_pause_state, memory_order_acquire) != 0;
+    if (!pausing && !pause_sig && !__atomic_load_n(&t->preempt, __ATOMIC_ACQUIRE)) return;
     uint64_t pc = (uint64_t)((ucontext_t *)context)->uc_mcontext->__ss.__pc;
     uintptr_t tp; __asm__ volatile("mrs %0, tpidrro_el0" : "=r"(tp));
     if (!runtime_hle_tsd_off || !*(volatile uintptr_t *)(tp + runtime_hle_tsd_off) || !runtime_guest_code_pc(pc)) {
         atomic_fetch_add_explicit(&g_preempt_refused, 1, memory_order_relaxed); return; }
+    if (pausing || pause_sig) {
+        if (atomic_load_explicit(&g_pause_state, memory_order_acquire) != 0) pause_signal_park(t);
+        return;   /* never fall through to pthread_mutex_lock / core_take after a pause SIGUSR2 */
+    }
     int saved = errno;
     pthread_mutex_lock(&G);
+    if (atomic_load_explicit(&g_pause_state, memory_order_relaxed) != 0) {
+        pthread_mutex_unlock(&G);
+        pause_signal_park(t);
+        errno = saved;
+        return;
+    }
     if (t->cur_core >= 0 && core_should_yield(t)) { core_put(t); core_take(t); g_preempt_async++; }
     else t->preempt = 0;
     pthread_mutex_unlock(&G);
@@ -2388,8 +2464,14 @@ static _Atomic uint64_t g_spin_passes, g_spin_handoffs;
 static int spin_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_SPIN"); v = !(e && !strcmp(e, "0")); } return v; }
 static uint64_t spin_handoff_ns(void) { static int64_t v = -1; if (v < 0) { const char *e = getenv("TOTK_SPIN_HANDOFF_US"); v = (e ? atoll(e) : 50) * 1000; } return (uint64_t)v; }
 static __thread uint64_t sw_head, sw_t0, sw_last, sw_nsvc;
+void runtime_core_checkpoint(void);
 void runtime_spin_wait(unsigned module, uint64_t head) {
     atomic_fetch_add_explicit(&g_spin_passes, 1, memory_order_relaxed);
+    if (atomic_load_explicit(&g_pause_state, memory_order_acquire) != 0) {
+        runtime_core_checkpoint();
+        sw_last = now_ns();
+        return;
+    }
     if (!spin_on()) return;
     thr_t *t = me_or_null(); if (!t || t->cur_core < 0) return;
     uint64_t now = now_ns(), key = head ^ ((uint64_t)module << 56);
@@ -2459,21 +2541,34 @@ void runtime_core_checkpoint(void) {
     pthread_mutex_lock(&G); t->preempt = 0; core_put(t); core_take(t); pthread_mutex_unlock(&G);
 #else
     thr_t *t = me_or_null();
+    if (!t) return;
+#ifdef GAME_BOTW
+    if (!t->hle_slot) note_host_slot(t);   // once, at its first SVC (its slots are set by then): for core_kick
+#else
+    if (!t->hle_slot) totk_note_self(t);   // once, at its first SVC (its slots are set by then)
+#endif
+    if (atomic_load_explicit(&g_pause_state, memory_order_acquire) != 0) {
+        pthread_mutex_lock(&G);
+        int had_core = t->cur_core >= 0;
+        if (had_core) core_put(t);
+        while (atomic_load_explicit(&g_pause_state, memory_order_relaxed) != 0)
+            pthread_cond_wait(&g_pause_cv, &G);
+        if (had_core) core_take(t);
+        pthread_mutex_unlock(&G);
+        return;
+    }
 #ifdef GAME_BOTW
     /* Breath of the Wild (botw.md): the preempt flag is set when a waiter queues up, but a waiter's mask or priority can
        change while it waits; so at every SVC a core owner also looks at the queue itself (core_should_yield: Horizon's
        rule, see core_beats). */
-    if (t && !t->hle_slot) note_host_slot(t);   // once, at its first SVC (its slots are set by then): for core_kick
-    if (!t || t->cur_core < 0 || (!t->preempt && !__atomic_load_n(&g_core_wait, __ATOMIC_RELAXED))) return;
+    if (t->cur_core < 0 || (!t->preempt && !__atomic_load_n(&g_core_wait, __ATOMIC_RELAXED))) return;
     pthread_mutex_lock(&G);
     if (t->cur_core >= 0 && core_should_yield(t)) { core_put(t); core_take(t); }
     else t->preempt = 0;
     pthread_mutex_unlock(&G);
     return;
-#else
-    if (t && !t->hle_slot) totk_note_self(t);   // once, at its first SVC (its slots are set by then)
 #endif
-    if (!t || !t->preempt) return;
+    if (!t->preempt) return;
     pthread_mutex_lock(&G); t->preempt = 0; core_put(t); core_take(t); pthread_mutex_unlock(&G);
 #endif
 #endif
@@ -8283,5 +8378,73 @@ __attribute__((constructor)) static void dump_init(void) {
     const char *e = getenv("TOTK_DUMP_AFTER"); if (!e) return;
     pthread_t th; pthread_create(&th, NULL, dump_after, (void *)(uintptr_t)strtoul(e, NULL, 10)); pthread_detach(th);
 }
+#ifdef THREADS_HAS_PAUSE
+int runtime_threads_pause(uint64_t timeout_ns) {
+    pthread_mutex_lock(&G);
+    if (!cores_enabled()) {
+        pthread_mutex_unlock(&G);
+        fprintf(stderr, "[threads] pause barrier unavailable with TOTK_FREE_CORES=1\n");
+        return -1;
+    }
+    if (atomic_load_explicit(&g_pause_state, memory_order_relaxed) == 2) {
+        pthread_mutex_unlock(&G);
+        return 0;
+    }
+    uint64_t epoch = atomic_fetch_add_explicit(&g_pause_epoch, 1, memory_order_relaxed) + 1;
+    atomic_store_explicit(&g_pause_state, 1, memory_order_release);
+#ifndef GAME_BOTW
+    int ap = totk_ap_on();
+#else
+    int ap = async_preempt_on();
+#endif
+    uint64_t t0 = now_ns();
+    while (1) {
+        int active = 0;
+        for (int i = 0; i < NCORE; i++) {
+            thr_t *o = g_core_owner[i];
+            if (!o) continue;
+            if (atomic_load_explicit(&o->sig_pause_epoch, memory_order_acquire) == epoch) continue;
+            active++;
+            volatile uintptr_t *slot = __atomic_load_n(&o->hle_slot, __ATOMIC_ACQUIRE);
+            if (slot && o->tlr16 && o->tlr16[0x100 / 2]) {
+                o->tlr16[0x102 / 2] = 1;
+            } else if (ap && (!slot || *slot != 0)) {
+                atomic_store_explicit(&o->sig_pause_pending, 1, memory_order_release);
+                pthread_kill(o->pt, SIGUSR2);
+            }
+        }
+        if (active == 0) break;
+        if (now_ns() - t0 >= timeout_ns) {
+            fprintf(stderr, "[threads] pause barrier timed out (%d active cores remaining)\n", active);
+            atomic_store_explicit(&g_pause_state, 0, memory_order_release);
+            pthread_cond_broadcast(&g_pause_cv);
+            for (int i = 0; i < NCORE; i++) if (!g_core_owner[i]) core_grant(i);
+            pthread_mutex_unlock(&G);
+            return -1;
+        }
+        struct timespec step = {0, 1000000}; // 1 ms
+        pthread_cond_timedwait_relative_np(&g_pause_ack_cv, &G, &step);
+    }
+    atomic_store_explicit(&g_pause_state, 2, memory_order_release);
+    pthread_mutex_unlock(&G);
+    return 0;
+}
+
+void runtime_threads_resume(void) {
+    pthread_mutex_lock(&G);
+    if (atomic_load_explicit(&g_pause_state, memory_order_relaxed) == 0) {
+        pthread_mutex_unlock(&G);
+        return;
+    }
+    atomic_store_explicit(&g_pause_state, 0, memory_order_release);
+    pthread_cond_broadcast(&g_pause_cv);
+    for (int i = 0; i < NCORE; i++) if (!g_core_owner[i]) core_grant(i);
+    pthread_mutex_unlock(&G);
+}
+
+int runtime_threads_is_paused(void) {
+    return atomic_load_explicit(&g_pause_state, memory_order_acquire) == 2;
+}
+#endif
 #endif
 #endif

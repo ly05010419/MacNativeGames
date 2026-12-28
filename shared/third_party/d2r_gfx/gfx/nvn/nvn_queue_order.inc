@@ -137,6 +137,9 @@ static int qo_defer_to_flush(void) { static int on = -1; if (on < 0) { const cha
 #define QO_DEFAULT 0
 #endif
 static int qo_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("OOT_QUEUE_ORDER"); on = e ? atoi(e) != 0 : QO_DEFAULT; LOG("[nvn] guest queue ordering %s", on ? "on: cross-queue waits are honoured" : e ? "off (OOT_QUEUE_ORDER=0)" : "off (on by default for Ocarina of Time and Tears of the Kingdom NS2; OOT_QUEUE_ORDER=1 turns it on)"); } return on; }
+__attribute__((weak)) int runtime_threads_is_paused(void) { return 0; }
+__attribute__((weak)) uint64_t runtime_guest_time_ns(void) { return now_ns(); }
+static uint64_t qo_clock_ns(void) { return runtime_guest_time_ns(); }
 static uint64_t qo_timeout_ns(void) { static uint64_t t; if (!t) { const char *e = getenv("OOT_QUEUE_ORDER_TIMEOUT_MS"); t = (uint64_t)(e ? atoi(e) : 200) * 1000000ull; if (!t) t = 1; } return t; }
 static qo_q *qo_queue(const NVNqueue *q) {
     for (int i = 0; i < g_qo_nq; i++) if (g_qo_q[i].q == q) return &g_qo_q[i];
@@ -262,10 +265,10 @@ static void qo_check_rest(const qo_item *it, const uint64_t *w, int nw) {
     const uint8_t *bad = NULL; int i = 0;
     for (; i < nw; i++) if (!qo_stream_ok((const uint8_t *)(uintptr_t)w[i], 0, &bad)) break;
     if (i == nw) return;
-    uint64_t now = now_ns();
+    uint64_t now = now_ns(), cnow = qo_clock_ns();
     LOG("【红】[queue-order] recycled command memory before its replay: queue %p seq %llu (queue seq %llu) started=%d stream %d/%d (cursor levels %d, handles %d..%d) bad op at %p; submitted F%llu %.1f ms ago, flushed %.1f ms ago, parked %.1f ms; now F%llu; event %p mode %u target %u memory %u",
         (const void *)it->Q->q, (unsigned long long)it->seq, (unsigned long long)it->qseq, it->started, i, nw, it->ncur, it->next_h, it->n, (const void *)bad,
-        (unsigned long long)it->sub_frame, (now - it->sub_ns) / 1e6, it->flush_ns ? (now - it->flush_ns) / 1e6 : -1.0, it->started ? (now - it->parked_ns) / 1e6 : 0.0,
+        (unsigned long long)it->sub_frame, (now - it->sub_ns) / 1e6, it->flush_ns ? (now - it->flush_ns) / 1e6 : -1.0, it->started && cnow > it->parked_ns ? (cnow - it->parked_ns) / 1e6 : 0.0,
         (unsigned long long)g_frame_pub, (void *)it->wval, it->wmode, it->wtarget, it->wval ? *it->wval : 0);
     pthread_mutex_lock(&g_qo_mu);
     for (int k = 0; k < g_qo_nq; k++) { int c = 0; for (qo_item *x = g_qo_q[k].head; x; x = x->next) c++;
@@ -303,7 +306,7 @@ static int qo_run(qo_item *it) {
     int stopped = 0; const uint8_t *cur[40]; int ncur = 0;
     if (it->started) {
         mtl_qo_state_restore(it->state);
-        g_qo_resumes++; { uint64_t age = now_ns() - it->parked_ns; if (age > g_qo_park_max_ns) g_qo_park_max_ns = age; }
+        g_qo_resumes++; { uint64_t cnow = qo_clock_ns(); uint64_t age = cnow > it->parked_ns ? cnow - it->parked_ns : 0; if (age > g_qo_park_max_ns) g_qo_park_max_ns = age; }
         if (it->force) { op_hdr hh; memcpy(&hh, it->cur[0], sizeof hh); it->cur[0] += hh.size; it->force = 0; }   // past the wait the host cannot see satisfied
         for (int k = 0; k < it->ncur; k++) {
             const uint8_t *outer[40]; int no = 0;
@@ -335,7 +338,7 @@ static int qo_run(qo_item *it) {
         op_hdr wh; memcpy(&wh, cur[0], sizeof wh);
         if (wh.op == OP_WAIT_EVENT) { memcpy((void *)&it->wval, cur[0] + 8, 8); memcpy(&it->wmode, cur[0] + 16, 4); memcpy(&it->wtarget, cur[0] + 20, 4); }
         else it->wval = NULL;   // stopped after a signal that readied another queue: ready itself
-        it->parked_ns = now_ns();
+        it->parked_ns = qo_clock_ns();
         /* No uniform capture here: the rest runs on the GPU after its producer, and reads memory as it is then. A capture
            taken at the stop handed the forward pass blocks the game's worker threads had not filled yet (white frames). */
         if (!it->started) g_qo_parks++;
@@ -358,16 +361,18 @@ static int qo_run(qo_item *it) {
 static int qo_pump_n(int one_item) {
     int runs = 0;
     for (;;) {
+        if (runtime_threads_is_paused()) break;
         pthread_mutex_lock(&g_qo_mu);
         qo_item *best = NULL;
         for (int i = 0; i < g_qo_nq; i++) { qo_item *h = g_qo_q[i].head; if (h && qo_ready(h) && (!best || h->seq < best->seq)) best = h; }
         if (!best) {
             qo_item *oldest = NULL;   // safety: nothing can progress and a head has waited too long
             for (int i = 0; i < g_qo_nq; i++) { qo_item *h = g_qo_q[i].head; if (h && h->started && !h->wsync && (!oldest || h->parked_ns < oldest->parked_ns)) oldest = h; }
-            if (!oldest || now_ns() - oldest->parked_ns < qo_timeout_ns()) { pthread_mutex_unlock(&g_qo_mu); break; }
+            uint64_t cnow = qo_clock_ns();
+            if (!oldest || cnow <= oldest->parked_ns || cnow - oldest->parked_ns < qo_timeout_ns()) { pthread_mutex_unlock(&g_qo_mu); break; }
             g_qo_forced++;
             if (g_qo_forced <= 16) LOG("【红】[queue-order] queue %p waited %.0f ms on event %p (mode %u, value %u; memory %u) with nothing able to progress: resumed past the wait",
-                (const void *)oldest->Q->q, (now_ns() - oldest->parked_ns) / 1e6, (void *)oldest->wval, oldest->wmode, oldest->wtarget, oldest->wval ? *oldest->wval : 0);
+                (const void *)oldest->Q->q, (cnow - oldest->parked_ns) / 1e6, (void *)oldest->wval, oldest->wmode, oldest->wtarget, oldest->wval ? *oldest->wval : 0);
             oldest->force = 1; best = oldest;
         }
         if (best->present) {   // the frame's work on its queue is committed: show it
@@ -639,11 +644,12 @@ static void *qo_worker(void *unused) {
     }
     uint64_t items = 0;
     for (;;) {
+        if (runtime_threads_is_paused()) { usleep(10000); continue; }
         pthread_mutex_lock(&g_qo_mu);
         if (!g_qo_kick) { struct timespec ts = {0, 1000000}; pthread_cond_timedwait_relative_np(&g_qo_kick_cv, &g_qo_mu, &ts); }
         g_qo_kick = 0; int pend = qo_pending_locked();
         pthread_mutex_unlock(&g_qo_mu);
-        if (!pend) continue;
+        if (!pend || runtime_threads_is_paused()) continue;
         for (;;) {
             if (g_qo_port) { atomic_store(&g_qo_busy_item, ++items); atomic_store(&g_qo_busy_since, now_ns()); }
             replay_enter(); int r = qo_pump_n(1); if (g_qo_ntexrel) qo_texrel_sweep(); replay_leave();
@@ -663,8 +669,9 @@ static void qo_kick(void) { pthread_mutex_lock(&g_qo_mu); qo_kick_locked(); pthr
 static int qo_wait_locked(int (*done)(const void *), const void *arg, uint64_t timeout, uint64_t t0) {
     for (;;) {
         if (done(arg)) return 1;
-        if (!timeout || (timeout != UINT64_MAX && now_ns() - t0 >= timeout)) return 0;
-        qo_kick_locked();
+        uint64_t cnow = qo_clock_ns();
+        if (!timeout || (timeout != UINT64_MAX && !runtime_threads_is_paused() && cnow > t0 && cnow - t0 >= timeout)) return 0;
+        if (!runtime_threads_is_paused()) qo_kick_locked();
         struct timespec ts = {0, 500000}; pthread_cond_timedwait_relative_np(&g_qo_cv, &g_qo_mu, &ts);
     }
 }
@@ -732,7 +739,7 @@ static int qo_sync_done(const void *s) { return !(__atomic_load_n(&((const sync_
 /* A CPU wait (SyncWait) on a sync whose queue still has pending work; outputs the consistent (fenced, fence)
    snapshot read under g_qo_mu before unlocking so waiters on ARM64 never observe fenced == 1 with stale fence == 0. */
 static __attribute__((unused)) int qo_sync_wait_snapshot(const sync_t *s, uint64_t timeout, uint32_t *fenced_out, uint64_t *fence_out) {
-    uint64_t t0 = now_ns();
+    uint64_t t0 = qo_clock_ns();
     if (!qo_async()) {
         replay_enter(); pthread_mutex_lock(&g_qo_mu); for (int i = 0; i < g_qo_npsync; i++) if (g_qo_psync[i].s == s) qo_flush_queue(g_qo_psync[i].Q->q); pthread_mutex_unlock(&g_qo_mu); replay_leave();
         for (;;) {
@@ -743,7 +750,8 @@ static __attribute__((unused)) int qo_sync_wait_snapshot(const sync_t *s, uint64
             pthread_mutex_unlock(&g_qo_mu);
             replay_leave();
             if (!(f & 8)) { if (fenced_out) *fenced_out = f; if (fence_out) *fence_out = v; return 1; }
-            if (!timeout || (timeout != UINT64_MAX && now_ns() - t0 >= timeout)) return 0;
+            uint64_t cnow = qo_clock_ns();
+            if (!timeout || (timeout != UINT64_MAX && !runtime_threads_is_paused() && cnow > t0 && cnow - t0 >= timeout)) return 0;
             usleep(200);
         }
     }
@@ -768,7 +776,7 @@ static void qo_queue_wait_sync(const NVNqueue *q, const sync_t *s) {
     pthread_mutex_lock(&g_qo_mu);
     if (__atomic_load_n(&s->fenced, __ATOMIC_ACQUIRE) & 8) {
         qo_q *Q = qo_queue(q); qo_item *it = calloc(1, sizeof *it); if (!it) die("guest queue item");
-        it->Q = Q; it->seq = ++g_qo_seq; it->qseq = ++Q->seq_in; it->wsync = s; it->parked_ns = now_ns(); it->flushed = 1;
+        it->Q = Q; it->seq = ++g_qo_seq; it->qseq = ++Q->seq_in; it->wsync = s; it->parked_ns = qo_clock_ns(); it->flushed = 1;
         if (Q->head) { Q->tail->next = it; Q->tail = it; } else Q->head = Q->tail = it;
         queued = 1;
     }
@@ -786,13 +794,14 @@ static int qo_queue_idle(const void *q) { qo_flush_deps_locked((const NVNqueue *
 /* Before a present or a QueueFinish on q: its pending work must be committed first. */
 static void qo_drain(const NVNqueue *q) {
     if (!qo_on()) return;
-    uint64_t t0 = now_ns();
+    uint64_t t0 = qo_clock_ns();
     if (!qo_async()) {
         replay_enter(); pthread_mutex_lock(&g_qo_mu); qo_flush_queue(q); pthread_mutex_unlock(&g_qo_mu); replay_leave();
         for (;;) {
             replay_enter(); qo_pump(); pthread_mutex_lock(&g_qo_mu); int pend = qo_queue_pending(q); pthread_mutex_unlock(&g_qo_mu); replay_leave();
             if (!pend) return;
-            if (now_ns() - t0 > 2 * qo_timeout_ns()) { LOG("【红】[queue-order] queue %p still has parked work after %.0f ms at present / finish", (const void *)q, (now_ns() - t0) / 1e6); return; }
+            uint64_t cnow = qo_clock_ns();
+            if (!runtime_threads_is_paused() && cnow > t0 && cnow - t0 > 2 * qo_timeout_ns()) { LOG("【红】[queue-order] queue %p still has parked work after %.0f ms at present / finish", (const void *)q, (cnow - t0) / 1e6); return; }
             usleep(200);
         }
     }
@@ -800,8 +809,9 @@ static void qo_drain(const NVNqueue *q) {
     qo_flush_queue(q);
     if (!qo_wait_locked(qo_queue_idle, q, 2 * qo_timeout_ns(), t0)) {
         const qo_item *h = NULL; for (int i = 0; i < g_qo_nq; i++) if (g_qo_q[i].q == q) h = g_qo_q[i].head;
+        uint64_t cnow = qo_clock_ns();
         LOG("【红】[queue-order] queue %p still has parked work after %.0f ms at present / finish: head flushed=%d started=%d event=%p (mode %u, value %u; memory %u) wsync=%p",
-            (const void *)q, (now_ns() - t0) / 1e6, h ? h->flushed : -1, h ? h->started : -1, h ? (void *)h->wval : NULL, h ? h->wmode : 0, h ? h->wtarget : 0, h && h->wval ? *h->wval : 0, h ? (const void *)h->wsync : NULL);
+            (const void *)q, (cnow > t0 ? cnow - t0 : 0) / 1e6, h ? h->flushed : -1, h ? h->started : -1, h ? (void *)h->wval : NULL, h ? h->wmode : 0, h ? h->wtarget : 0, h && h->wval ? *h->wval : 0, h ? (const void *)h->wsync : NULL);
     }
     pthread_mutex_unlock(&g_qo_mu);
 }
@@ -827,11 +837,13 @@ static int qo_image_free(const void *idx) { return g_qo_pres_pending[(intptr_t)i
 /* nvnWindowAcquireTexture: that image's last queued present has run (its ticket is set). */
 static void qo_wait_present(int idx) {
     if (idx < 0 || idx >= 4 || !qo_on() || !qo_async()) return;
-    uint64_t t0 = now_ns();
+    uint64_t t0 = qo_clock_ns();
     pthread_mutex_lock(&g_qo_mu);
     qo_ev_add(QE_ACQ, NULL, (uint64_t)idx, 0, 0);
-    if (!qo_wait_locked(qo_image_free, (const void *)(intptr_t)idx, 4 * qo_timeout_ns(), t0))
-        LOG("【红】[queue-order] swapchain image %d: its last present still queued after %.0f ms at acquire", idx, (now_ns() - t0) / 1e6);
+    if (!qo_wait_locked(qo_image_free, (const void *)(intptr_t)idx, 4 * qo_timeout_ns(), t0)) {
+        uint64_t cnow = qo_clock_ns();
+        LOG("【红】[queue-order] swapchain image %d: its last present still queued after %.0f ms at acquire", idx, (cnow > t0 ? cnow - t0 : 0) / 1e6);
+    }
     qo_ev_add(QE_ACQ_OUT, NULL, (uint64_t)idx, 0, 0);
     pthread_mutex_unlock(&g_qo_mu);
 }

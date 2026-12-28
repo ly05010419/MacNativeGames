@@ -9311,8 +9311,10 @@ static MovieGuest G; static int g_ready;
 static int g_negative = -1;   /* probe-movie negative controls only: 1 = U and V swapped, 2 = no format-changed event */
 static int negative(void) { if (g_negative < 0) { const char *e = getenv("TOTK_PROBE_NEGATIVE"); g_negative = e ? atoi(e) : 0; } return g_negative; }
 static uint64_t now_ns(void);
-static uint64_t (*g_clock)(void) = now_ns;
-void movie_host_set_clock(uint64_t (*clock)(void)) { g_clock = clock ? clock : now_ns; }
+__attribute__((weak)) uint64_t runtime_guest_time_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+static uint64_t guest_clock_ns(void) { return runtime_guest_time_ns(); }
+static uint64_t (*g_clock)(void) = guest_clock_ns;
+void movie_host_set_clock(uint64_t (*clock)(void)) { g_clock = clock ? clock : guest_clock_ns; }
 /* Breath of the Wild (Switch 1 and Switch 2 Edition): off by default. The frame pacing holds the game at 30 fps while
    a movie plays (game_patches_botw.c / bw2_patches.h runtime_game_fps_limit), so it takes every frame at the movie's
    rate as on the console; dropping late frames left the first tower's cutscene on a black screen after its last frame,
