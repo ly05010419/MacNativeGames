@@ -11,3 +11,6 @@ static inline void totk_ui_squeeze(double a, double *ux, double *uy) {
     *ux = f > 1.001 ? f : 1;
     *uy = f < 0.999 ? 1 / f : 1;
 }
+/* The ratio totk_ui_squeeze is given with UI layouts of another shape in force (runtime/ui_layouts.h): a (0 = the game's own 16:9) as it looks from the loaded layouts. Unchanged with the
+   game's own; 16:9, so no squeeze, when the picture has the layouts' shape. */
+static inline double ui_layout_relative(double a, double loaded) { return (a > 0 ? a : 16.0 / 9.0) * (16.0 / 9.0) / loaded; }
