@@ -3,7 +3,10 @@
    veneer at +1408 in the block (ldr x16, #8; br x16; the wrapped hook's address). Included by test_tk2_patches.c. */
 #include "../games/totk/third_party/d2r_gfx/gfx/nvn/totk_prompt_icons.h"
 static int prompt_wrapped;
-void *runtime_hle_wrap_named(void *fn, const char *name) { (void)fn; (void)name; prompt_wrapped++; return (void *)0x1234567890ULL; }
+void *runtime_hle_wrap_named(void *fn, const char *name) {
+    if (name && !strcmp(name, "prompt cache update")) { prompt_wrapped++; return (void *)0x1234567890ULL; }
+    return fn;
+}
 void totk_prompt_set_atlas(const uint8_t *memory, unsigned width, unsigned height, size_t stride,
                            const TotkPromptRegion *regions, unsigned count) {
     (void)memory; (void)width; (void)height; (void)stride; (void)regions; (void)count;

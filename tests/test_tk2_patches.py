@@ -48,7 +48,7 @@ TOTK = ROOT / 'games/totk'
 SWITCHES = ('TOTK_REALTIME', 'TOTK_HIGHFPS_FIX', 'TOTK_FADE_FIX', 'TOTK_EXCL_ACQUIRE', 'TOTK_OUTPUT_RES',
             'TOTK_ROMFS_PATCHES_OUT', 'TOTK_ASPECT', 'TOTK_ASPECT_VERT', 'TOTK_LOD_SCALE', 'TOTK_FAR_SCALE',
             'TOTK_FOV_SCALE', 'TOTK_SHADOW_SCALE', 'TOTK_EXPORT_IOS', 'TOTK_VR_HEADLOOK', 'TOTK_VR_CONTROL',
-            'TOTK_CAMERA_SETTINGS')
+            'TOTK_CAMERA_SETTINGS', 'TOTK_MOUSE_DIRECT')
 ASPECT_LINE = ('Tears of the Kingdom NS2 aspect ratio: the settings panel picks 16:9 / 16:10 / 21:9 / 32:9, starts at %s; '
                '4 site(s), vertical view kept below 16:9')
 OVERLAY_SCRIPT = TOTK / 'scripts/make_output_res_overlay.py'
@@ -238,7 +238,9 @@ class Tk2Patches(unittest.TestCase):
                               ('mismatch-prompt', 'prompt cache: unexpected flush call'),
                               ('prompt-tail-in-use', 'prompt cache: veneer space occupied'),
                               ('mismatch-physics', 'physics-step code differs from verified 1.4.3'),
-                              ('physics-tail-in-use', 'physics-step veneer space in use')):
+                              ('physics-tail-in-use', 'physics-step veneer space in use'),
+                              ('mismatch-mouse', 'direct mouse camera code differs from verified 1.4.3'),
+                              ('mouse-tail-in-use', 'direct mouse camera veneer space in use')):
             with self.subTest(mode):
                 result = self.run_mode(mode)
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)

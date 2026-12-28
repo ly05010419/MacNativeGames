@@ -50,13 +50,16 @@ enum {
     TK2_EFFECTS = 992,                      /* the effects page's stubs (effects_patch.h, EFFECTS_STUB_BYTES) */
     TK2_PROMPT = 1408,                      /* the button prompts' veneer (prompt_cache.h, 16 bytes) */
     TK2_STEPS = 1424,                       /* at least one physics step a frame (patch_physics_steps, 16 bytes) */
-    TK2_VENEERS = 1440,                     /* the block */
+    TK2_MOUSE = 1440, TK2_MOUSE_WORDS = 62, /* direct mouse camera (tk2_mouse_camera.h, 248 bytes) */
+    TK2_VENEERS = 1696,                     /* the block */
 };
 _Static_assert(TK2_BOUNCE + TK2_BOUNCE_WORDS * 4 <= TK2_FADE, "tk2 veneers: the bounce veneer overlaps the fade veneer");
 _Static_assert(TK2_FADE + TK2_FADE_WORDS * 4 <= TK2_CANVAS_OWN, "tk2 veneers: the fade veneer overlaps the canvas veneers");
-_Static_assert(TK2_PROMPT + 16 <= TK2_STEPS && TK2_STEPS + sizeof physics_steps_code <= TK2_VENEERS, "tk2 veneers: the physics-step veneer");
+_Static_assert(TK2_PROMPT + 16 <= TK2_STEPS && TK2_STEPS + sizeof physics_steps_code <= TK2_MOUSE &&
+               TK2_MOUSE + TK2_MOUSE_WORDS * 4 <= TK2_VENEERS, "tk2 veneers: the physics-step or mouse-camera veneer");
 _Static_assert(TK2_FADE % 16 == 0 && TK2_CANVAS_OWN % 16 == 0 && TK2_CANVAS_CHECK % 16 == 0 && TK2_CANVAS_PUBLISH % 16 == 0 &&
-               TK2_ASPECT % 16 == 0 && TK2_ASPECT_VERT % 16 == 0 && TK2_VENEERS % 16 == 0, "tk2 veneers: 16-byte aligned");
+               TK2_ASPECT % 16 == 0 && TK2_ASPECT_VERT % 16 == 0 && TK2_MOUSE % 16 == 0 && TK2_VENEERS % 16 == 0,
+               "tk2 veneers: 16-byte aligned");
 
 /* Real-time frame step, as TotK 1.4.3's (game_patches_v143.c patch_realtime). FrameRateMgr's producer
    (main+0x35842c..0x358468) turns the nominal interval 60 / FPS (its system object's integer FPS now at +0x2a0, was
@@ -316,8 +319,12 @@ static void patch_physics_steps(Module *m, uint64_t block) {
             (unsigned long long)stub);
 }
 
+#include "tk2_mouse_camera.h"
+_Static_assert(TK2_MOUSE_WORDS == TK2_MOUSE_CAMERA_VENEER_WORDS, "tk2 mouse camera veneer word count mismatch");
+
 static void tk2_patches(Module *m) {
     patch_realtime(m);
+    const uint64_t data = (m->file_size + 0x3fff) & ~0x3fffULL;
     const uint64_t block = edition_veneer_block(m, TK2_VENEERS);
     patch_bounce(m, block);
     patch_fade(m, block);
@@ -325,8 +332,9 @@ static void tk2_patches(Module *m) {
     patch_canvas(m, block);
     patch_aspect(m, block);
     /* after patch_aspect: Vert+ may hold the FOV load */
-    effects_install(m, &TK2_EFFECTS_SITES, block + TK2_EFFECTS, block + TK2_PROMPT, (m->file_size + 0x3fff) & ~0x3fffULL);
+    effects_install(m, &TK2_EFFECTS_SITES, block + TK2_EFFECTS, block + TK2_PROMPT, data);
     prompt_cache_hook(m, &TK2_PROMPT_SITES, block + TK2_PROMPT, block + TK2_STEPS);
+    tk2_patch_mouse_camera(m, data, block + TK2_MOUSE);
     /* last: its two veneers take the tail's top 64 bytes and check they are free */
     totk_vr_bind(m, &TK2_VR);
     vr_headlook_install(m, &TK2_VR);

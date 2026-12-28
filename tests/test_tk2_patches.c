@@ -24,6 +24,8 @@ _Noreturn void runtime_fail(const char *message) {
 }
 /* The aspect patch asks for the game's tanf / atanf only for Vert+ (TOTK_ASPECT_VERT=1, not set here). */
 void *runtime_symbol(const char *name) { (void)name; return NULL; }
+int runtime_mouse_enabled(void) { return 0; }
+uint64_t runtime_now_ns(void) { return 0; }
 
 static unsigned failures;
 #define CHECK(c, ...) do { if (!(c)) { failures++; printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -63,7 +65,7 @@ enum { STEP_SITES = 12, BOUNCE_SITES = 3, FADE_SITES = 8, CANVAS_SITES = 11, CAN
        ASPECT_RATIO = 56 /* the ratio's float on the data page */ };
 enum { CANVAS_FROM = STEP_SITES + BOUNCE_SITES + FADE_SITES, ASPECT_FROM = CANVAS_FROM + CANVAS_SITES,
        SWAP_FROM = ASPECT_FROM + ASPECT_SITES, SWAP_SITES = 3, PHYSICS_FROM = SWAP_FROM + SWAP_SITES, PHYSICS_SITES = 10,
-       PHYSICS_VENEER = BLOCK + 1424, VENEERS_END = BLOCK + 1440 };
+       PHYSICS_VENEER = BLOCK + 1424, MOUSE_VENEER = BLOCK + 1440, VENEERS_END = BLOCK + 1696 };
 
 /* The graphics layer's MetalFX flags (nvn_mtl.m), which the resolution modes set. */
 static int mfx_output_flag, mfx_upscale_flag, mfx_target_flag;
@@ -76,6 +78,19 @@ void dm_gfx_set_flag(const char *name, int v) {
 enum { TARGET_5K = 5120 << 16 | 2880 };   /* mfx_target_pack(5120, 2880) */
 
 static Module m;
+static const struct { uint64_t off; uint32_t original; } MOUSE_SITES[] = {
+    {0x359688, 0xaa0003f3}, {0x35968c, 0x1e220801}, {0x359694, 0xbd001001}, {0x359698, 0x1e240864},
+    {0x8dd550, 0x91124260}, {0x8dd570, 0x14000055}, {0x8ddefc, 0xbd0c9e60},
+    {0x8dd6f8, 0x37080b08}, {0x8dd6fc, 0x37000f55}, {0x8dd760, 0xbd042289}, {0x8dd764, 0xbd04268a},
+    {0x8dd7c8, 0x3945228a}, {0x8dd7cc, 0xb9041a89},
+    {0x335928, 0x1e200801}, {0x33592c, 0x1e208802}, {0x335930, 0x1e202008}, {0x335934, 0x1e22cc2d},
+    {0x2480b50, 0x1e200801}, {0x2480b54, 0x1e208802}, {0x2480b58, 0x1e202008}, {0x2480b60, 0x1e22cc28},
+    {0x248b364, 0x1e200801}, {0x248b368, 0x1e208802}, {0x248b36c, 0x1e202008}, {0x248b374, 0x1e22cc28},
+};
+static void place_mouse_camera_words(void) {
+    for (unsigned i = 0; i < sizeof MOUSE_SITES / sizeof *MOUSE_SITES; i++)
+        memcpy(m.base + MOUSE_SITES[i].off, &MOUSE_SITES[i].original, 4);
+}
 static uint32_t word_at(uint64_t off) { uint32_t w; memcpy(&w, m.base + off, 4); return w; }
 static uint32_t original_at(uint64_t off) {
     for (unsigned i = 0; i < sizeof SITES / sizeof *SITES; i++) if (SITES[i].off == off) return SITES[i].original;
@@ -213,7 +228,7 @@ static void check_physics_steps(void) {
 }
 static void check_no_physics_steps(const char *what) {
     check_unchanged(PHYSICS_FROM, PHYSICS_FROM + PHYSICS_SITES, what);
-    CHECK(empty(PHYSICS_VENEER, VENEERS_END), "%s: the physics-step veneer was written", what);
+    CHECK(empty(PHYSICS_VENEER, MOUSE_VENEER), "%s: the physics-step veneer was written", what);
 }
 /* The canvas veneers (tk2_canvas.h patch_canvas): the setter's entry main+0x6104c0, the game's "publish?" test
    main+0x60f0a0 and its publication main+0x60f344 go through them, each veneer's adrp names the data page, and every
@@ -592,6 +607,7 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < sizeof SITES / sizeof *SITES; i++) memcpy(m.base + SITES[i].off, &SITES[i].original, 4);
     place_effect_words();
     place_prompt_words();
+    place_mouse_camera_words();
     place_headlook_words();
     uint32_t odd = 0x1e201821;
     if (!strcmp(mode, "mismatch-step")) memcpy(m.base + 0x35845c, &odd, 4);
@@ -611,6 +627,8 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "prompt-tail-in-use")) m.base[PROMPT_VENEER + 12] = 1;
     if (!strcmp(mode, "mismatch-physics")) memcpy(m.base + 0x2a7e7ac, &odd, 4);
     if (!strcmp(mode, "physics-tail-in-use")) m.base[PHYSICS_VENEER + 9] = 1;
+    if (!strcmp(mode, "mismatch-mouse")) memcpy(m.base + 0x8dd7cc, &odd, 4);
+    if (!strcmp(mode, "mouse-tail-in-use")) m.base[MOUSE_VENEER + 12] = 1;
     if (!strcmp(mode, "mismatch-headlook")) memcpy(m.base + CAM_SITE, &odd, 4);
     if (!strcmp(mode, "headlook-tail-in-use")) m.base[HEADLOOK_V2 + 4] = 1;
     /* sites: every word of main's text the patches check (the verified words this harness places, which every patch

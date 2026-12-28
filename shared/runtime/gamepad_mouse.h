@@ -27,10 +27,26 @@ static dispatch_source_t mouseTimer;
 static int mouseTicksByHand;                   /* tests/mouse/probe.m drives mouse_tick itself */
 static void (*mouseHook)(void);                /* the window: mouse mode changed */
 
+#if defined(GAME_TOTK2) && TARGET_OS_OSX
+/* Direct mouse camera hook (inspired by PR #2231 by @xiaoTN): optional; falls back to stick input
+   when inactive, unlinked, or while the L-button ability wheel is pointing (gamepad_game_mouse_points). */
+int runtime_tk2_mouse_camera_active(void) __attribute__((weak_import));
+int runtime_tk2_mouse_camera_move(double dx, double dy, int sensitivity, int invert_y) __attribute__((weak_import));
+void runtime_tk2_mouse_camera_reset(void) __attribute__((weak_import));
+#endif
+
 static void mouse_tick(void) {
     double gyro[3], acc[3]; int32_t rx, ry;
     pthread_mutex_lock(&gamepadLock);
-    mouse_look_point(&mouseLook, gamepad_game_mouse_points());   /* the game's pointing (gamepad_game.h), mouse_look.h */
+    int pointing = gamepad_game_mouse_points();
+#if defined(GAME_TOTK2) && TARGET_OS_OSX
+    if (pointing) {
+        if (&runtime_tk2_mouse_camera_reset != NULL) runtime_tk2_mouse_camera_reset();
+    } else if (&runtime_tk2_mouse_camera_active != NULL && runtime_tk2_mouse_camera_active()) {
+        mouse_look_reset(&mouseLook);
+    }
+#endif
+    mouse_look_point(&mouseLook, pointing);   /* the game's pointing (gamepad_game.h), mouse_look.h */
     mouse_look_tick(&mouseLook, &mouseSettings, &rx, &ry, gyro, acc);
     mouseRX = rx; mouseRY = ry;
     int feed = mouseGyro;
@@ -128,6 +144,11 @@ void runtime_mouse_move(double dx, double dy) {   /* the window, while it holds 
     if (!atomic_load(&mouseMode)) return;
     if (fabs(dx) + fabs(dy) >= 1) gamepad_game_mouse_moved();
     pthread_mutex_lock(&gamepadLock);
+#if defined(GAME_TOTK2) && TARGET_OS_OSX
+    if (gamepad_game_mouse_points() ||
+        &runtime_tk2_mouse_camera_move == NULL ||
+        !runtime_tk2_mouse_camera_move(dx, dy, mouseSettings.sensitivity, mouseSettings.invert_y))
+#endif
     mouse_look_move(&mouseLook, dx, dy, &mouseSettings);
     pthread_mutex_unlock(&gamepadLock);
 }
@@ -144,6 +165,10 @@ void runtime_mouse_button(int button, int down) {   /* main thread */
 void runtime_mouse_release(void) {   /* main thread: the window let the pointer go (focus lost, text entry, mouse mode off) */
     pthread_mutex_lock(&gamepadLock);
     mouse_look_reset(&mouseLook); mouseRX = mouseRY = 0;
+#if defined(GAME_TOTK2) && TARGET_OS_OSX
+    if (&runtime_tk2_mouse_camera_reset != NULL)
+        runtime_tk2_mouse_camera_reset();
+#endif
     pthread_mutex_unlock(&gamepadLock);
     if (mouseButtons) {
         for (int i = 0; i < CONTROLLER_MOUSE_BUTTONS; i++) if (mouseButtons >> i & 1) runtime_input_mouse(i, 0);
@@ -155,6 +180,10 @@ void runtime_mouse_release(void) {   /* main thread: the window let the pointer 
 static uint64_t mouse_physical(void) { return (uint64_t)mouseButtons << CONTROLLER_MOUSE_FIRST; }   /* main thread */
 static void mouse_reset_locked(void) { mouse_look_reset(&mouseLook); mouseRX = mouseRY = 0; }      /* gamepadLock */
 static void mouse_stick_merge_locked(RuntimeGamepadState *out) {                                    /* gamepadLock */
+#if defined(GAME_TOTK2) && TARGET_OS_OSX
+    if (!gamepad_game_mouse_points() &&
+        &runtime_tk2_mouse_camera_active != NULL && runtime_tk2_mouse_camera_active()) return;
+#endif
     out->rx = stronger_axis(out->rx, mouseRX); out->ry = stronger_axis(out->ry, mouseRY);
 }
 static void mouse_start(void) { load_mouse_mode(); gamepad_game_mouse_mode(runtime_mouse_enabled()); }
