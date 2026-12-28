@@ -1064,7 +1064,7 @@ static const SettingsAction *settings_actions(int *count) {
   {KEYMAP_Y,"攻击","Attack","Y"},
   {KEYMAP_ZR,"弓（按住拉弓）","Bow (hold to draw)","ZR"},
   {KEYMAP_ZL,"锁定 / 举盾","Lock on / Shield","ZL"},
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
   {KEYMAP_L,"希卡石能力","Rune","L"},
 #else
   {KEYMAP_L,"能力","Ability","L"},

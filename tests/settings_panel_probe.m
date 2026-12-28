@@ -2135,8 +2135,9 @@ int main(int argc, const char **argv) { @autoreleasepool {
     press(18); fakeL2Locked = 1; press(18); assert(!menu(@"L2 (ZL) deadzone").enabled);
     press(18); fakeL2Locked = 0; fakeL2 = 10; press(18); shows(@"L2 (ZL) deadzone", @"10%");
 
-    /* The DualSense haptics switch, likewise; without the feature (iPhone, iPad) the row says so. */
+    /* The DualSense haptics switch, likewise (and stays off across settings_show(0) -> settings_show(1), issue #2672); without the feature (iPhone, iPad) the row says so. */
     assert(switched(@"DualSense haptics")); flip(@"DualSense haptics", NO); assert(!fakeHaptics && !switched(@"DualSense haptics"));
+    press(18); assert(!settingsOpen); press(18); assert(settingsOpen && !fakeHaptics && !switched(@"DualSense haptics"));
     flip(@"DualSense haptics", YES); assert(fakeHaptics);
     press(18); fakeHapticsLocked = 1; fakeHaptics = 0; press(18);
     assert(!menu(@"DualSense haptics").enabled && [menu(@"DualSense haptics").titleOfSelectedItem isEqualToString:@"Off"]);

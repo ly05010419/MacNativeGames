@@ -330,3 +330,9 @@ class SettingsPanel(unittest.TestCase):
                     (settings / name).write_text(value)
                 run = subprocess.run([str(executable), 'corrupt'], env=env, capture_output=True, text=True, timeout=35)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_botw2_key_binding_labels(self):
+        bindings = (ROOT / 'games/totk/runtime/bindings_game.h').read_text()
+        self.assertIn('#if defined(GAME_BOTW) || defined(GAME_BOTW2)\n  case KEYMAP_L:return settings_text("希卡石","Rune");', bindings)
+        settings = (ROOT / 'games/totk/runtime/settings_game.h').read_text()
+        self.assertIn('#if defined(GAME_BOTW) || defined(GAME_BOTW2)\n  {KEYMAP_L,"希卡石能力","Rune","L"},', settings)
