@@ -74,7 +74,8 @@ FITS(win_t, NVNwindow);
 
 // Command records live in host memory; finished copies are owned by guest control memory.
 typedef struct {
-    uint32_t magic, recording;
+    uint32_t magic;
+    uint16_t recording; uint8_t ctl_cb_off, has_rec_pins;   // ctl_cb_off: SetControlMemoryCallbackEnabled(cb, false); has_rec_pins: active texture pins in g_rec_pins
     uint8_t *cur;
     uint64_t guest_flags;                // +0x10: NVN 55 inline code writes the dirty flag here
     uint8_t *end;

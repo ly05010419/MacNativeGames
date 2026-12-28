@@ -202,12 +202,17 @@ static int qo_signal_releases(volatile uint32_t *val) {
     pthread_mutex_unlock(&g_qo_mu);
     return r;
 }
-static void qo_finish_item(qo_item *it) {
+static void qo_finish_item_locked(qo_item *it) {   /* g_qo_mu held */
     /* Syncs it fences were registered when it was queued (qo_mark_cb_syncs) and resolve in qo_psync_resolve: a sync the
        next frame queued again must stay pending, which a rewrite here would undo. */
     atomic_store(&g_sub_fence_prev, atomic_load(&g_sub_fence_last)); atomic_store(&g_sub_fence_last, mtl_last_fence());
     it->Q->seq_done = it->qseq;
+}
+static void qo_destroy_item(qo_item *it) {   /* g_qo_mu NOT held: safe to acquire g_copy_mu in copy_release_batch */
     if (it->ucap) mtl_ucap_free(it->ucap);
+#ifdef COPY_REFCOUNT_AVAILABLE
+    if (it->h && it->n > 0) copy_release_batch((const NVNcommandHandle *)it->h, it->n);
+#endif
     free(it->state); free(it->h); free(it);
 }
 /* After a releasing signal: is nothing left but the ends of the lists (each cursor level at OP_END, no handle to start)?
@@ -367,10 +372,12 @@ static int qo_pump_n(int one_item) {
         qo_ev_add(QE_END, best->Q->q, best->seq, (uint64_t)stopped, 0);   // the item stays its queue's head while it runs: syncs fenced on that queue stay pending
         runs++;
         if (!stopped && g_qo_test_before_resolve) g_qo_test_before_resolve();
+        qo_item *done_it = NULL;
         pthread_mutex_lock(&g_qo_mu);
-        if (!stopped) { qo_q *Q = best->Q; Q->head = best->next; if (!Q->head) Q->tail = NULL; qo_finish_item(best); qo_psync_resolve(); }
+        if (!stopped) { qo_q *Q = best->Q; Q->head = best->next; if (!Q->head) Q->tail = NULL; qo_finish_item_locked(best); qo_psync_resolve(); done_it = best; }
         else pthread_cond_broadcast(&g_qo_cv);
         pthread_mutex_unlock(&g_qo_mu);
+        if (done_it) qo_destroy_item(done_it);
         if (one_item) break;
     }
     static uint64_t last; uint64_t f = g_frame_pub;
@@ -397,8 +404,8 @@ static uint64_t qo_replayed_locked(void) {
     return m;
 }
 static int qo_replay_async(void) { return qo_on() && qo_async() && !async_replay(); }
-static uint64_t qo_pushed(void) { pthread_mutex_lock(&g_qo_mu); uint64_t v = g_qo_seq; pthread_mutex_unlock(&g_qo_mu); return v; }
-static uint64_t qo_replayed(void) { pthread_mutex_lock(&g_qo_mu); uint64_t v = qo_replayed_locked(); pthread_mutex_unlock(&g_qo_mu); return v; }
+__attribute__((unused)) static uint64_t qo_pushed(void) { pthread_mutex_lock(&g_qo_mu); uint64_t v = g_qo_seq; pthread_mutex_unlock(&g_qo_mu); return v; }
+__attribute__((unused)) static uint64_t qo_replayed(void) { pthread_mutex_lock(&g_qo_mu); uint64_t v = qo_replayed_locked(); pthread_mutex_unlock(&g_qo_mu); return v; }
 int qo_texrel_defer(const tex_t *o) {
     if (!qo_replay_async()) return 0;
     pthread_mutex_lock(&g_qo_mu);

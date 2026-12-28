@@ -11,6 +11,8 @@
    Output: one line per check, "ok <name>" or "FAIL <name>: got <n> want <m>", then "done <failures>". */
 #include NVN_HLE_SOURCE
 
+__thread sigjmp_buf *runtime_fault_guard;
+
 static int g_fail;
 static void expect(const char *name, size_t got, size_t want) {
     if (got == want) printf("ok %s\n", name);
@@ -98,8 +100,16 @@ int main(void) {
         NVNcommandBuffer rec; fresh(&rec);
         size_t ignored; NVNcommandHandle held = two_ubo(&rec, &ignored);
         const copy_prefix *meta = copy_of(held);
-        static qo_item parked; static int qo_enabled;
-        qo_enabled = qo_on();
+        int qo_enabled = qo_on();
+#ifdef COPY_REFCOUNT_AVAILABLE
+        NVNcommandHandle pinned = qo_enabled ? copy_acquire(held, submits_now()) : 0;
+        h_nvnCommandBufferAddControlMemory(&rec, g_ctl[g_nctl - 1], sizeof g_ctl[0]);   /* the game reuses it: the copy is released */
+        expect("a parked submission keeps its recording (body bytes)", qo_enabled ? meta->body_bytes : 1, qo_enabled ? 2 * sizeof(op_hdr) + 2 * sizeof(p_bind_buf) : 1);
+        if (pinned) copy_unref(copy_of(pinned));   /* it ran */
+        pthread_mutex_lock(&g_copy_mu); size_t left = g_ndetached; pthread_mutex_unlock(&g_copy_mu);
+        expect("once it ran, the released recording is freed", left, 0);
+#else
+        static qo_item parked;
         pthread_mutex_lock(&g_qo_mu);
         parked.seq = ++g_qo_seq; qo_q *Q = &g_qo_q[g_qo_nq++]; Q->head = Q->tail = &parked; parked.Q = Q;
         pthread_mutex_unlock(&g_qo_mu);
@@ -108,6 +118,7 @@ int main(void) {
         pthread_mutex_lock(&g_qo_mu); Q->head = Q->tail = NULL; pthread_mutex_unlock(&g_qo_mu);   /* it ran */
         pthread_mutex_lock(&g_copy_mu); retired_sweep(); size_t left = g_nretired; pthread_mutex_unlock(&g_copy_mu);
         expect("once it ran, the released recording is freed", left, 0);
+#endif
     }
 #endif
 
