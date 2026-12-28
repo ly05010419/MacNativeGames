@@ -85,7 +85,7 @@ Do not replace the expected hashes to get past a failure.
   For a separate folder, run the executable directly with an absolute path, e.g.
   `JAMBOREE_DATA_DIR="$LOCAL/data" "$APP/Contents/MacOS/Jamboree"`.
   Saves are in `profile/save/`, backups in `backups/`, runtime logs in `last-run.log`.
-- The list contains 1,514 shader keys, 1,536 variants and 1,464 pipeline descriptors.
+- The list contains 1,624 shader keys, 1,646 variants and 1,584 pipeline descriptors.
   Only keys and bind states are tracked. The first launch can pause while Metal
   compiles. New scenes may still introduce variants, pipeline states and texture
   uploads. Replaying the entire game is unnecessary for the listed scenes.
@@ -137,7 +137,7 @@ follow one round through the minigame, rewards and return to the board.
 3. 按回车键进入，Q 与 E 同按对应 L 与 R，J 确认、K 返回、U 打开地图，WASD 移动。
    数字键 **1** 开关设置，可调输出分辨率、控制器类型、抗锯齿、锐化、纹理过滤、放大方式和
    MetalFX 边缘平滑。内部渲染分辨率由游戏决定。
-4. 无需先通关一次。构建时会按清单准备已知着色器，启动时预热管线。首次进入其他场景仍可能
+4. 无需先通关一次。构建时准备清单内的 1,646 个着色器变体，启动时预热 1,584 条管线。首次进入其他场景仍可能
    短暂停顿。可在数据目录的 last-run.log 里查看长帧、新建管线和贴图上传耗时。
 5. 已完成首张棋盘的第一回合并进入第二回合。键盘游玩可选 CPU 对手，在玩法设置中关闭体感小游戏。
    构建后可按上方 **Optional board check** 检查顶点写入。详见 [实测记录](CHANGELOG.md)。

@@ -71,7 +71,7 @@ class HoldWiring(unittest.TestCase):
         link = function_body(self.mtl, '- (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update {')
         mac = link.index('#if !TARGET_OS_IPHONE')
         skip = link.index('nvn_hold_skip(&g_hold, tts, ip->period, tick,')
-        taken = link.index('g_pq_read = interp >= 0 ? g_pq_in - 1 : g_pq_in;')
+        taken = link.index('g_pq_read = interp >= 0 ? ticket - 1 : ticket;')
         merge = link.index('g_link_dropped += ticket - first;')
         self.assertLess(mac, skip)
         self.assertLess(skip, taken, 'a held tick leaves the frame in the queue')
@@ -87,6 +87,12 @@ class HoldWiring(unittest.TestCase):
         self.assertIn('mtl_link_paced_ticks(link_paced ? present_ticks(o) : 0);', acquire)
         self.assertIn('if (link_paced) { if (mtl_link_wait_tick(', acquire, 'the same condition paces the frame')
         self.assertIn('atomic_load(&g_link_paced_ticks)}', function_body(self.mtl, 'uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {'))
+
+    def test_own_clock_at_60_is_ocarina_of_time_on_promotion_only(self):
+        """30 a second stays on the refreshes (measured worse by our clock), as does every other game and display."""
+        self.assertIn('(r == 60 && g_paced_hz == 120 && own_clock_on() && mtl_display_holds_any())', function_body(self.hle, 'static int mfx_own_clock(void) {'))
+        self.assertIn('#ifdef GAME_OOT\nenum { OWN_CLOCK_DEFAULT = 1 };\n#else\nenum { OWN_CLOCK_DEFAULT = 0 };\n#endif', self.hle)
+        self.assertIn('front_display_holds_80() && mtl_display_hz() == 120', function_body(self.mtl, 'int mtl_display_holds_any(void) {'))
 
     def test_switches(self):
         self.assertIn('getenv("DM_PRESENT_HOLD")', self.mtl)

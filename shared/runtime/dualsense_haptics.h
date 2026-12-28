@@ -1,7 +1,9 @@
 /* The game's HD rumble on a DualSense's own haptics, on a cable or over Bluetooth (Mac). Core Haptics takes one strength and one sharpness a
    side, so the game's two bands become one there. On a cable the controller is also a sound device with four channels:
    1 and 2 its headphones and speaker, 3 and 4 the left and right grips. The two bands play there at the game's own
-   frequencies (runtime/haptics_synth.h); channels 1 and 2 stay silent.
+   frequencies (runtime/haptics_synth.h); channels 1 and 2 stay silent, except in a game with runtime/pad_speaker.h, whose
+   sounds go to the speaker there: the second switch, dualsense-speaker.txt and TOTK_DUALSENSE_SPEAKER, off until the player
+   turns it on, needs this one on.
    Over Bluetooth there is no such device, and the same waveform goes out in HID reports (runtime/dualsense_bluetooth.h).
    The rumble stays on Core Haptics when neither can be opened, the link is too slow or the switch is off. Plugging in or
    out changes over while the game runs.
@@ -17,6 +19,10 @@
 #include <CoreAudio/CoreAudio.h>
 #include <IOKit/hid/IOHIDLib.h>
 #include "haptics_call.h"   /* every Core Haptics call (report 81) */
+#if __has_include("pad_speaker.h")
+#include "pad_speaker.h"
+#define DS_SPEAKER 1
+#endif
 
 static AudioObjectID dsDevice;          /* rumbleQueue: the open device, 0 none */
 static AudioDeviceIOProcID dsProc;      /* rumbleQueue */
@@ -29,22 +35,23 @@ static _Atomic uint64_t dsWokenAt;
 enum { DS_WAKE_MS = 100, DS_REPORT = 2, DS_REPORT_SIZE = 48, DS_REPORT_MAX = 64 };   /* an Edge's report is longer */
 static _Atomic int dsChoice = -1;       /* the settings panel's pick, or the file's word once read; -1 not yet */
 
-static int ds_haptics_wanted(void) {
-    const char *e = getenv("TOTK_DUALSENSE_HAPTICS");
+static int ds_switch(const char *env, const char *file, _Atomic int *choice, int start) {   /* start: with no file */
+    const char *e = getenv(env);
     if (e && *e) {
         int on = !strcmp(e, "1") ? 1 : !strcmp(e, "0") ? 0 : feedback_word_on(e);
-        if (on == FEEDBACK_BAD) runtime_fail("TOTK_DUALSENSE_HAPTICS must be on or off");
+        if (on == FEEDBACK_BAD) { fprintf(stderr, "[haptics] %s\n", env); runtime_fail("a DualSense switch in the environment must be on or off"); }
         return on;
     }
-    if (atomic_load(&dsChoice) < 0) {
-        char word[16] = {0}; int on = 1;
-        if (runtime_setting_word("dualsense-haptics.txt", word, sizeof word) && (on = feedback_word_on(word)) == FEEDBACK_BAD) {
-            fprintf(stderr, "[haptics] dualsense-haptics.txt: not on or off; on\n"); on = 1;
+    if (atomic_load(choice) < 0) {
+        char word[16] = {0}; int on = start;
+        if (runtime_setting_word(file, word, sizeof word) && (on = feedback_word_on(word)) == FEEDBACK_BAD) {
+            fprintf(stderr, "[haptics] %s: not on or off; %s\n", file, start ? "on" : "off"); on = start;
         }
-        atomic_store(&dsChoice, on);
+        atomic_store(choice, on);
     }
-    return atomic_load(&dsChoice);
+    return atomic_load(choice);
 }
+static int ds_haptics_wanted(void) { return ds_switch("TOTK_DUALSENSE_HAPTICS", "dualsense-haptics.txt", &dsChoice, 1); }
 
 static OSStatus ds_prop(AudioObjectID o, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope, void *out, UInt32 size) {
     AudioObjectPropertyAddress a = {sel, scope, kAudioObjectPropertyElementMain};
@@ -94,6 +101,9 @@ static OSStatus ds_render(AudioObjectID d, const AudioTimeStamp *now, const Audi
     int frames = (int)(b->mDataByteSize / 16);
     uint64_t start = runtime_now_ns() - (uint64_t)(frames * 1e9 / dsRate);
     for (int s = 0; s < 2; s++) haptics_render(&dsSide[s], x + 2 + s, 4, frames, start, dsRate, gain, dsCurve);
+#ifdef DS_SPEAKER
+    pad_speaker_read(x, frames);
+#endif
     return noErr;
 }
 static int ds_hid_number(IOHIDDeviceRef d, CFStringRef key) {
@@ -122,16 +132,42 @@ static void ds_grips_close(void) {   /* rumbleQueue */
     if (dsGrips) CFRelease(dsGrips);
     dsGrips = NULL;
 }
-static void ds_grips_send(void) {   /* rumbleQueue */
+static void ds_grips_report(const uint8_t *report) {   /* rumbleQueue; DS_REPORT_MAX bytes */
     static BOOL failed;
     for (CFIndex i = 0; dsGrips && i < CFArrayGetCount(dsGrips); i++) {
         IOHIDDeviceRef d = (IOHIDDeviceRef)CFArrayGetValueAtIndex(dsGrips, i);
-        uint8_t report[DS_REPORT_MAX] = {DS_REPORT};   /* every "set this" bit off */
         int size = ds_hid_number(d, CFSTR(kIOHIDMaxOutputReportSizeKey));
         IOReturn r = IOHIDDeviceSetReport(d, kIOHIDReportTypeOutput, DS_REPORT, report, size >= DS_REPORT_SIZE && size <= DS_REPORT_MAX ? size : DS_REPORT_SIZE);
         if (r != kIOReturnSuccess && !failed) { failed = YES; fprintf(stderr, "[haptics] the DualSense did not take a report (0x%x; not logged again)\n", r); }
     }
 }
+static void ds_grips_send(void) { ds_grips_report((const uint8_t[DS_REPORT_MAX]){DS_REPORT}); }   /* every "set this" bit off */
+#ifdef DS_SPEAKER
+/* The sound device's channels 1 and 2 go to the headphone jack until the controller is told to use its speaker. The report
+   sets only that (layout: Linux's hid-playstation), so the triggers and the grips stay as they are. While the controller is
+   the Mac's own sound output its sound is left alone. */
+static _Atomic int spChoice = -1;
+static BOOL spOn, spListening;         /* rumbleQueue */
+static int ds_speaker_wanted(void) { return ds_switch("TOTK_DUALSENSE_SPEAKER", "dualsense-speaker.txt", &spChoice, 0); }
+static void ds_speaker_update(void) {   /* rumbleQueue, when anything it depends on changed */
+    if (!spListening) {
+        spListening = YES;
+        AudioObjectPropertyAddress a = {kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &a, rumbleQueue, ^(UInt32 n, const AudioObjectPropertyAddress *p) {
+            (void)n; (void)p; @autoreleasepool { ds_speaker_update(); }
+        });
+    }
+    AudioObjectID output = 0;
+    ds_prop(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, &output, sizeof output);
+    BOOL on = dsDevice && output != dsDevice && ds_speaker_wanted();
+    if (on == spOn) return;
+    spOn = on;
+    ds_grips_report((const uint8_t[DS_REPORT_MAX]){DS_REPORT, 0x80 | (on ? 0x20 : 0), on ? 0x80 : 0,   /* sets: the sound path, the speaker's volume, its preamp */
+                                                                 [6] = on ? 0x64 : 0, [8] = on ? 0x30 : 0, [38] = on ? 2 : 0});
+    pad_speaker_open(on ? dsRate : 0);
+    fprintf(stderr, "[speaker] %s\n", on ? "the game's hand sounds also play on the DualSense's speaker" : "the DualSense's speaker is off");
+}
+#endif
 #include "dualsense_bluetooth.h"
 /* A rumble plays: any thread, under wantLock, with every value; sends at most ten times a second. */
 static void ds_grips_wake(void) {
@@ -151,6 +187,9 @@ static void ds_close(const char *why) {   /* rumbleQueue */
     pthread_mutex_lock(&wantLock); atomic_store(&dsPlaying, 0); pthread_mutex_unlock(&wantLock);
     AudioDeviceStop(dsDevice, dsProc); AudioDeviceDestroyIOProcID(dsDevice, dsProc);
     dsDevice = 0; dsProc = NULL;
+#ifdef DS_SPEAKER
+    ds_speaker_update();
+#endif
     ds_grips_close();
     fprintf(stderr, "[haptics] %s: rumble on Core Haptics\n", why);
 }
@@ -171,6 +210,9 @@ static BOOL ds_open(AudioObjectID d) {   /* rumbleQueue */
     ds_grips_open(); ds_grips_send();
     pthread_mutex_lock(&wantLock); atomic_store(&dsPlaying, 1); pthread_mutex_unlock(&wantLock);
     fprintf(stderr, "[haptics] DualSense on a cable: the game's HD rumble on its grips (%.0f Hz, %u frames)\n", dsRate, frames);
+#ifdef DS_SPEAKER
+    ds_speaker_update();
+#endif
     return YES;
 }
 static void ds_update(void);
@@ -214,3 +256,13 @@ void runtime_haptics_choose(int on) {
     runtime_setting_save("dualsense-haptics.txt", on ? "on" : "off", "DualSense haptics setting");
     if (rumbleQueue) dispatch_async(rumbleQueue, ^{ @autoreleasepool { dsTries = 0; ds_update(); } });
 }
+#ifdef DS_SPEAKER
+int runtime_speaker_locked(void) { const char *e = getenv("TOTK_DUALSENSE_SPEAKER"); return e && *e; }
+int runtime_speaker_choice(void) { return ds_speaker_wanted(); }
+void runtime_speaker_choose(int on) {
+    if (runtime_speaker_locked()) return;
+    atomic_store(&spChoice, !!on);
+    runtime_setting_save("dualsense-speaker.txt", on ? "on" : "off", "DualSense speaker setting");
+    if (rumbleQueue) dispatch_async(rumbleQueue, ^{ @autoreleasepool { ds_speaker_update(); } });
+}
+#endif

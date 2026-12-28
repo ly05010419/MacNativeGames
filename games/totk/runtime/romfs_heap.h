@@ -1,14 +1,16 @@
-/* A player's mods may change the heap table (System/HeapSize/...HeapDef), which the app's output overlays replace (#2551).
-   scripts/make_mod_manifest.py then writes <mods>/.heap: heap-default/ (the mods' table, read when no output overlay
-   applies) and romfs-patches-out/<w>x<h>[-scene-<sw>x<sh>]/ (that table with its two 2K heaps grown as the app's own
-   overlay of that size grows them, and app-manifest.tsv, a copy of that overlay's manifest.tsv). overlay_init (romfs.c)
-   loads them in place of the app's, as it loads a texture pack's. Without them the mods' heap sizes were lost: Weapons of
-   Legend Redux raises the RSDB heap from 9,728 to 15,999 KiB, and with the app's table it crashed 3 s in, every time.
+/* A player's mods may change the heap table (System/HeapSize/...HeapDef), which the app's output overlays replace (#2551),
+   or bring fonts the game's "UI" heap has no room for (crash reports 1454-1457). scripts/make_mod_manifest.py then writes
+   <mods>/.heap: heap-default/ (the mods' table, read when no output overlay applies) and
+   romfs-patches-out/<w>x<h>[-scene-<sw>x<sh>]/ (that table with its two 2K heaps grown as the app's own overlay of that size
+   grows them, and app-manifest.tsv, a copy of that overlay's manifest.tsv). overlay_init (romfs.c) loads them in place of
+   the app's, as it loads a texture pack's. Without them the mods' heap sizes were lost: Weapons of Legend Redux raises the
+   RSDB heap from 9,728 to 15,999 KiB, and with the app's table it crashed 3 s in, every time.
    Standard C only: tests/test_romfs_heap.c compiles this header alone.
 
-   The resource size table is the same story with a texture pack (TOTK_TEXTURE_PACK=1): the pack's knows the sizes of its
-   textures, the mods' those of their files, and the game reads one. The script merges the two into <mods>/.texture-pack,
-   with made-from.tsv, which names them (romfs_pack_merged). */
+   With a texture pack (TOTK_TEXTURE_PACK=1) the game has two of a table it reads one of: the pack's resource size table
+   knows the sizes of its textures, the mods' those of their files; and the pack has heap tables of its own. The script
+   merges the size tables into <mods>/.texture-pack, with made-from.tsv, which names them (romfs_pack_merged), and the heap
+   tables into <mods>/.texture-pack/heap, whose folders are .heap's, with the pack's manifest.tsv as app-manifest.tsv. */
 #ifndef ROMFS_HEAP_H
 #define ROMFS_HEAP_H
 #include <stdio.h>
@@ -37,7 +39,7 @@ static inline long romfs_heap_read(const char *path, char *buf, size_t cap) {
 }
 
 /* Whether the mods' heap table of one output size (mine: <.heap>/romfs-patches-out/<size>) was made from the app's overlay
-   of that size (app: the app's romfs-patches-out/<size>): ROMFS_HEAP_OK when its app-manifest.tsv is that overlay's
+   of that size (app: the app's romfs-patches-out/<size>, or the texture pack's): ROMFS_HEAP_OK when its app-manifest.tsv is that overlay's
    manifest.tsv byte for byte, ROMFS_HEAP_MISSING when the mods have no table of that size, ROMFS_HEAP_OTHER_APP when it was
    made from another one (the app was built again since the mods were applied: its growth of the 2K heaps may differ). */
 static inline int romfs_heap_mode(const char *mine, const char *app) {

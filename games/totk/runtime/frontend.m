@@ -754,6 +754,9 @@ static void front_menu_cloud_add(NSMenu *appMenu){   // from front_install_menu
 }
 @end
 static TOTKMenuActions *menuActions;
+#ifdef RUNTIME_AMIIBO
+static void front_menu_amiibo_add(NSMenu *bar);   /* amiibo_picker.h */
+#endif
 /* Use the window-close path, not terminate:, so Command-Q also waits for active saves. */
 static void front_install_menu(void){
  menuActions=[TOTKMenuActions new];
@@ -780,6 +783,9 @@ static void front_install_menu(void){
  }
  NSMenuItem *screen=[[NSMenuItem alloc] initWithTitle:@"" action:@selector(displayRate:) keyEquivalent:@""];
  screen.target=menuActions;[view addItem:screen];
+#ifdef RUNTIME_AMIIBO
+ front_menu_amiibo_add(menu);
+#endif
  front_menubar_fps_add(menu);NSApp.mainMenu=menu;
 }
 /* execv can make Launch Services show the nested runtime as a generic Unix executable.
@@ -956,6 +962,9 @@ int runtime_front_text_input(const RuntimeTextRequest *req,char *out,size_t out_
  snprintf(out,out_size,"%s",result.UTF8String?result.UTF8String:"");
  return 1;
 }
+#ifdef RUNTIME_AMIIBO
+#include "amiibo_picker.h"
+#endif
 static int viReady;
 static unsigned displayIdentity,layerIdentity;
 static void vi_initialize(void){if(!metalLayer)runtime_fail("VI requires native macOS window");viReady=1;fprintf(stderr,"[totk] native VI display initialized\n");}

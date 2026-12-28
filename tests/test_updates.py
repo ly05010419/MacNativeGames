@@ -241,7 +241,8 @@ class Updates(unittest.TestCase):
             merge(base, self.update, self.keys, helper, out)
             self.assertEqual((out/'romfs.bin').read_bytes(), romfs())
             self.assertFalse(list(self.root.glob('update-merge-*')))
-        with patch.dict(os.environ, MNG_MOCK_FAIL='1'), self.assertRaisesRegex(ValueError, 'BKTR verification failed'):
+        with patch.dict(os.environ, MNG_MOCK_FAIL='1'), self.assertRaisesRegex(
+                ValueError, r'BKTR verification failed \(hactool exit 1: Key \(<hex removed>\) must be 32 hex digits!\)'):
             merge(base, self.update, self.keys, helper, self.root/'failed')
         self.assertFalse((self.root/'failed').exists())
         failure = (self.root/'failed-failure.log').read_text()

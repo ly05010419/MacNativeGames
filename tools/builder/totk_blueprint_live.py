@@ -66,16 +66,16 @@ def history_of(state, icons=None):
     page's 导入到 takes them: what 导入 writes into while the game is being played (user 2026-12-06, the page offered
     the newest save's entries while the game held another slot's)."""
     s = read_state(state)
-    rows = []
+    rows, order = [], T.places(s['order'])
     for i in range(T.ENTRIES):
-        row = {'index': i, 'order': s['order'][i], 'favorite': s['favorite'][i], 'picture': s['picture'][i]}
+        row = {'index': i, 'order': order[i], 'favorite': s['favorite'][i], 'picture': s['picture'][i]}
         if row['order'] >= 0 and s['blobs'][i][:6] == T.MAGIC:
             row.update(summary_of(s['blobs'][i]))
             found = T.picture_file(icons, row['picture']) if icons else None
             if found:
                 row['picture_file'] = str(found)
         rows.append(row)
-    return {'history': rows, 'free': T.free_entry(s['order']), 'default_replace': T.oldest_plain(s['order'], s['favorite']),
+    return {'history': rows, 'free': T.free_entry(order), 'default_replace': T.oldest_plain(order, s['favorite']),
             'counter': s['counter']}
 
 
@@ -83,7 +83,7 @@ def plan_live(state, blueprint, replace=None, expect=None, taken=()):
     """What to write into the running game's history for `blueprint` (see the module). expect: the sha256 the entry to
     replace must still have (the page showed it). taken: picture numbers the saves use or cached pictures have."""
     s = read_state(state)
-    order = s['order']
+    order = T.places(s['order'])
     index, replacing, newest = T.choose_entry(order, s['favorite'], replace)
     if expect is not None and hashlib.sha256(s['blobs'][index]).hexdigest() != expect:
         raise Changed(f'the game has another blueprint at entry {index} now: choose where to import again')

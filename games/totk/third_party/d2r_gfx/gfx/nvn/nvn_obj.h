@@ -323,7 +323,12 @@ int botw_uw_scene_picture(void);   /* end of nvn_mtl.m */
 #define UW_NOT_UI_DRAW(vs, dw, di) !uw_ui_vs(vs) || (dw ? dw->count : di ? di->count : 0) != 6
 #endif
 #define BOTW_MFX_FRAME_RESET()
+#ifdef GAME_OOT
+void oot_mfx_no_ui_scene(void);   /* as Breath of the Wild's botw_mfx_no_ui_scene (end of nvn_mtl.m) */
+#define BOTW_MFX_NO_UI_SCENE() oot_mfx_no_ui_scene();
+#else
 #define BOTW_MFX_NO_UI_SCENE()
+#endif
 #define MFX_CAM_SLOT 1
 #ifdef GAME_OOT
 #define MFX_CAM_SIZE 13568
@@ -468,8 +473,27 @@ void ui_pack_harvest(const char *fs_key, const tex_t *t);
 #elif defined(GAME_SPLR)
 /* Linear HDR scene at slot 0; bloom at 1 and color-grading LUT at 2, before the HUD. */
 #define TAA_COMPOSE(fs) !strncmp(fs->key, "497030cc168cca360ac7728b0fb1ca59ae18a4970dce2046b4065fbbac141c01-", 65)
+#elif defined(GAME_OOT)
+/* The forward pass's linear HDR scene (R11G11B10F, the canvas size at native resolution) at slot 0, before the end-of-frame
+   network or its 1:1 copy and the HUD; found in Death Mountain Trail with a one-frame list of draws (2026-12-23). */
+#define TAA_COMPOSE(fs) !strncmp(fs->key, "99d1ecbf2947464b", 16)
+#elif defined(GAME_TOTK2)
+/* Tears of the Kingdom NS2 (AglShader.sharcb): 6b1084b2 is Switch 1 0ac9a549's counterpart (linear HDR scene at slot 0,
+   bloom at slot 1, 1-exp(-x) tone map and saturation grade); 69a7a9f2 is its native-HDR counterpart in the same archive
+   (same inputs, highlight shoulder above fp_c3[1].y for Game's HDR output). */
+#define TAA_COMPOSE(fs) (!strncmp((fs)->key, "6b1084b28602c5776ef1485251edf6a2cb695cfb6050fcf02bf4f30b5d0bc6fb-", 65) || \
+                         !strncmp((fs)->key, "69a7a9f20650d9c34b716e26d79fb94da8109ed7a5b29fb83857c6fb213c3390-", 65))
 #else
 #define TAA_COMPOSE(fs) !strncmp(fs->key, "0ac9a54938974396", 16)
+#endif
+/* TOTK-only diagnostics (DM_NVN_FLASHHDR, DM_NVN_TONEIN_LOG): Switch 1 TOTK and TOTK NS2 only,
+   leaving BotW, Splatoon Raiders, Ocarina of Time, and other games untouched. */
+#if defined(GAME_TOTK2)
+#define TOTK_DIAG_COMPOSE(fs) TAA_COMPOSE(fs)
+#elif !defined(GAME_BOTW) && !defined(GAME_SPLR) && !defined(GAME_OOT) && !defined(GAME_NS2)
+#define TOTK_DIAG_COMPOSE(fs) !strncmp((fs)->key, "0ac9a54938974396", 16)
+#else
+#define TOTK_DIAG_COMPOSE(fs) 0
 #endif
 typedef struct { float depth; int32_t depth_mask, stencil, stencil_mask; } p_clear_ds;
 typedef struct { int32_t first, n; float v[16][6]; } p_viewports;          // x, y, w, h, 近, 远（近远由 DEPTH_RANGE 覆盖） | x, y, w, h, near, far (near and far are overridden by DEPTH_RANGE)
@@ -507,6 +531,7 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]);   // �
 void mtl_present_wait(uint64_t ticket);                    // 等该票号的出图处理完（blit 已提交到 GPU 队列） | Wait until the present with this ticket has been processed (blit committed to the GPU queue)
 void mtl_present_flush(void);                              // 等已入队的出图全部处理完 | Wait until all enqueued presents have been processed
 void mtl_present_test_stall(uint64_t ns);                  // 单测：出图线程每次出图前额外停顿 ns | Unit test: extra pause in ns before each present on the present thread
+int mtl_link_hz(void);                                      // the rate the display link is asked for: the display's, or 80 for 40+40 on a display that can hold 12.5 ms
 int mtl_display_hz(void);                                   // 有窗口时屏幕最高刷新率（Hz），无窗口 0 | Maximum refresh rate of the screen (Hz) when there is a window, 0 without a window
 // 计时埋点（Mac / iOS 共用）：提交按帧号打标；GPU 时间 = 该帧全部命令缓冲 GPUEnd−GPUStart 之和，全部完成后才可读（否则 −1）
 // Timing instrumentation (shared by Mac / iOS): submissions are tagged with the frame number; GPU time = sum of GPUEnd−GPUStart over all of that frame's command buffers, readable only after all complete (otherwise −1)

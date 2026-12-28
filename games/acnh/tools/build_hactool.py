@@ -36,7 +36,7 @@ def git_fetch(url, commit, destination, log):
         raise BuildError('Existing hactool cache is not a Git checkout')
     destination.mkdir(parents=True, exist_ok=True)
     run(['git', '-C', destination, 'init', '-q'], log)
-    run(['git', '-C', destination, 'fetch', '-q', '--depth', '1', url, commit], log)
+    run(['git', '-C', destination, '-c', 'http.version=HTTP/1.1', 'fetch', '-q', '--depth', '1', url, commit], log)
     run(['git', '-C', destination, 'checkout', '-q', 'FETCH_HEAD'], log)
 
 

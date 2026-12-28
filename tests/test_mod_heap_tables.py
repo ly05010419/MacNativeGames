@@ -1,9 +1,14 @@
 """A mod's own heap table (#2551): scripts/make_mod_manifest.py writes it to the mod folder's .heap, for the game without an
 output overlay and with each of the app's output overlays, and runtime/romfs.c loads it in place of the app's. Before, the
 manifest left the mod's heap table out (the app's output overlays replace that file) and its sizes were lost: Weapons of
-Legend Redux raises the RSDB heap from 9,728 to 15,999 KiB and crashed 3 s in. Synthetic tables and RomFS only."""
+Legend Redux raises the RSDB heap from 9,728 to 15,999 KiB and crashed 3 s in.
+
+A mod with other fonts seldom brings a heap table, and the game's own has 16 KB to spare for the English ones: the game
+ended a second in (crash reports 1454-1457). The same tables carry a UI heap that is bigger by what its fonts take
+(scripts/font_memory.py). Synthetic tables, fonts and RomFS only."""
 import hashlib
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -15,18 +20,31 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'games/totk/scripts'))
 import make_mod_manifest                          # noqa: E402
 import mod_folder                                 # noqa: E402
+from font_memory import FONTS                     # noqa: E402
 from make_mod_manifest import HEAPDEF, heap_sizes, heap_tables_held   # noqa: E402
-from test_mod_manifest import fake_romfs, run     # noqa: E402
+from test_font_memory import archive, definition, gpos, otf, pairs, scrambled   # noqa: E402
+from test_mod_manifest import fake_romfs, run, sarc   # noqa: E402
 from test_texture_pack_install import heap        # noqa: E402
 from tools.builder import mod_tools               # noqa: E402
 
-STOCK = dict(RSDB=9728, Graphics=200, DynamicTextureAllocatorMem=110, Other=300)
+STOCK = dict(RSDB=9728, Graphics=200, DynamicTextureAllocatorMem=110, Other=300, UI=45688)
 GROWTH = {'2560x1440': 50, '3840x2160-scene-3840x2160': 900}     # the app's growth of the two 2K heaps, by output size
 OUNCE = 'System/HeapSize/Product.Nin_Ounce_NVN2.HeapDef.byml.zs'
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+# the game's font archives are compressed with one of its dictionaries
+DICTIONARY = zstd.train_dict([b'fcpx/%d.bfcpx scft/%d.bfotf' % (i, i * 7919) for i in range(4000)], 4096)
+
+
+def fonts(names, kerning=0, dictionary=DICTIONARY):
+    """A font archive, compressed: a font named `names` times (a definition takes 16), with so many pairs of kerning."""
+    font = scrambled(otf(gpos([(b'kern', 2, [pairs([(second, (1,)) for second in range(kerning)])])])))
+    named = {f'From{i}': definition(*[('F.bfotf', 0, 0)] * min(names - i, FONTS)) for i in range(0, names, FONTS)}
+    return zstd.compress(archive(named, {'F.bfotf': font}), zstd_dict=dictionary)
 
 
 def grown(sizes, extra):
@@ -44,7 +62,9 @@ class HeapTables(unittest.TestCase):
         self.app = self.root/'Tears of the Kingdom.app'
         self.stock_raw = zstd.compress(heap(STOCK))
         self.romfs = fake_romfs(self.app/f'Contents/Resources/totk/extracted/{self.version}/romfs',
-                                {self.table: self.stock_raw, 'Pack/A.pack.zs': b'original a'})
+                                {self.table: self.stock_raw, 'Pack/A.pack.zs': b'original a',
+                                 'Pack/ZsDic.pack.zs': zstd.compress(sarc({'zs.zsdic': DICTIONARY.dict_content})),
+                                 **{self.font(kind): fonts(4) for kind in ('Font', 'Font_CNzh')}})
         for mode, extra in GROWTH.items():
             self.app_overlay(mode, grown(STOCK, extra))
         self.mod = self.root/'mods'/self.version
@@ -61,6 +81,19 @@ class HeapTables(unittest.TestCase):
                                            f'make_output_res_overlay.py {mode})\n{self.table}\t{len(raw)}\t{sha(raw)}\t'
                                            f'{sha(self.stock_raw)}\n{extra_rows}')
         return folder
+
+    def font(self, name, platform=None):
+        """The path of a language's font archive for the game's platform (the one the heap table is for)."""
+        return f'Font/{name}.{platform or self.table.split(".")[1]}.bfarc.zs'
+
+    def ui_heaps(self):
+        """{folder below .heap: the size of its UI heap}, everything else as the app's own table of that size has it."""
+        held, found = heap_tables_held(self.mod), {}
+        for mode, extra in {'heap-default': 0, **{f'romfs-patches-out/{m}': e for m, e in GROWTH.items()}}.items():
+            table = heap_sizes(zstd.decompress(held[f'{mode}/{self.table}']))
+            self.assertEqual(table, {**grown(STOCK, extra), 'UI': table['UI']}, mode)
+            found[mode] = table['UI']
+        return found
 
     def put(self, path, data):
         (self.mod/path).parent.mkdir(parents=True, exist_ok=True)
@@ -128,14 +161,102 @@ class HeapTables(unittest.TestCase):
         self.assertIn(f'left out (same as the original): {self.table}', result.stdout)
         self.assertFalse((self.mod/'.heap').exists())
 
-    def test_an_app_built_with_this_mod_already_carries_its_sizes(self):
-        for mode, extra in GROWTH.items():                  # build_app.py --mod: the overlays are made on the mod's table
-            self.app_overlay(mode, grown({**STOCK, 'RSDB': 15999}, extra))
+    def test_an_app_built_with_this_mod(self):
+        """build_app.py --mod makes the output overlays on the mod's table. The game without one (1920x1080) reads the
+        RomFS's, where the mod's sizes are not: they go to .heap all the same."""
         self.put(self.table, self.mod_raw)
-        self.put('Pack/A.pack.zs', b'modded a')
+        sizes = {mode: grown({**STOCK, 'RSDB': 15999}, extra) for mode, extra in GROWTH.items()}
+        for made_on_it in (['2560x1440'], list(GROWTH)):    # an overlay made later without --mod, and none
+            with self.subTest(made_on_it=made_on_it):
+                for mode in made_on_it:
+                    self.app_overlay(mode, sizes[mode])
+                result = self.write()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                held = heap_tables_held(self.mod)
+                self.assertEqual(held.get(f'heap-default/{self.table}'), self.mod_raw)
+                self.assertEqual({mode: heap_sizes(zstd.decompress(held[f'romfs-patches-out/{mode}/{self.table}']))
+                                  for mode in GROWTH}, sizes)
+
+    def test_fonts_that_need_more_memory(self):
+        """Eight fonts more take 0.8 MB in the three text engines of the game, 1.5 MB in the Nintendo Switch 2 Edition's six."""
+        self.put(self.font('Font'), fonts(12))
         result = self.write()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('already carry these heap sizes', result.stdout)
+        more = 2048 if self.version == 'tk2' else 1024
+        self.assertEqual(set(self.ui_heaps().values()), {45688 + more})
+        self.assertEqual([row[0] for row in self.rows(self.mod/'manifest.tsv')], [self.font('Font')])
+        self.assertEqual(self.rows(self.mod/'.heap/heap-default/manifest.tsv')[0][3], sha(self.stock_raw))
+        for mode in GROWTH:
+            app = self.app/f'Contents/Resources/totk/extracted/{self.version}/romfs-patches-out/{mode}/manifest.tsv'
+            self.assertEqual((self.mod/f'.heap/romfs-patches-out/{mode}/app-manifest.tsv').read_bytes(), app.read_bytes())
+        self.assertIn(f'{more // 1024} MB', result.stdout)
+        self.assertFalse(mod_tools.recheck(ROOT, self.app, self.version, self.mod))
+        shutil.rmtree(self.mod/'.heap')                     # mods applied before the fonts were counted
+        self.assertTrue(mod_tools.recheck(ROOT, self.app, self.version, self.mod), 'the Mods page asks for Apply again')
+
+    def test_kerning_that_needs_more_memory(self):
+        self.put(self.font('Font'), fonts(4, kerning=40000, dictionary=None))        # 4 x 40,000 pairs of 8 bytes: 1.2 MB
+        self.assertEqual(self.write().returncode, 0)
+        self.assertEqual(set(self.ui_heaps().values()), {45688 + 2048})
+
+    def test_the_language_that_needs_most_counts(self):
+        self.put(self.font('Font'), fonts(5))
+        self.put(self.font('Font_CNzh'), fonts(30))                  # the game reads one of them
+        self.assertEqual(self.write().returncode, 0)
+        self.assertEqual(set(self.ui_heaps().values()), {45688 + (5 if self.version == 'tk2' else 3) * 1024})
+
+    def test_fonts_that_need_no_more_change_nothing(self):
+        other = 'Nin_Ounce_NVN2' if self.version != 'tk2' else 'Nin_NX_NVN'
+        for path, raw in ((self.font('Font'), fonts(4, dictionary=None)), (self.font('Font'), fonts(3)),
+                          (self.font('Font', other), fonts(30)),     # the other console's: this game does not read it
+                          (self.font('Font_New'), fonts(30))):       # a language the game does not have
+            with self.subTest(path=path, size=len(raw)):
+                shutil.rmtree(self.mod)
+                self.put(path, raw)
+                self.put('Pack/A.pack.zs', b'modded a')
+                result = self.write()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((self.mod/'.heap').exists())
+                self.assertFalse(mod_tools.recheck(ROOT, self.app, self.version, self.mod))
+
+    def test_fonts_and_a_heap_table_of_the_mods_own(self):
+        self.put(self.font('Font'), fonts(12))
+        more = 2048 if self.version == 'tk2' else 1024
+        for ui, wanted in ((45688, 45688 + more), (45688 + 9000, 45688 + 9000)):     # its author made room, or did not
+            with self.subTest(ui=ui):
+                own = {**STOCK, 'RSDB': 15999, 'UI': ui}
+                self.put(self.table, zstd.compress(heap(own)))
+                self.assertEqual(self.write().returncode, 0)
+                held = heap_tables_held(self.mod)
+                self.assertEqual(heap_sizes(zstd.decompress(held[f'heap-default/{self.table}'])), {**own, 'UI': wanted})
+                for mode, extra in GROWTH.items():
+                    self.assertEqual(heap_sizes(zstd.decompress(held[f'romfs-patches-out/{mode}/{self.table}'])),
+                                     grown({**own, 'UI': wanted}, extra))
+
+    def test_fonts_in_an_app_built_with_other_heap_sizes(self):
+        """The mods have no heap table, so the app's sizes stay, whatever it was built with."""
+        self.app_overlay('2560x1440', grown({**STOCK, 'RSDB': 20000}, 50))
+        self.put(self.font('Font'), fonts(12))
+        self.assertEqual(self.write().returncode, 0)
+        table = heap_sizes(zstd.decompress(heap_tables_held(self.mod)[f'romfs-patches-out/2560x1440/{self.table}']))
+        self.assertEqual(table, {**grown({**STOCK, 'RSDB': 20000}, 50), 'UI': 45688 + (2048 if self.version == 'tk2' else 1024)})
+
+    def test_fonts_that_cannot_be_read_are_said(self):
+        self.put(self.font('Font'), b'not a compressed file')
+        self.put(self.font('Font_CNzh'), zstd.compress(archive({'One': b'no definition'}, {})))
+        result = self.write()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.mod/'.heap').exists())
+        for path in (self.font('Font'), self.font('Font_CNzh')):
+            self.assertRegex(result.stdout, rf'{path}: .*not known')
+        self.assertFalse(mod_tools.recheck(ROOT, self.app, self.version, self.mod))
+
+    def test_check_says_what_the_fonts_need_and_writes_nothing(self):
+        self.put(self.font('Font'), fonts(12))
+        result = self.write('--check')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('would go to .heap/', result.stdout)
+        self.assertGreaterEqual(mod_folder._would_hold(result.stdout.splitlines()), 1)
         self.assertFalse((self.mod/'.heap').exists())
 
     def test_an_app_built_with_another_mods_heap_table_stops(self):

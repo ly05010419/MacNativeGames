@@ -23,6 +23,10 @@ import threading
 import time
 
 REPO = Path(__file__).resolve().parents[2]
+if str(REPO) not in sys.path:   # the repository root, after the caller's own modules
+    sys.path.append(str(REPO))
+from tools.failure_reason import failure_reason  # noqa: E402  the last error of a failed step, on its ERROR line
+
 XCODE = Path('/Applications/Xcode.app/Contents/Developer')
 STOPPED = 'the build stopped (its ERROR line above says why)'
 FULL_BUILD = 'a full build is required'
@@ -75,7 +79,7 @@ def run_to_log(cmd, log, name, env=None, cwd=REPO):
                                 env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', **(env or {})})
     if result.returncode:
         tail = log.read_text(errors='replace').strip().splitlines()[-12:]
-        raise ValueError(f'{name} failed (full output: {log})\n' + '\n'.join(tail))
+        raise ValueError(f'{name} failed{failure_reason(tail)} (full output: {log})\n' + '\n'.join(tail))
 
 
 # A game's own one-command build script (games/kirby, mvdk and wonder: scripts/build_<game>.py, 2026-12-01) prints its

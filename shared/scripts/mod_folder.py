@@ -8,8 +8,7 @@ build_app.py --install-mod-romfs says that folder may be replaced. Nothing here 
 
 The replacement is built first, in a folder next to the player's (<folder>.new): the mod's romfs/ is copied there and
 scripts/make_mod_manifest.py writes the manifest there against the app the build just made, so the paths the app
-replaces itself are left out (the heap table included: a build with --mod puts the mod's heap sizes in the app's output
-overlays, and otherwise the manifest tool writes them to the folder's .heap, which the game loads in place of the app's,
+replaces itself are left out (the mod's heap sizes go to the folder's .heap, which the game loads in place of the app's,
 #2551). Only then is the player's folder moved aside and the new one renamed into place, so the folder holds either what
 it held before or the complete new copy - never a half-copied one. What the folder held is kept, not deleted: it stays
 next to it as <folder>.backup-<date>-<time> (another mod, files copied by hand), and the build names that folder; the

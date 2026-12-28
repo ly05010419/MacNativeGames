@@ -276,10 +276,17 @@ def stages(folder_tool):
     return all(hasattr(folder_tool, name) for name in ('stage', 'staged', 'install_staged', 'app_key'))
 
 
+def stale(library, mod_id):
+    """Whether Apply merges this mod again before it uses it: another tkmm_merge made its romfs/ (mod_tkmm), or other
+    rules did (mod_botw). The library's folder is named after its version."""
+    folder, version = library.path(mod_id), library.root.name
+    return mod_tkmm.stale(folder, version) or mod_botw.stale(folder, version)
+
+
 def compose_key(library, enabled, app, version, folder_tool):
     """What a staged Apply rests on: the version, the enabled mods in order with every file of each (path, size, mtime),
-    whether TKMM merges one again (mod_tkmm.stale), and what the folder tool's manifest reads of the App (app_key)."""
-    items = [[m, _listing(library.path(m)), mod_tkmm.stale(library.path(m), library.root.name)] for m in enabled]
+    whether one is merged again (stale), and what the folder tool's manifest reads of the App (app_key)."""
+    items = [[m, _listing(library.path(m)), stale(library, m)] for m in enabled]
     return hashlib.sha256(json.dumps([version, items, folder_tool.app_key(Path(app), version)]).encode()).hexdigest()
 
 
@@ -332,11 +339,12 @@ def apply(repo, spec, app, version, library, data_dir, stage=False):
         shutil.copytree(romfs, staging / 'romfs', dirs_exist_ok=True, copy_function=clone_file)
     try:
         lines = []
-        if mod_tkmm.TOTK.match(version):             # several size tables: one, merged (issue #2510)
+        if restbl_merge.GAMES.match(version):        # several size tables: one, merged (issue #2510)
             try:
                 lines = restbl_merge.merge_into(repo, app, version, sources, staging / 'romfs')
                 # the Nintendo Switch 2 Edition reads its own platform's table: the mods' changes carried into it
                 lines += restbl_merge.carry_into(repo, app, version, staging / 'romfs')
+                lines += restbl_merge.grow_into(repo, app, version, staging / 'romfs')   # files larger than the game's
             except restbl_merge.TableError as e:
                 return ApplyResult(False, 'table_failed', (str(e),))
         library.load.parent.mkdir(parents=True, exist_ok=True)

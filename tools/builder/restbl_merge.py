@@ -18,9 +18,11 @@ record (paths whose crc32 collides)."""
 from pathlib import Path
 import re
 import struct
+import zlib
 
 from tools.builder import mod_tools
 
+GAMES = re.compile(r'^(v\d+|tk2|oot)$')   # the versions whose game reads such a table: Tears of the Kingdom's and Ocarina of Time's
 HEADER = struct.Struct('<6sIIII')
 HASH = struct.Struct('<II')
 TABLE = re.compile(r'^System/Resource/ResourceSizeTable\.Product\.[^/]*\.rsizetable\.zs$')
@@ -119,6 +121,84 @@ def carry_into(repo, app, version, romfs):
         brought.write_bytes(packed)
         lines.append(f'{path_to}: what the mods change in {file.name} carried over (the game reads this one)')
     return lines
+
+
+FRAME = 18   # bytes that hold a zstd frame's header with its content size (RFC 8878 3.1.1.1: 14 at most, 4 of magic)
+STEP = 32    # the game rounds a file's size up to this in its table (the 34 fonts of Ocarina of Time: size up to 32, + 264)
+
+
+def _unpacked(head):
+    """The size a compressed file unpacks to, as its frame's header says, or None (not zstd, or no size in it)."""
+    zstd = _zstd()
+    if head[:4] != b'\x28\xb5\x2f\xfd' or not _declares_size(head):
+        return None
+    try:
+        return zstd.get_frame_info(head).decompressed_size
+    except zstd.ZstdError:
+        return None
+
+
+def _up(size):
+    return -(-size // STEP) * STEP
+
+
+def grown(by_hash, by_name, own_hash, own_name, sizes):
+    """The records ({key: size} of by_hash, by_name) that are too small for the mods' larger files, at the size they need.
+    sizes: path (as in the table) -> (unpacked size of the game's file, of the mods'); own_*: the game's own table. A file
+    needs at least the game's own record and what it grew by; a record already that large stays, none shrinks."""
+    hashes, names = {}, {}
+    for path, (was, now) in sizes.items():
+        more = _up(now) - _up(was)
+        name, crc = path.encode(), zlib.crc32(path.encode())
+        have, own, out, key = ((by_name, own_name, names, name) if name in own_name else (by_hash, own_hash, hashes, crc))
+        if more > 0 and key in own and have.get(key, 0) < own[key] + more:
+            out[key] = own[key] + more
+    return hashes, names
+
+
+def grow_into(repo, app, version, romfs):
+    """Apply's part, last: the table the game reads gets room for every file of the composed romfs that unpacks to more than
+    the game's own. A mod can replace a file with a larger one and bring no table, or have it replaced by another mod's:
+    the game then has no memory for the file, takes it for missing and ends at start (Ocarina of Time with an icon font
+    beside Character Select, main+0xa7f6d4, crash reports 1732 and 1733; Tears of the Kingdom, main+0xc609f4). The table is
+    written into romfs when no mod brought one. The lines that say so."""
+    manifest_tool, _ = mod_tools.tools(repo, version)
+    index_path = mod_tools.app_index(app, version)
+    if not index_path.is_file():
+        return []                                       # Apply's own check says what is wrong with such an app
+    index, romfs = manifest_tool.read_index(index_path), Path(romfs)
+    reads = PLATFORMS.get(version, ('', ''))[1]
+    tables = [path for path in index if is_table(path) and reads in path]
+    if len(tables) != 1:
+        return []
+    sizes = {}
+    with (index_path.parent / 'romfs.bin').open('rb') as image:
+        for file in sorted(romfs.rglob('*.zs')):
+            path = file.relative_to(romfs).as_posix()
+            if path not in index or is_table(path):
+                continue
+            image.seek(index[path][0])
+            was = _unpacked(image.read(min(FRAME, index[path][1])))
+            with file.open('rb') as handle:
+                now = _unpacked(handle.read(FRAME))
+            if was is not None and now is not None and now > was:
+                sizes[path[:-len('.zs')]] = (was, now)
+    if not sizes:
+        return []
+    game = game_table(repo, app, version, tables[0])
+    brought = romfs / tables[0]
+    layout, width, by_hash, by_name = _read(brought.read_bytes() if brought.is_file() else game, "the mods' table")
+    _, _, own_hash, own_name = _read(game, "the game's table")
+    hashes, names = grown(by_hash, by_name, own_hash, own_name, sizes)
+    if not hashes and not names:
+        return []
+    raw = write(layout, width, {**by_hash, **hashes}, {**by_name, **names})
+    packed = _zstd().compress(raw, level=9)
+    if not _declares_size(packed) or _zstd().decompress(packed) != raw:
+        raise TableError('the grown table does not read back the same, or its frame has no content size')
+    brought.parent.mkdir(parents=True, exist_ok=True)
+    brought.write_bytes(packed)
+    return [f'{tables[0]}: room made for {len(hashes) + len(names)} files that are larger than the game\'s own']
 
 
 def is_table(path):

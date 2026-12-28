@@ -58,6 +58,24 @@ class SameAsTheSave(Base):
         live = self.check({0: 1, 4: 0, 7: 2}, favorite=(4,), replace=7)
         self.assertEqual((live['index'], live['place']), (7, 3))
 
+    def test_a_history_with_the_same_number_in_many_entries(self):
+        """Issue 2634: 0 in one entry and 999 in the others. Every way of importing goes through, the page numbers the
+        entries 1, 2, 3 ..., and what is written is the game's own 0, 1, 2 ..."""
+        entries = {**{i: 999 for i in range(T.ENTRIES)}, 5: 0}
+        for favorite, replace, index, place in (((5,), None, 29, 1), ((5,), 5, 5, 1), ((5,), 0, 0, 2)):
+            with self.subTest(replace=replace):
+                live = self.check(entries, favorite=favorite, replace=replace)
+                self.assertEqual((live['index'], live['place']), (index, place))
+                self.assertEqual(sorted(live['order']), list(range(T.ENTRIES)))
+        slot = T.newest_slot(self.profile)[1]
+        shown = L.history_of(state_of(slot))
+        self.assertEqual(shown['history'], slot.history())
+        self.assertEqual([r['order'] for r in shown['history']][:7], [1, 2, 3, 4, 5, 0, 6])
+
+    def test_an_order_with_gaps_keeps_its_sequence(self):
+        self.assertEqual(T.places([7, -1, 2, 2, -1, 40]), [2, -1, 0, 1, -1, 3])
+        self.assertEqual(T.places([1, 0, -1, 2]), [1, 0, -1, 2])   # the game's own: unchanged
+
     def test_a_file_with_its_camera(self):
         import struct
         live = self.check({0: 0}, data=blueprint() + struct.pack('<6f', 1, 2, 3, 4, 5, 6))

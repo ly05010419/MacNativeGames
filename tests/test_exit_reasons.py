@@ -248,6 +248,16 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 5; i++) raise(SIGUSR1);
         mng_exit(0, "exit-test-chained", "the library took %d signals", (int)library_took);
     }
+    if (!strcmp(what, "pipe")) {   /* a pipe whose reader is gone, twice; then what a child program gets */
+        mng_exit_in_game = 1;
+        int p[2];
+        if (pipe(p)) return 8;
+        close(p[0]);
+        int failed = 0;
+        for (int i = 0; i < 2; i++) failed += write(p[1], "x", 1) == -1 && errno == EPIPE;
+        int child = system("kill -PIPE $$; exit 3");
+        mng_exit(0, "exit-test-pipe", "%d writes failed with EPIPE, a child ended by signal %d", failed, WIFSIGNALED(child) ? WTERMSIG(child) : 0);
+    }
     if (!strcmp(what, "fail")) mng_fail(7, "exit-test-fail", "the reason %d", 42);
     if (!strcmp(what, "asked")) mng_exit(0, "exit-test-asked", "a test's own end");
     if (!strcmp(what, "unnamed")) { mng_exit_in_game = 1; exit(5); }
@@ -415,6 +425,14 @@ class RealProgram(ProgramRun, unittest.TestCase):
         self.assertEqual(self.run_to_end('chained'), 0)
         self.assertEqual([x.split('] ', 1)[1] for x in self.ledger()],
                          ['[exit] exit-test-chained (code 0): the library took 5 signals'])
+        self.assertEqual(self.crash_files(), [])
+
+    def test_a_write_nobody_reads_is_a_failed_write_and_not_the_games_end(self):
+        """The site's report 1930: a game ended 0.7 s after its start with "exit-sigpipe". The write fails with EPIPE, the
+        game goes on, and a program it starts has macOS's default back."""
+        self.assertEqual(self.run_to_end('pipe'), 0)
+        self.assertEqual([x.split('] ', 1)[1] for x in self.ledger()],
+                         [f'[exit] exit-test-pipe (code 0): 2 writes failed with EPIPE, a child ended by signal {int(signal.SIGPIPE)}'])
         self.assertEqual(self.crash_files(), [])
 
 

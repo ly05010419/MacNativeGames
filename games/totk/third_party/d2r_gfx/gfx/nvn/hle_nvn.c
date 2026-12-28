@@ -1249,13 +1249,223 @@ static uint8_t *flatten_recording_ops(const uint8_t *p);
    cursor inside the copy: the ranges still to be bound are those with ubo_last at or past the cursor (hle_copy_ubo_rest),
    so the replay no longer walks and sorts the rest of the stream on every resume (2 of 3 snapshots in Ocarina, tp90a:
    usnap_collect 0.54 + rng_sort 0.75 of 13.9 ms of replay). While gathered, a range is (start, end, offset). */
-typedef struct { uint64_t *ubo, *call; uint32_t *coff; uint32_t nubo, cubo, ncall, ccall; } flat_lists;
+/* TOTK_FLAT_SORT_FAST (default on; =0 libc qsort path, =2 verify both produce bit-exact lists), 2026-12-28:
+   EndRecording used to append every OP_BIND_UBO to a growing malloc'd triple array and call libc qsort with an indirect
+   flat_rng_cmp comparator on every recording (2.10% of total process CPU on M4 in TOTK NS2). Instead, deduplicate (lo, hi)
+   on the fly in per-thread scratch (linear scan up to 8 unique ranges, then a generation-stamped open-addressed hash table
+   with O(1) per-recording reset), skip sorting when unique ranges already arrived sorted, sort deduplicated ranges with an
+   inline typed insertion/introsort (no indirect calls, O(n log n) worst case), and pack (ubo pairs + ubo_last) into a
+   single exact-size allocation. */
+/* flat_sort_begin */
+static int flat_sort_fast_mode(void) {
+    static _Atomic int v = -1;
+    int cur = atomic_load_explicit(&v, memory_order_relaxed);
+    if (cur < 0) { const char *e = getenv("TOTK_FLAT_SORT_FAST"); cur = e ? atoi(e) : 1; if (cur < 0 || cur > 2) cur = 1; atomic_store_explicit(&v, cur, memory_order_relaxed); }
+    return cur;
+}
+typedef struct { uint64_t lo; uint32_t size, off; } flat_rng;
+typedef struct { uint32_t gen, idx; } flat_ht_ent;
+typedef struct { flat_rng *rng; uint32_t cap; flat_ht_ent *ht; uint32_t ht_cap, gen; int in_use; } flat_scratch;
+static pthread_key_t g_flat_key;
+static pthread_once_t g_flat_once = PTHREAD_ONCE_INIT;
+static int g_flat_tls_ok;
+static void flat_scratch_free(void *p) { flat_scratch *s = p; if (s) { free(s->rng); free(s->ht); free(s); } }
+static void flat_key_init(void) { g_flat_tls_ok = pthread_key_create(&g_flat_key, flat_scratch_free) == 0; }
+static flat_scratch *flat_scratch_acquire(int *owned) {
+    pthread_once(&g_flat_once, flat_key_init);
+    if (g_flat_tls_ok) {
+        flat_scratch *s = pthread_getspecific(g_flat_key);
+        if (!s) {
+            s = calloc(1, sizeof *s);
+            if (!s) return NULL;
+            if (pthread_setspecific(g_flat_key, s) == 0) { s->in_use = 1; *owned = 0; return s; }
+            /* pthread_setspecific failed: hand ownership to caller so flat_store/abort frees s cleanly. */
+            s->in_use = 1; *owned = 1; return s;
+        }
+        if (!s->in_use) { s->in_use = 1; *owned = 0; return s; }
+    }
+    flat_scratch *s = calloc(1, sizeof *s);
+    if (!s) return NULL;
+    s->in_use = 1; *owned = 1; return s;
+}
+static inline int flat_rng_lt(const flat_rng *a, const flat_rng *b) {
+    return a->lo < b->lo || (a->lo == b->lo && (uint64_t)(a->lo + a->size) < (uint64_t)(b->lo + b->size));
+}
+static inline uint32_t flat_rng_hash(uint64_t lo, uint32_t size) {
+    uint64_t h = lo * UINT64_C(0x9E3779B97F4A7C15) ^ (uint64_t)size * UINT64_C(0xBF58476D1CE4E5B9);
+    return (uint32_t)(h ^ (h >> 32));
+}
+static size_t flat_ht_next_cap(size_t cur_cap, size_t n) {
+    const size_t max_cap = (size_t)UINT32_MAX < SIZE_MAX / sizeof(flat_ht_ent) ? (size_t)UINT32_MAX : SIZE_MAX / sizeof(flat_ht_ent);
+    if (n > (max_cap - 16) / 2) return 0;
+    size_t need = n * 2 + 16;
+    size_t nc = cur_cap ? cur_cap : 32;
+    while (nc < need) {
+        if (nc > max_cap / 2) return 0;
+        nc *= 2;
+    }
+    return nc <= max_cap ? nc : 0;
+}
+static int flat_ht_grow(flat_scratch *s, uint32_t n) {
+    size_t nc = flat_ht_next_cap((size_t)s->ht_cap, (size_t)n);
+    if (!nc) return 0;
+    flat_ht_ent *nt = calloc(nc, sizeof *nt);
+    if (!nt) return 0;
+    free(s->ht); s->ht = nt; s->ht_cap = (uint32_t)nc; s->gen = 1;
+    uint32_t mask = (uint32_t)(nc - 1);
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t k = flat_rng_hash(s->rng[i].lo, s->rng[i].size) & mask;
+        while (nt[k].gen == 1) k = (k + 1) & mask;
+        nt[k] = (flat_ht_ent){1, i};
+    }
+    return 1;
+}
+static int flat_ht_activate(flat_scratch *s, uint32_t n) {
+    if (!s->ht || (size_t)n * 2 >= (size_t)s->ht_cap) return flat_ht_grow(s, n);
+    if (++s->gen == 0) { memset(s->ht, 0, (size_t)s->ht_cap * sizeof *s->ht); s->gen = 1; }
+    uint32_t g = s->gen, mask = s->ht_cap - 1;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t k = flat_rng_hash(s->rng[i].lo, s->rng[i].size) & mask;
+        while (s->ht[k].gen == g) k = (k + 1) & mask;
+        s->ht[k] = (flat_ht_ent){g, i};
+    }
+    return 1;
+}
+static void flat_rng_insort(flat_rng *a, uint32_t n) {
+    for (uint32_t i = 1; i < n; i++) {
+        flat_rng v = a[i]; uint32_t j = i;
+        while (j > 0 && flat_rng_lt(&v, &a[j - 1])) { a[j] = a[j - 1]; j--; }
+        a[j] = v;
+    }
+}
+static void flat_rng_sift(flat_rng *a, uint32_t root, uint32_t n) {
+    flat_rng v = a[root];
+    for (;;) {
+        uint32_t c = root * 2 + 1;
+        if (c >= n) break;
+        if (c + 1 < n && flat_rng_lt(&a[c], &a[c + 1])) c++;
+        if (!flat_rng_lt(&v, &a[c])) break;
+        a[root] = a[c]; root = c;
+    }
+    a[root] = v;
+}
+static void flat_rng_heapsort(flat_rng *a, uint32_t n) {
+    for (uint32_t i = n / 2; i > 0; i--) flat_rng_sift(a, i - 1, n);
+    for (uint32_t i = n - 1; i > 0; i--) { flat_rng t = a[0]; a[0] = a[i]; a[i] = t; flat_rng_sift(a, 0, i); }
+}
+static void flat_rng_introsort(flat_rng *a, uint32_t n, int depth) {
+    while (n > 24) {
+        if (depth <= 0) { flat_rng_heapsort(a, n); return; }
+        depth--;
+        uint32_t mid = n >> 1, last = n - 1;
+        if (flat_rng_lt(&a[mid], &a[0])) { flat_rng t = a[0]; a[0] = a[mid]; a[mid] = t; }
+        if (flat_rng_lt(&a[last], &a[mid])) {
+            flat_rng t = a[mid]; a[mid] = a[last]; a[last] = t;
+            if (flat_rng_lt(&a[mid], &a[0])) { flat_rng t2 = a[0]; a[0] = a[mid]; a[mid] = t2; }
+        }
+        flat_rng pivot = a[mid];
+        uint32_t i = 0, j = last;
+        for (;;) {
+            while (flat_rng_lt(&a[i], &pivot)) i++;
+            while (flat_rng_lt(&pivot, &a[j])) j--;
+            if (i >= j) break;
+            flat_rng t = a[i]; a[i] = a[j]; a[j] = t;
+            i++; j--;
+        }
+        uint32_t left = j + 1, right = n - left;
+        if (left < right) { flat_rng_introsort(a, left, depth); a += left; n = right; }
+        else { flat_rng_introsort(a + left, right, depth); n = left; }
+    }
+    if (n > 1) flat_rng_insort(a, n);
+}
+static void flat_rng_sort(flat_rng *a, uint32_t n) {
+    if (n <= 24) { if (n > 1) flat_rng_insort(a, n); return; }
+    int depth = 2 * (31 - __builtin_clz(n));
+    flat_rng_introsort(a, n, depth);
+}
+typedef struct {
+    uint64_t *ubo, *call; uint32_t *coff; uint32_t nubo, cubo, ncall, ccall;
+    flat_scratch *sc; int sc_owned, ht_active, unsorted;
+    uint64_t *ref_ubo; uint32_t ref_nubo, ref_cubo;
+} flat_lists;
+static void flat_lists_abort(flat_lists *l) {
+    if (l->sc) { if (l->sc_owned) flat_scratch_free(l->sc); else l->sc->in_use = 0; l->sc = NULL; }
+    free(l->ubo); free(l->ref_ubo); free(l->call); free(l->coff);
+    l->ubo = l->ref_ubo = l->call = NULL; l->coff = NULL;
+}
+static inline size_t flat_rng_next_cap(size_t cur_cap) {
+    const size_t max_cap = (size_t)UINT32_MAX < SIZE_MAX / sizeof(flat_rng) ? (size_t)UINT32_MAX : SIZE_MAX / sizeof(flat_rng);
+    if (!cur_cap) return 32;
+    if (cur_cap > max_cap / 2) return 0;
+    return cur_cap * 2;
+}
+static inline void flat_rng_push(flat_scratch *s, flat_lists *l, flat_rng r) {
+    if (l->nubo == s->cap) {
+        size_t nc = flat_rng_next_cap((size_t)s->cap);
+        if (!nc) die("uniform range list capacity overflow");
+        flat_rng *nr = realloc(s->rng, nc * sizeof *s->rng);
+        if (!nr) die("uniform range list");
+        s->rng = nr; s->cap = (uint32_t)nc;
+    }
+    s->rng[l->nubo++] = r;
+}
+static void flat_note_ubo_fast(flat_lists *l, uint64_t lo, uint32_t size, uint32_t off) {
+    if (!l->sc) { l->sc = flat_scratch_acquire(&l->sc_owned); if (!l->sc) die("uniform range scratch"); }
+    flat_scratch *s = l->sc;
+    flat_rng r = {lo, size, off};
+    if (!l->unsorted) {
+        if (!l->nubo) { flat_rng_push(s, l, r); return; }
+        flat_rng *prev = &s->rng[l->nubo - 1];
+        if (prev->lo == lo && prev->size == size) { if (off > prev->off) prev->off = off; return; }
+        if (flat_rng_lt(prev, &r)) { flat_rng_push(s, l, r); return; }
+        l->unsorted = 1;
+        if (l->nubo > 8) { if (!flat_ht_activate(s, l->nubo)) die("uniform range hash"); l->ht_active = 1; }
+    }
+    if (!l->ht_active) {
+        for (uint32_t i = 0; i < l->nubo; i++) {
+            if (s->rng[i].lo == lo && s->rng[i].size == size) {
+                if (off > s->rng[i].off) s->rng[i].off = off;
+                return;
+            }
+        }
+        if (l->nubo == 8) { if (!flat_ht_activate(s, l->nubo)) die("uniform range hash"); l->ht_active = 1; }
+    }
+    if (l->ht_active) {
+        if ((size_t)l->nubo * 2 >= (size_t)s->ht_cap) { if (!flat_ht_grow(s, l->nubo)) die("uniform range hash"); }
+        uint32_t g = s->gen, mask = s->ht_cap - 1;
+        uint32_t k = flat_rng_hash(lo, size) & mask;
+        for (;;) {
+            if (s->ht[k].gen != g) {
+                uint32_t idx = l->nubo;
+                flat_rng_push(s, l, r);
+                s->ht[k] = (flat_ht_ent){g, idx};
+                return;
+            }
+            uint32_t idx = s->ht[k].idx;
+            if (s->rng[idx].lo == lo && s->rng[idx].size == size) {
+                if (off > s->rng[idx].off) s->rng[idx].off = off;
+                return;
+            }
+            k = (k + 1) & mask;
+        }
+    }
+    flat_rng_push(s, l, r);
+}
 static void flat_note(flat_lists *l, const op_hdr *h, const uint8_t *q, size_t off) {
     if (h->op == OP_BIND_UBO) {
         p_bind_buf b; memcpy(&b, q + 8, sizeof b);
         if (!b.addr || !b.size || b.size > 65536) return;
-        if (l->nubo == l->cubo) { l->cubo = l->cubo ? l->cubo * 2 : 16; l->ubo = realloc(l->ubo, (size_t)l->cubo * 3 * sizeof *l->ubo); if (!l->ubo) die("uniform range list"); }
-        l->ubo[3 * l->nubo] = b.addr; l->ubo[3 * l->nubo + 1] = b.addr + b.size; l->ubo[3 * l->nubo + 2] = off; l->nubo++;
+        int mode = flat_sort_fast_mode();
+        if (mode) {
+            flat_note_ubo_fast(l, b.addr, (uint32_t)b.size, (uint32_t)off);
+            if (mode == 2) {
+                if (l->ref_nubo == l->ref_cubo) { l->ref_cubo = l->ref_cubo ? l->ref_cubo * 2 : 16; l->ref_ubo = realloc(l->ref_ubo, (size_t)l->ref_cubo * 3 * sizeof *l->ref_ubo); if (!l->ref_ubo) die("uniform range ref list"); }
+                l->ref_ubo[3 * l->ref_nubo] = b.addr; l->ref_ubo[3 * l->ref_nubo + 1] = b.addr + b.size; l->ref_ubo[3 * l->ref_nubo + 2] = off; l->ref_nubo++;
+            }
+        } else {
+            if (l->nubo == l->cubo) { l->cubo = l->cubo ? l->cubo * 2 : 16; l->ubo = realloc(l->ubo, (size_t)l->cubo * 3 * sizeof *l->ubo); if (!l->ubo) die("uniform range list"); }
+            l->ubo[3 * l->nubo] = b.addr; l->ubo[3 * l->nubo + 1] = b.addr + b.size; l->ubo[3 * l->nubo + 2] = off; l->nubo++;
+        }
     } else if (h->op == OP_CALL) {
         uint64_t t; memcpy(&t, q + 8, 8);
         if (l->ncall == l->ccall) { l->ccall = l->ccall ? l->ccall * 2 : 4; l->call = realloc(l->call, (size_t)l->ccall * sizeof *l->call); l->coff = realloc(l->coff, (size_t)l->ccall * sizeof *l->coff); if (!l->call || !l->coff) die("call list"); }
@@ -1263,23 +1473,56 @@ static void flat_note(flat_lists *l, const op_hdr *h, const uint8_t *q, size_t o
     }
 }
 static int flat_rng_cmp(const void *a, const void *b) { const uint64_t *x = a, *y = b; return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] < y[1] ? -1 : x[1] > y[1]; }
-static void flat_store(copy_prefix *c, flat_lists *l, size_t len) {
-    uint32_t *last = NULL;
-    if (l->nubo) {
-        if (l->nubo > 1) qsort(l->ubo, l->nubo, 3 * sizeof *l->ubo, flat_rng_cmp);
-        last = malloc((size_t)l->nubo * sizeof *last); if (!last) die("uniform range offsets");
-        uint32_t m = 0;   // deduplicated in place, (start, end, offset) triples packed down to (start, end) pairs; the offset kept is the largest
-        for (uint32_t i = 0; i < l->nubo; i++) {
-            uint64_t lo = l->ubo[3 * i], hi = l->ubo[3 * i + 1]; uint32_t off = (uint32_t)l->ubo[3 * i + 2];
-            if (m && l->ubo[2 * m - 2] == lo && l->ubo[2 * m - 1] == hi) { if (off > last[m - 1]) last[m - 1] = off; continue; }
-            l->ubo[2 * m] = lo; l->ubo[2 * m + 1] = hi; last[m++] = off;
-        }
-        l->nubo = m;
+static uint32_t flat_store_ref(uint64_t *ubo, uint32_t nubo, uint32_t **out_last) {
+    if (nubo > 1) qsort(ubo, nubo, 3 * sizeof *ubo, flat_rng_cmp);
+    uint32_t *last = malloc((size_t)nubo * sizeof *last); if (!last) die("uniform range offsets");
+    uint32_t m = 0;   // deduplicated in place, (start, end, offset) triples packed down to (start, end) pairs; the offset kept is the largest
+    for (uint32_t i = 0; i < nubo; i++) {
+        uint64_t lo = ubo[3 * i], hi = ubo[3 * i + 1]; uint32_t off = (uint32_t)ubo[3 * i + 2];
+        if (m && ubo[2 * m - 2] == lo && ubo[2 * m - 1] == hi) { if (off > last[m - 1]) last[m - 1] = off; continue; }
+        ubo[2 * m] = lo; ubo[2 * m + 1] = hi; last[m++] = off;
     }
+    *out_last = last;
+    return m;
+}
+static void flat_store(copy_prefix *c, flat_lists *l, size_t len) {
+    int mode = flat_sort_fast_mode();
+    uint32_t *last = NULL;
+    if (mode && l->nubo) {
+        flat_scratch *s = l->sc;
+        uint32_t m = l->nubo;
+        if (m > 1 && l->unsorted) flat_rng_sort(s->rng, m);
+        uint64_t *dst = malloc((size_t)m * (2 * sizeof(uint64_t) + sizeof(uint32_t)));
+        if (!dst) die("uniform range list");
+        last = (uint32_t *)(dst + 2 * (size_t)m);
+        for (uint32_t i = 0; i < m; i++) {
+            dst[2 * i] = s->rng[i].lo; dst[2 * i + 1] = s->rng[i].lo + s->rng[i].size; last[i] = s->rng[i].off;
+        }
+        l->ubo = dst;
+        if (mode == 2) {
+            uint32_t *ref_last = NULL;
+            uint32_t ref_m = flat_store_ref(l->ref_ubo, l->ref_nubo, &ref_last);
+            if (ref_m != m || memcmp(dst, l->ref_ubo, (size_t)m * 2 * sizeof(uint64_t)) || memcmp(last, ref_last, (size_t)m * sizeof(uint32_t)))
+                die("TOTK_FLAT_SORT_FAST=2: uniform range list differs (m=%u ref=%u)", m, ref_m);
+            free(ref_last);
+        }
+    } else if (!mode && l->nubo) {
+        l->nubo = flat_store_ref(l->ubo, l->nubo, &last);
+    }
+    if (l->sc) { if (l->sc_owned) flat_scratch_free(l->sc); else l->sc->in_use = 0; l->sc = NULL; }
+    free(l->ref_ubo); l->ref_ubo = NULL;
     c->ubo = l->ubo; c->nubo = l->nubo; c->call = l->call; c->ncall = l->ncall; c->ubo_last = last; c->call_off = l->coff;
     c->len = len <= UINT32_MAX ? (uint32_t)len : 0; c->pad2_ = 0; c->pad3_ = 0;
 }
-static void copy_lists_free(copy_prefix *c) { free(c->ubo); free(c->call); free(c->ubo_last); free(c->call_off); c->ubo = c->call = NULL; c->ubo_last = c->call_off = NULL; c->nubo = c->ncall = 0; }
+/* flat_sort_end */
+/* When TOTK_FLAT_SORT_FAST=1, ubo_last is packed right after the 2*nubo uint64_t pairs in c->ubo's single allocation.
+   When TOTK_FLAT_SORT_FAST=0, c->ubo has capacity >= 3*nubo uint64_t so c->ubo + 2*nubo lies strictly inside c->ubo and
+   can never alias a separately malloc'd c->ubo_last. */
+static void copy_lists_free(copy_prefix *c) {
+    if (c->ubo_last && (!c->ubo || c->ubo_last != (uint32_t *)(c->ubo + 2 * (size_t)c->nubo))) free(c->ubo_last);
+    free(c->ubo); free(c->call); free(c->call_off);
+    c->ubo = c->call = NULL; c->ubo_last = c->call_off = NULL; c->nubo = c->ncall = 0;
+}
 /* The lists of copy h for a replay that goes on at cur inside it (the ranges with last[i] >= *off and the calls with
    coff[i] >= *off are still to come), or -1 when h is not a copy, has no length or cur lies outside it. */
 int hle_copy_ubo_rest(uint64_t h, const uint8_t *cur, const uint64_t **ubo, const uint32_t **last, int *nubo, const uint64_t **call, const uint32_t **coff, int *ncall, uint32_t *off) {
@@ -1308,7 +1551,7 @@ static uint8_t *flatten_recording(const uint8_t *p) {
     for (;;) {
         op_hdr h; memcpy(&h, q, sizeof h);
         if (h.size < 8 || (h.size & 7)) die("corrupt recording at %p (op %u size %u)", (const void *)q, h.op, h.size);
-        if (h.op == OP_JUMP) { free(fl.ubo); free(fl.call); free(fl.coff); return flatten_recording_ops(p); }
+        if (h.op == OP_JUMP) { flat_lists_abort(&fl); return flatten_recording_ops(p); }
         uint32_t step = h.size; const uint8_t *record = q; uint8_t expanded[48];
         if (record_draw_expand(q,expanded)) { compact = 1; record = expanded; memcpy(&h,record,8); }
         flat_note(&fl, &h, record, len);
@@ -3264,7 +3507,28 @@ static int uncapped_now(void) { int m = mfx_enabled(); return g_uncapped && !gam
 /* A held rate on a display whose rate is not a multiple of it (30 on the user's 100 Hz): the game is paced by our own clock
    at exactly that rate instead of by the display link (3 refreshes would be 33 fps); the display link still shows each
    picture at a refresh. */
-static int mfx_own_clock(void) { int r = game_hold_fps(); return r && (g_paced_hz <= 0 || g_paced_hz % r); }
+/* 40+40 on an 80 Hz link (mtl_link_hz) too, although 80 divides: a frame that misses its refresh starts at the next one and the
+   lost time is never made up, so the GPU looks idle and macOS keeps it slow. Ocarina of Time at 2K in Low Power Mode (M4 Max,
+   2026-12-26): 26-33 fps by the refreshes, 36-40 by our clock, where 50+50 (our clock) held. */
+/* 60 a second (the 60 lock, 60+60) on a ProMotion display too: by the refreshes, macOS showed every second picture 4 ms
+   late for tens of seconds (12.5 + 20.8 ms) with the GPU half idle, and 60+60 lost real pictures. Ocarina of
+   Time, M4 Max, Low Power Mode, 2026-12-27: pictures as long as the one before 7-84 % by the refreshes, 58-98 % by our clock;
+   60+60 showed 51 of 60 real pictures a second, 58-59 by our clock. 30+30 got worse (22 % uneven against none) and stays on
+   the refreshes. Default on in Ocarina of Time only, the one game measured; TOTK_OWN_CLOCK=0 / 1, flag own_clock. */
+#ifdef GAME_OOT
+enum { OWN_CLOCK_DEFAULT = 1 };
+#else
+enum { OWN_CLOCK_DEFAULT = 0 };
+#endif
+int mtl_display_holds_any(void);   // nvn_mtl.m
+static _Atomic int g_own_clock = -1;
+static int own_clock_on(void) {
+    int v = atomic_load(&g_own_clock);
+    if (v < 0) { const char *e = getenv("TOTK_OWN_CLOCK"); v = e && *e ? strcmp(e, "0") != 0 : OWN_CLOCK_DEFAULT; atomic_store(&g_own_clock, v); }
+    return v;
+}
+void nvn_own_clock_set(int on) { atomic_store(&g_own_clock, on != 0); LOG("[flag] own_clock = %d", on != 0); }
+static int mfx_own_clock(void) { int r = game_hold_fps(); return r && (g_paced_hz <= 0 || g_paced_hz % r || (r == 40 && g_paced_hz == 80) || (r == 60 && g_paced_hz == 120 && own_clock_on() && mtl_display_holds_any())); }
 /* Opt-in until live scene/clock validation (Breath of the Wild: on by default, UNCAPPED_INTERVAL_FROM_ENV in nvn_obj.h).
    Only applies to the existing Mac real-time uncapped path; original timing, MetalFX and deterministic tests
    retain the guest interval. GPU/texture lifetime waits are unchanged. */
@@ -3681,11 +3945,11 @@ static int uncapped_cap(int scr) {
 void nvn_present_config(int hz, int display_mode) { g_hz = g_paced_hz = hz; g_display_mode = display_mode; g_cfg_scr = -1; }
 static void present_cfg(const win_t *o) {
     /* again when the window moved to a display with another refresh rate (mtl_display_hz follows the window) */
-    if (g_hz >= 0 && (g_cfg_scr < 0 || mtl_display_hz() == g_cfg_scr)) return;
-    if (g_hz >= 0) LOG("[nvn] 显示器刷新率变了（%d -> %d Hz）：重新设出图节拍 | the window's display changed refresh rate: pacing set again", g_cfg_scr, mtl_display_hz());
+    if (g_hz >= 0 && (g_cfg_scr < 0 || mtl_link_hz() == g_cfg_scr)) return;
+    if (g_hz >= 0) LOG("[nvn] 显示器刷新率变了（%d -> %d Hz）：重新设出图节拍 | the window's display changed refresh rate: pacing set again", g_cfg_scr, mtl_link_hz());
     // 有窗口仍缺省 display 间隔模式；无窗口缺省 game 模式。环境变量可覆盖固定 60 Hz。
     // With a window the default is still display interval mode; without a window the default is game mode. Environment variables can override the fixed 60 Hz.
-    int scr = mtl_display_hz(); g_cfg_scr = scr;
+    int scr = mtl_link_hz(); g_cfg_scr = scr;
     const char *e = getenv("DM_PRESENT_HZ"), *rt = getenv("TOTK_REALTIME");
     int realtime = !(rt && !strcmp(rt, "0"));
     g_hz = g_paced_hz = e ? atoi(e) : (realtime && scr > 0 ? scr : 60);

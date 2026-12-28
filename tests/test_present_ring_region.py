@@ -87,13 +87,13 @@ class RingInTheRenderer(unittest.TestCase):
         """The slot was free between the queue moving past its ticket and the present marking it busy; a present of
         another size then replaced the texture under the one being shown."""
         link = function_body(self.src, '- (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update {')
-        taken = link.index('g_pq_read = interp >= 0 ? g_pq_in - 1 : g_pq_in;')
+        taken = link.index('g_pq_read = interp >= 0 ? ticket - 1 : ticket;')
         unlock = link.index('pthread_mutex_unlock(&g_pq_mu);', taken)
-        self.assertIn('if (ring >= 0) g_pring_busy[ring] = 1;', link[taken:unlock])
+        self.assertIn('if (ring >= 0) g_pring_busy[ring]++;', link[taken:unlock])
         main = function_body(self.src, 'static void *present_main(void *arg) {')
         taken = main.index('uint64_t ticket = ++g_pq_read;')
         unlock = main.index('pthread_mutex_unlock(&g_pq_mu);', taken)
-        self.assertIn('if (it.ring >= 0) g_pring_busy[it.ring] = 1;', main[taken:unlock])
+        self.assertIn('if (it.ring >= 0) g_pring_busy[it.ring]++;', main[taken:unlock])
 
 
 if __name__ == '__main__':

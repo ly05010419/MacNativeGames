@@ -70,7 +70,13 @@ int main(int argc,char **argv){@autoreleasepool{
  hidPad.buttons=1ull<<10;refresh_gamepads();CHECK(runtime_gamepad_settings_requested());hidPad.buttons=0;refresh_gamepads();
  runtime_gamepad_read(&out);runtime_gamepad_read(&out);
  atomic_store(&settingsButton,-1);load_settings_button();CHECK(runtime_gamepad_settings_button()==10);   /* the next start reads it */
- runtime_gamepad_settings_button_set(-1);
+ runtime_gamepad_settings_button_set(CONTROLLER_SETTINGS_NONE);
+ CHECK(runtime_gamepad_settings_button()==CONTROLLER_SETTINGS_NONE&&[[NSString stringWithContentsOfFile:saved encoding:NSUTF8StringEncoding error:nil] isEqualToString:@"none\n"]);
+ atomic_store(&settingsButton,-1);load_settings_button();CHECK(runtime_gamepad_settings_button()==CONTROLLER_SETTINGS_NONE);
+ hidPad.buttons=SETTINGS_CHORD;refresh_gamepads();CHECK(!runtime_gamepad_settings_requested());
+ runtime_gamepad_read(&out);CHECK(out.buttons==((1ull<<4)|(1ull<<5)));
+ hidPad.buttons=0;refresh_gamepads();runtime_gamepad_read(&out);
+ runtime_gamepad_settings_button_set(CONTROLLER_SETTINGS_CHORD);
  CHECK(runtime_gamepad_settings_button()==-1&&![NSFileManager.defaultManager fileExistsAtPath:saved]);
  hidPad.buttons=1ull<<10;refresh_gamepads();CHECK(!runtime_gamepad_settings_requested());runtime_gamepad_read(&out);CHECK(out.buttons);
  hidPad.buttons=0;refresh_gamepads();runtime_gamepad_read(&out);

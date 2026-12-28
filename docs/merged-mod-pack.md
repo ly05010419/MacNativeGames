@@ -12,7 +12,7 @@ no game content, keys or mod code.
 | an extra code module (`subsdk1`, a hooking framework's `subsdk9`) | - | not loaded by this app; the build prints which module it left out |
 | the `exefs/` patch for `main` | merged into `main` by `--mod` at build time, or applied at start with `TOTK_PCHTXT` | build / app |
 | ordinary RomFS files | `~/Library/Application Support/MacNativeGames/TOTK/mods/<version>/` | `TOTK_ROMFS_MODS`, set by the launcher |
-| RomFS files whose path the app replaces itself | merged by `make_mod_manifest.py`, or folded in by `--mod` (the heap table) | app |
+| RomFS files whose path the app replaces itself | merged by `make_mod_manifest.py`; the heap table goes to the folder's `.heap` | app |
 
 A pack that also ships a code module keeps its `main` patches and its whole RomFS, but not the code that lives in that
 module. Installing its data correctly and still seeing none of its features usually means the feature was in the module.
@@ -62,7 +62,7 @@ python3 games/totk/scripts/make_mod_manifest.py "$D" \
 ```
 
 - Run `--check` first: it writes nothing and says what the manifest would hold, including which paths the app replaces
-  itself (the UI archive is merged, the heap table is folded in with `--mod`, anything else is left out).
+  itself (the UI archive is merged, the heap table goes to the folder's `.heap`, anything else is left out).
 - The manifest lives at the overlay root, one line per file: `path<TAB>size<TAB>sha256<TAB>original sha256` with `-` as
   the original for a file the RomFS does not have.
 - Do not re-run the `rsync --delete` above over an overlay that has been in use: a long-lived one holds files the mod

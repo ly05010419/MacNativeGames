@@ -349,6 +349,7 @@ static uint32_t fail_count(int *count, ...) { if (count) *count = 0; return RES_
 static uint32_t ok_count(int *count, ...) { if (count) *count = 0; return 0; }
 static uint32_t false_out(uint8_t *out, ...) { if (out) *out = 0; return 0; }
 static const void *null_ptr(void) { return NULL; }
+static void ldn_attach_state_event(void *event) { if (!event) runtime_fail("ldn state change event"); hle_bind_system_event(event, 0); }
 #endif
 #endif
 static uint8_t network_available(void) { return 0; }
@@ -900,7 +901,25 @@ void *runtime_by3_override(const char *name) {
         {"_ZN2nn3ldn12CloseStationEv", ok},
         {"_ZN2nn3ldn15OpenAccessPointEv", fail_res},
         {"_ZN2nn3ldn16CloseAccessPointEv", ok},
-        {"_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE", ok},
+        {"_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE", ldn_attach_state_event},
+        /* The rest of the game's local wireless imports: the library's own would go through the client that Initialize
+           above does not open, a null pointer (tests/test_acnh_local_wireless.py). MakeBroadcastAddress needs none. */
+        {"_ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", fail_res},
+        {"_ZN2nn3ldn11ScanPrivateEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", fail_res},
+        {"_ZN2nn3ldn13CreateNetworkERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_10UserConfigE", fail_res},
+        {"_ZN2nn3ldn20CreateNetworkPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiPKNS0_12AddressEntryE", fail_res},
+        {"_ZN2nn3ldn14DestroyNetworkEv", fail_res},
+        {"_ZN2nn3ldn16SetAdvertiseDataEPKvm", fail_res},
+        {"_ZN2nn3ldn22SetStationAcceptPolicyENS0_12AcceptPolicyE", fail_res},
+        {"_ZN2nn3ldn6RejectENS0_11Ipv4AddressE", fail_res},
+        {"_ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10UserConfigEiNS0_13ConnectOptionE", fail_res},
+        {"_ZN2nn3ldn14ConnectPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiNS0_13ConnectOptionE", fail_res},
+        {"_ZN2nn3ldn10DisconnectEv", fail_res},
+        {"_ZN2nn3ldn19GetDisconnectReasonEv", ok},   /* none */
+        {"_ZN2nn3ldn14GetNetworkInfoEPNS0_11NetworkInfoE", fail_res},
+        {"_ZN2nn3ldn16GetNetworkConfigEPNS0_13NetworkConfigE", fail_res},
+        {"_ZN2nn3ldn20GetSecurityParameterEPNS0_17SecurityParameterE", fail_res},
+        {"_ZN2nn3ldn14GetIpv4AddressEPNS0_11Ipv4AddressEPNS0_10SubnetMaskE", fail_res},
         {"_ZN2nn3nfp10InitializeEv", ok},
         {"_ZN2nn3nfp8FinalizeEv", ok},
         {"_ZN2nn3nfp8GetStateEv", ok},

@@ -203,8 +203,8 @@ RuntimeOotTouchpadPreview runtime_oot_touchpad_preview(void);
    independently of guest polling. */
 void runtime_gamepad_settings_enable(int enabled);
 int runtime_gamepad_settings_requested(void);
-int runtime_gamepad_settings_button(void);               /* -1: L3 + R3 together; else the physical button (controller_map.h) */
-void runtime_gamepad_settings_button_set(int physical);   /* the key bindings; saved in controller-settings.txt, -1 the default */
+int runtime_gamepad_settings_button(void);               /* -1: L3 + R3 together, -2: off; else the physical button (controller_map.h) */
+void runtime_gamepad_settings_button_set(int physical);   /* the key bindings; saved in controller-settings.txt (-1 default, -2 "none") */
 int runtime_gamepad_screenshot_button(void);               /* the button held 3 s for a screenshot (controller_map.h), -1 none */
 void runtime_gamepad_screenshot_button_set(int physical); /* the key bindings; saved in controller-screenshot.txt (none: "none"), the touchpad the default */
 /* Forget held buttons and sticks: macOS stops delivering controller events (including releases) while the app is in
@@ -291,6 +291,10 @@ int runtime_haptics_available(void);
 int runtime_haptics_locked(void);
 int runtime_haptics_choice(void);
 void runtime_haptics_choose(int on);
+/* Likewise its speaker switch: the game's hand sounds (runtime/pad_speaker.c), only while the haptics above play on a cable. */
+int runtime_speaker_locked(void);
+int runtime_speaker_choice(void);
+void runtime_speaker_choose(int on);
 void runtime_rumble_set(unsigned side, float amp_low, float freq_low, float amp_high, float freq_high);   /* side 0 left, 1 right */
 /* The settings panel's DualSense bow trigger switch (runtime/gamepad_feedback.m, main queue): available for Breath of the Wild
    1.9.0 and Tears of the Kingdom 1.4.3; locked when TOTK_DUALSENSE_TRIGGERS or an agent's test session decides; the choice

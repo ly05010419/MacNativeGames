@@ -14,6 +14,7 @@ import time
 GAME=Path(__file__).resolve().parent
 if str(GAME.parents[1]) not in sys.path:sys.path.append(str(GAME.parents[1]))   # the repository root, after this folder
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)   # first here (#2045)
+from tools import app_info  # noqa: E402
 from tools.port_app import adapter  # noqa: E402  a step that fails names its log (run_logged, run_to_log)
 VERSION='oot'
 TITLE='0400486024DEC000'
@@ -470,9 +471,12 @@ def compute_pipeline_archive(work, tree, lists, mode='full'):
     if not reports:raise ValueError(f'pipeline archive exit {tool.returncode} without a completion report; see {log}')
     report=reports[-1]
     check_archive_libraries(report,libraries)
-    # A listed render row that cannot be built only misses the warm-up (it is built at its draw); every compute pipeline must be there (the index check below).
-    if report['write_failed'] or report['compute']+report['kept']<len(rows) or (report['failed'] and not lists):
-        raise ValueError('incomplete pipeline archive: '+str(report))
+    # Not every pipeline has to be there (2026-12-25; as Tears of the Kingdom's archive, build_app.py mac_pipelines): the
+    # game builds a missing one when it needs it. A file Metal did not write (6 reports, M1 and M2) or a compute shader its
+    # compiler dies on (7 reports, all M5 with macOS 26; the same shaders compile with macOS 27's compiler) used to throw
+    # away an hour or more of finished pipelines and leave the player without the game.
+    if not any(report.get(k) for k in('render','compute','mesh','kept')):raise ValueError('the pipeline archive tool made none: '+str(report))
+    if report['write_failed']:print(f"[RED] {report['write_failed']} archive files were not written, the game makes those pipelines itself; see {log}",flush=True)
     if report['failed']:print(f"[RED] {report['failed']} listed pipelines were not built; see {log}",flush=True)
     target=tree/f'build/pipelines{suffix}'
     try:   # the last record: an archive file of the same name, size and modification time keeps its digest (below)
@@ -485,7 +489,7 @@ def compute_pipeline_archive(work, tree, lists, mode='full'):
     index=target/f"pipelines-{report['arch']}.tsv"
     actual={line.split('\t')[0]for line in index.read_text().splitlines()} if index.exists() else set()
     missing=missing_compute(rows,actual)
-    if missing:raise ValueError(missing_compute_message(missing,report['arch'],log))
+    if missing:print('[RED] '+missing_compute_message(missing,report['arch'],log),flush=True)
     mesh_indexed=sum(1 for key in actual if key.startswith(MESH_KEY))
     if mesh_rows and not mesh_indexed:raise ValueError(f'the pipeline archive holds none of the {mesh_rows} listed mesh pipelines; see {log}')
     if mesh_indexed<mesh_rows:print(f'[RED] {mesh_rows-mesh_indexed} of {mesh_rows} listed mesh pipelines are not in the archive; see {log}',flush=True)
@@ -506,6 +510,24 @@ def compute_pipeline_archive(work, tree, lists, mode='full'):
                   files={n:d for n,(d,_) in digests.items()},file_identity={n:list(i) for n,(_,i) in digests.items()})
     (target/'compute-manifest.json').write_text(json.dumps(report,indent=2)+'\n')
     return target
+
+def patched_shaders(tree,mode='full'):
+    """build/patched-shaders<suffix>.pack: the patched shader sources the pipeline-archive tool compiled (its folder's
+    variants/<SHA-256>.metal, nvn_mtl.m variant_record), which the App compiles before the title instead of in play
+    (nvn_patched_ahead.h). Raw deflate, a zero byte after each text. A file whose name is not its digest is left out.
+    None when there is none: the App then has no pack and compiles them when first drawn, as before."""
+    import zlib
+    suffix=shader_dirs(tree,mode)[2]
+    texts=[]
+    for p in sorted((tree/f'build/compute-pipelines/archive{suffix}/variants').glob('*.metal')):
+        text=p.read_bytes()
+        if text and b'\0' not in text and hashlib.sha256(text).hexdigest()==p.stem:texts.append(text)
+    if not texts:return None
+    packer=zlib.compressobj(6,zlib.DEFLATED,-15)
+    out=tree/f'build/patched-shaders{suffix}.pack';part=out.with_name(out.name+'.part')
+    part.write_bytes(packer.compress(b''.join(t+b'\0' for t in texts))+packer.flush());os.replace(part,out)
+    print(f'   patched shaders: {len(texts)} compiled before the title, {out.stat().st_size/1e6:.0f} MB',flush=True)
+    return out
 
 RENDER_ROWS=('R\t','B\t','T\t')   # the warm rows that are render pipelines (shader_list.py row kinds)
 MESH_ROWS=('M\t',)                 # mesh pipelines: archived since 2026-11-11 (nvn_mesh_tasks.inc mtk_archive_key)
@@ -600,6 +622,8 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     took('pool sources')
     pipelines=compute_pipeline_archive(work,tree,lists,mode) if shader_record else None
     took('pipeline archive')
+    patched=patched_shaders(tree,mode) if shader_record else None   # after the archive: the tool writes the sources
+    took('patched shaders')
     prepared=shader_bundle(tree,shader_record,mode) if shader_record else None
     piped=pipeline_bundle(tree,pipelines,suffix) if pipelines else None
     took('shader data and pipeline bundles')
@@ -668,19 +692,23 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     title,manifest=lists   # the archive's lists, beside the shader map, where the runtime and the launcher look (build_app.py resolve_lists)
     clone_file(title,data/'build/pso_title.tsv');clone_file(manifest,data/'build/pso_manifest.tsv')
     if c1:clone_file(c1,data/'build/c1_bounded.tsv')   # beside the shader map, where nvn_mtl.m c1_bounded_load reads it
+    if patched:clone_file(patched,data/'build/patched-shaders.pack')   # beside it too: nvn_mtl.m patched_ahead
     if pools:clone_file(pools,data/'build/pool_sources.tsv')   # beside it too: nvn_mtl.m pool_list_load
     if pipelines:check_archive_lists(data/'build')   # never an App whose archive was built from other lists
     took('App assembled')
     # VideoToolbox is the primary AV1 decoder; the bounded dav1d fallback is linked statically (build_app.codec_libraries
     # builds it from its pinned source), so the App carries no dylib for it, only its license.
     clone_file(GAME/'third_party/dav1d-COPYING',res/'licenses/dav1d-COPYING')
-    info=dict(CFBundleDevelopmentRegion='en',CFBundleExecutable='OcarinaOfTime',CFBundleIdentifier='org.macnativegames.oot',CFBundleName='Ocarina of Time',CFBundleDisplayName='Ocarina of Time',CFBundlePackageType='APPL',CFBundleShortVersionString='131072',CFBundleVersion='131072',LSMinimumSystemVersion='26.0',NSHighResolutionCapable=True,LSSupportsGameMode=True,GCSupportsControllerUserInteraction=True,CFBundleLocalizations=list(APP_LOCALIZATIONS))
+    # No Game Mode: with it macOS puts the GPU in a slow state about half a minute into play (M4 Max, 60 fps lock, 2K, on mains,
+    # 2026-12-27: 685 MHz and 100 % busy for 63 of 79 s in Hyrule Field; without it never, 1380 MHz and 69 % busy), and a
+    # heavier view then has no time left. games/ark/scripts/package_app.py leaves it out for the same reason.
+    info=dict(CFBundleDevelopmentRegion='en',CFBundleExecutable='OcarinaOfTime',CFBundleIdentifier='org.macnativegames.oot',CFBundleName='Ocarina of Time',CFBundleDisplayName='Ocarina of Time',CFBundlePackageType='APPL',CFBundleShortVersionString='131072',CFBundleVersion='131072',LSMinimumSystemVersion='26.0',NSHighResolutionCapable=True,LSSupportsGameMode=False,GCSupportsControllerUserInteraction=True,CFBundleLocalizations=list(APP_LOCALIZATIONS))
     icon=tree/'build/AppIcon.icns'   # the game's icon (assets/app-icon-original.json, made by build), as build_app.py puts it in the app
     if icon.is_file():clone_file(icon,res/'AppIcon.icns');info['CFBundleIconFile']='AppIcon'
     # The microphone, off unless the settings panel's switch is on (runtime/audio_input.h, app/launcher.m microphone_setting):
     # macOS shows this when it asks; without it the request ends the process
     info['NSMicrophoneUsageDescription']=MICROPHONE_USAGE
-    info['NSBluetoothAlwaysUsageDescription']='Connect a Nintendo Switch 2 Pro Controller for buttons, sticks, motion and rumble.'
+    build_app.record_controller_access(info,'oot')   # the Switch 2 Pro Controller, as in the other Zelda games
     if game_data_mode=='library':info['MNGGameDataFolder']=str(game_data_folder)
     info['MNGShaders']=mode   # shader_mode: 'title' is a quick build, filled in by MNG Launcher's 补全着色器 (update_shaders)
     info['MNGContributionFolder']=str(contrib_folder())   # app/launcher.m contrib_file: where players find it, as build_app.py sets it
@@ -688,7 +716,7 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     commit=build_app.source_commit()
     if commit:info['MNGSourceCommit']=commit   # the HUD box and the Update page name the commit the app was built from
     build_app.record_launcher_version(info)    # the HUD's build line: the Launcher that built the app, before the commit
-    (temporary/'Contents/Info.plist').write_bytes(plistlib.dumps(info));(temporary/'Contents/PkgInfo').write_bytes(b'APPL????')
+    (temporary/'Contents/Info.plist').write_bytes(app_info.dumps(info));(temporary/'Contents/PkgInfo').write_bytes(b'APPL????')
     # build_app.sign_app: the designated requirement is the bundle ID, so macOS keeps the player's "removable volume"
     # permission across updates. A plain ad-hoc signature made it this build's code hash: every update asked again, and an
     # app started with open waited in launcher.m running_game's open() until someone clicked (2026-11-15, TCC.db: oot's
@@ -723,8 +751,8 @@ def missing_compute_message(missing,arch,log):
     """#2070: name the shaders whose compute pipelines this Mac's Metal compiler could not build, instead of a bare error."""
     return (f"{len(missing)} compute pipeline{'s' if len(missing)!=1 else ''} could not be built on this Mac ({arch}): "
             +', '.join(missing[:10])+(' …' if len(missing)>10 else '')
-            +f". The Metal compiler failed on {'them' if len(missing)!=1 else 'it'}; the reason is in {log}. "
-            'Please report the shader key and the log lines in an issue.')
+            +f"; the reason is in {log}. The game is packaged without {'them' if len(missing)!=1 else 'it'} and tries again while it plays; "
+            'what still does not build is left out of the picture. On an M5 with macOS 26, macOS 27 has a newer Metal compiler.')
 
 def app_running(app):
     """The game is running from this App. The Update window runs the same executable as "--update-install <pid>" or
@@ -779,7 +807,12 @@ def update_blocker(work, mode='full', remake=False, code=False, app=None):
     work=Path(work);tree=work/'oot';seed,libraries,_=shader_dirs(tree,'title' if mode=='title' else 'full')
     manifest=seed/'seed-manifest.json'
     shaders=() if mode=='title' or remake else (manifest,libraries/'libraries-manifest.json')
-    for needed in (*shaders,tree/'extracted/oot/romfs/index.json',tree/'rewritten/oot'):
+    # what the update reads later on, one by one: a work folder that lost files (the site's reports 1503, 1529, 1639)
+    # stopped in the middle with a Python error instead of taking the full build
+    modules=json.loads((GAME/'assets/expected-v131072.json').read_text())['rewritten_sha256']
+    kept=[tree/'build/shader-map.tsv',*(tree/'extracted/oot/elf'/n.replace('.patched.bin','.elf') for n in modules),
+          *(tree/'rewritten/oot'/n for n in modules),*(tree/'rewritten/oot'/n.replace('.patched.bin','.fixups.tsv') for n in modules)]
+    for needed in (*shaders,tree/'extracted/oot/romfs/index.json',tree/'rewritten/oot',*kept):
         if not needed.exists():return f'{needed} is missing: run the full build once with this work folder'
     if app:
         why=build_helpers().image_blocker(tree,'oot',app)
@@ -926,6 +959,7 @@ def update_shaders(app,listfile,work=None):
     tree=work/'oot'
     # the App's own seed (a quick App's is shader-seed-title): its translations are of this repository's chain and translator
     manifest=shader_dirs(tree,shader_mode(app))[0]/'seed-manifest.json'
+    if not manifest.exists():manifest=build_helpers().app_seed_manifest(app) or manifest   # the app says it too (site reports 1970, 1971)
     for needed in (manifest,tree/'extracted/oot/romfs/index.json',work/'build/oot-native'):
         if not needed.exists():raise ValueError(f'{needed} is missing: the work folder cannot translate shaders (a full build makes it)')
     metadata=json.loads(manifest.read_text())

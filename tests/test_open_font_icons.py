@@ -82,6 +82,28 @@ class Drawings(unittest.TestCase):
             self.assertGreater(len(found), 2000)     # Noto Sans Symbols 2's own are still there
 
 
+class StandardFont(unittest.TestCase):
+    def test_only_the_text_ellipsis_sits_on_the_baseline(self):
+        from io import BytesIO
+        try:
+            from fontTools.ttLib import TTFont
+        except ImportError:
+            self.skipTest('fontTools is installed in the font builder environment')
+        made = [f for f in cache().glob('open-fonts-*/0-standard.bfttf')
+                if json.loads((f.parent / 'manifest.json').read_text()).get('format') == open_fonts.FORMAT]
+        if not made:
+            self.skipTest('the open-source fonts were not made on this Mac')
+        for path in made:
+            font = TTFont(BytesIO(path.read_bytes()[8:]))
+            for table in font['cmap'].tables:
+                if not table.isUnicode():
+                    continue
+                text, math = table.cmap[0x2026], table.cmap[0x22EF]
+                self.assertEqual(font['glyf'][text].yMin, 0)
+                self.assertGreater(font['glyf'][math].yMin, font['glyf'][text].yMax)
+                self.assertEqual(font['hmtx'][text], font['hmtx'][math])
+
+
 class WorkMemory(unittest.TestCase):
     def test_a_font_engine_with_little_memory_can_hold_every_font(self):
         """Mario Kart 8 Deluxe ended at its first character: its engine's 160 KB held none of the fonts (compact())."""

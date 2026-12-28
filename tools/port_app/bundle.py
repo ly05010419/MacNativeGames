@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 
-from tools import finder_marks, first_start
+from tools import app_info, finder_marks, first_start
 from tools.app_seal import seal_problem
 
 REPO = Path(__file__).resolve().parents[2]
@@ -99,7 +99,7 @@ def update_record(work, repo=REPO, python=None):
 
 
 def write_info(app, info):
-    (Path(app) / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
+    (Path(app) / 'Contents/Info.plist').write_bytes(app_info.dumps(info))
 
 
 def sign(app, bundle_id, *, deep):

@@ -2024,6 +2024,18 @@ static const char mng_cheats_text[] =
     "00000018 780F0000 00040FDE 610F0000\n"
     "00000000 00000001\n"
     "\n";
+#elif defined(GAME_BOTW190)
+#define MNG_CHEATS_BID "CD57B23FA4BBAD65"
+/* MacNativeGames' own cheats for Breath of the Wild 1.9.0, in the Atmosphère cheat format: the 金手指 page lists them first. */
+static const char mng_cheats_text[] =
+    "[MacNativeGames]\n"
+    "\n"
+    "[MNG: Equipment Never Wears Out]\n"
+    "14050000 007B09E4 AA0003E1 04000000\n"
+    "007B09E4 910023E1 20000000 14050000\n"
+    "007B09F8 2A0003F5 04000000 007B09F8\n"
+    "2A1F03F5 20000000\n"
+    "\n";
 #else
 #define MNG_CHEATS_BID "277178B7DBA1B6D4"
 /* MacNativeGames' own cheats for 1.4.3, in the Atmosphère cheat format: the 金手指 page lists them first. */
@@ -4050,6 +4062,10 @@ static const char mng_cheats_text[] =
 #endif
 /* Their Chinese names (shown when the UI is Chinese). */
 static const struct { const char *name, *zh; } mng_cheat_names_zh[] = {
+#if defined(GAME_BOTW190)
+    {"MacNativeGames", "MacNativeGames 自带"},
+    {"MNG: Equipment Never Wears Out", "武器、弓和盾的耐久不减"},
+#else
     {"MacNativeGames", "MacNativeGames 自带"},
     {"MNG: Rupees 999999", "卢比 999999"},
     {"MNG: Max Hearts 40", "心 40 颗"},
@@ -4076,4 +4092,5 @@ static const struct { const char *name, *zh; } mng_cheat_names_zh[] = {
     {"MNG: Add Armor Set 8", "加护甲（第 8 组）"},
     {"MNG: Autobuild Without Zonaite", "究极手蓝图不花材料"},
     {"MNG: Zonai Devices and Autobuild in Shrines", "神庙里也能用左纳乌装置和蓝图"},
+#endif
 };

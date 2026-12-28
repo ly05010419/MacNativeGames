@@ -49,16 +49,21 @@ static uint32_t pop(void) {
 /* ---------- nn::prepo: play reports are not transmitted (no Nintendo servers) ---------- */
 #include "play_report.h"
 
-/* ---------- nn::nfp: the host has no NFC reader ---------- */
+/* ---------- nn::nfp ---------- */
 #define NFP_DEVICE_NOT_FOUND 0x8073u   /* nfp module 115, description 64 */
 static int nfp_state;
 static unsigned nfp_initialize(void) { nfp_state = 1; return 0; }
-static unsigned nfp_finalize(void) { nfp_state = 0; return 0; }
-static int nfp_get_state(void) { return nfp_state; }
-static unsigned nfp_list(void *handles, int *count, int max) { (void)handles; (void)max; if (count) *count = 0; return NFP_DEVICE_NOT_FOUND; }
 static unsigned nfp_attach_availability(void *event) { if (!event) runtime_fail("nfp availability event"); hle_bind_system_event(event, 0); return 0; }
+static int nfp_get_state(void) { return nfp_state; }
+#ifndef RUNTIME_AMIIBO
+/* The host has no NFC reader. */
+static unsigned nfp_finalize(void) { nfp_state = 0; return 0; }
+static unsigned nfp_list(void *handles, int *count, int max) { (void)handles; (void)max; if (count) *count = 0; return NFP_DEVICE_NOT_FOUND; }
 static unsigned nfp_no_device(void) { return NFP_DEVICE_NOT_FOUND; }
 static int nfp_device_state(const void *h) { (void)h; return 0; }
+#else
+#include "amiibo_reader.h"
+#endif
 
 /* ---------- nn::err (nn::swkbd is in runtime/swkbd_host.c) ---------- */
 static void show_error(uint32_t result) {
@@ -95,6 +100,21 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn3nfp11ListDevicesEPNS0_12DeviceHandleEPii", nfp_list},
         {"_ZN2nn3nfp29AttachAvailabilityChangeEventEPNS_2os15SystemEventTypeE", nfp_attach_availability},
         {"_ZN2nn3nfp14GetDeviceStateERKNS0_12DeviceHandleE", nfp_device_state},
+#ifdef RUNTIME_AMIIBO
+        {"_ZN2nn3nfp9GetNpadIdEPjRKNS0_12DeviceHandleE", nfp_npad_id},
+        {"_ZN2nn3nfp19AttachActivateEventEPNS_2os15SystemEventTypeERKNS0_12DeviceHandleE", nfp_attach_activate},
+        {"_ZN2nn3nfp21AttachDeactivateEventEPNS_2os15SystemEventTypeERKNS0_12DeviceHandleE", nfp_attach_deactivate},
+        {"_ZN2nn3nfp14StartDetectionERKNS0_12DeviceHandleE", nfp_start_detection}, {"_ZN2nn3nfp13StopDetectionERKNS0_12DeviceHandleE", nfp_stop_detection},
+        {"_ZN2nn3nfp5MountERKNS0_12DeviceHandleENS0_9ModelTypeE", nfp_mount},
+        {"_ZN2nn3nfp5MountERKNS0_12DeviceHandleENS0_9ModelTypeENS0_11MountTargetE", nfp_mount_target},
+        {"_ZN2nn3nfp7UnmountERKNS0_12DeviceHandleE", nfp_unmount},
+        {"_ZN2nn3nfp10GetTagInfoEPNS0_7TagInfoERKNS0_12DeviceHandleE", nfp_tag_info},
+        {"_ZN2nn3nfp12GetModelInfoEPNS0_9ModelInfoERKNS0_12DeviceHandleE", nfp_model_info},
+        {"_ZN2nn3nfp13GetCommonInfoEPNS0_10CommonInfoERKNS0_12DeviceHandleE", nfp_common_info},
+        {"_ZN2nn3nfp15GetRegisterInfoEPNS0_12RegisterInfoERKNS0_12DeviceHandleE", nfp_register_info},
+        {"_ZN2nn3nfp19OpenApplicationAreaERKNS0_12DeviceHandleEj", nfp_open_application_area},
+        {"_ZN2nn3nfp18GetApplicationAreaEPvPmRKNS0_12DeviceHandleEm", nfp_application_area},
+#else
         {"_ZN2nn3nfp5MountERKNS0_12DeviceHandleENS0_9ModelTypeENS0_11MountTargetE", nfp_no_device},
         {"_ZN2nn3nfp9GetNpadIdEPjRKNS0_12DeviceHandleE", nfp_no_device},
         {"_ZN2nn3nfp19AttachActivateEventEPNS_2os15SystemEventTypeERKNS0_12DeviceHandleE", nfp_no_device},
@@ -102,6 +122,7 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn3nfp14StartDetectionERKNS0_12DeviceHandleE", nfp_no_device}, {"_ZN2nn3nfp13StopDetectionERKNS0_12DeviceHandleE", nfp_no_device},
         {"_ZN2nn3nfp10GetTagInfoEPNS0_7TagInfoERKNS0_12DeviceHandleE", nfp_no_device},
         {"_ZN2nn3nfp12GetModelInfoEPNS0_9ModelInfoERKNS0_12DeviceHandleE", nfp_no_device},
+#endif
         {"_ZN2nn3err9ShowErrorENS_6ResultE", show_error},
 #if defined(GAME_FEFW)
         {"_ZN2nn2ec24ShowShopAddOnContentListERKNS_7account10UserHandleE", show_aoc_shop_user},

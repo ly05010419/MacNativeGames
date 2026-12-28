@@ -85,6 +85,7 @@ static int bow_state_now(void) {   /* the bow thread only */
 #elif defined(GAME_TOTK2)
     static BowTotkCache player;
     uint64_t main_base = (uintptr_t)runtime_module_base("main");
+    if (!runtime_save_opened()) return BOW_UNKNOWN;   /* the title's start / continue menu has a Player too (as on 1.4.3) */
     return main_base ? bow_state_totk_at(main_base, TOTK2_SCENE_SLOT, TOTK2_SCENE, TOTK2_ACTOR_NAME, bow_read, &player) : BOW_UNKNOWN;
 #else
     return BOW_UNKNOWN;

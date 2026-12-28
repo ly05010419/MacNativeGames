@@ -3217,6 +3217,12 @@ static void acnh_band_set(float a) {
     }
 }
 
+#include "acnh_physics_ready.h"
+static void acnh_physics_install(Module *m) {
+    if (acnh_physics_ready_apply(m->base)) fprintf(stderr, "[acnh] physics system: a worker takes it once it is whole\n");
+    else fprintf(stderr, "[acnh] physics system: other words at +%#x, the game's own\n", ACNH_PHYSICS_SITE);
+}
+
 /* The live cameras follow the ratio (2026-12-09: with 自适应 on, the window 4.88:1, the 3D stayed 16:9 and the picture
    was stretched). The three sites run only when a scene makes its views (ACNH_ASPECT_TRACE: 5 at start, 1 + 2 + 3 when
    a scene loads, none while playing or when the window changes; the operation mode message remakes the title's views
@@ -3467,6 +3473,7 @@ void runtime_game_patches(Module *m) {
     acnh_band_install(m);
     acnh_band_set(runtime_aspect_now());
     acnh_resolution_install(m);
+    acnh_physics_install(m);
 #endif
 #if ACNH_VERSION_RAW == 458752
     acnh_ctx_lock_install(m);
