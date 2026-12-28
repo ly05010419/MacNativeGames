@@ -2,6 +2,7 @@
    No guest, save files, game data or GPU commands are used. */
 #import <Foundation/Foundation.h>
 #define SETTINGS_TILT_HOOKS 1
+#include "../shared/runtime/gyro_tilt.h"
 #include "../games/totk/runtime/frontend.m"
 #include "../games/totk/runtime/input.c"
 #include "../games/totk/third_party/d2r_gfx/gfx/nvn/fps_overlay.h"
@@ -251,7 +252,7 @@ void runtime_rumble_gain_set(float gain) { fakeGain = gain; }
 /* gamepad.m's tilt mode rows (BotW / BotW NS2 only; off during the base TOTK assertions unless enabled in tilt_probe). */
 static int fakeTiltAvailable, fakeMotionLive, fakeTiltSpeed = 60, fakeTiltInvert;
 int runtime_tilt_available(void) { return fakeTiltAvailable; }
-int runtime_motion_controller_live(void) { return fakeMotionLive; }
+int runtime_tilt_allowed(void) { return gyro_tilt_allowed(getenv("TOTK_GYRO_EMU"), fakeFeedbackPresent[1] && fakeFeedback[1], fakeMotionLive); }
 int runtime_tilt_speed(void) { return fakeTiltSpeed; }
 void runtime_tilt_speed_set(int speed) { fakeTiltSpeed = speed; }
 int runtime_tilt_invert(void) { return fakeTiltInvert; }
@@ -1776,11 +1777,23 @@ int main(int argc, const char **argv) { @autoreleasepool {
         [settingsPanel controllerChange:1 select:YES]; assert(fakeTiltInvert == 0);
 
         /* A controller with a real gyro hides the strip and gives its height back to the list. */
+        unsetenv("TOTK_GYRO_EMU");
         CGFloat listH = settingsPanel.bindingsScroll.frame.size.height;
         fakeMotionLive = 1; [settingsPanel refresh];
         assert(settingsPanel.tiltStrip.hidden && settingsPanel.controllerTargets.count == baseListTargets);
         assert(fabs(settingsPanel.bindingsScroll.frame.size.height - (listH + SETTINGS_ROW_H + 6)) < 0.5);
-        fakeMotionLive = 0; [settingsPanel refresh];
+        /* Canonical predicate parity: TOTK_GYRO_EMU=1 shows menus even while a real-gyro controller is live. */
+        setenv("TOTK_GYRO_EMU", "1", 1); [settingsPanel refresh];
+        assert(!settingsPanel.tiltStrip.hidden && settingsPanel.controllerTargets.count == baseListTargets + 2);
+        assert(fabs(settingsPanel.bindingsScroll.frame.size.height - listH) < 0.5);
+        /* Six-axis device off (gyro disabled): menus stay hidden even with TOTK_GYRO_EMU=1. */
+        fakeFeedback[1] = 0; [settingsPanel refresh];
+        assert(settingsPanel.tiltStrip.hidden && settingsPanel.controllerTargets.count == baseListTargets);
+        fakeFeedback[1] = 1;
+        /* TOTK_GYRO_EMU=0 hides menus even with no real-gyro controller connected. */
+        fakeMotionLive = 0; setenv("TOTK_GYRO_EMU", "0", 1); [settingsPanel refresh];
+        assert(settingsPanel.tiltStrip.hidden && settingsPanel.controllerTargets.count == baseListTargets);
+        unsetenv("TOTK_GYRO_EMU"); [settingsPanel refresh];
         assert(!settingsPanel.tiltStrip.hidden && settingsPanel.controllerTargets.count == baseListTargets + 2);
         assert(fabs(settingsPanel.bindingsScroll.frame.size.height - listH) < 0.5);
 

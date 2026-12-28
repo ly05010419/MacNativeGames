@@ -13,6 +13,9 @@
 #ifndef GYRO_TILT_H
 #define GYRO_TILT_H
 #include <math.h>
+#ifndef __cplusplus
+#include <stdatomic.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -106,6 +109,13 @@ static inline void gyro_tilt_tick(GyroTilt *t, int32_t lx, int32_t ly, int32_t r
 enum { TILT_INVERT_LX = 1, TILT_INVERT_LY = 2, TILT_INVERT_RX = 4, TILT_INVERT_ALL = 7 };   /* GyroTiltConfig.invert */
 typedef struct { int speed, invert; } GyroTiltConfig;
 static inline int gyro_tilt_speed_ok(int speed) { return speed == 60 || speed == 90 || speed == 180 || speed == 360; }
+static inline int gyro_tilt_speed_parse(const char *value) {
+    if (!strcmp(value, "60")) return 60;
+    if (!strcmp(value, "90")) return 90;
+    if (!strcmp(value, "180")) return 180;
+    if (!strcmp(value, "360")) return 360;
+    return 0;
+}
 static inline const char *gyro_tilt_invert_name(int invert) {   /* NULL: not a choice */
     switch (invert) { case 0: return "off"; case TILT_INVERT_LX: return "lx"; case TILT_INVERT_LY: return "ly"; case TILT_INVERT_RX: return "rx"; case TILT_INVERT_ALL: return "all"; }
     return NULL;
@@ -122,7 +132,10 @@ static inline int gyro_tilt_config(const char *text, GyroTiltConfig *c) {
         int got = sscanf(line, " %31[a-z] = %31[a-z0-9] %1s", key, value, extra);
         if (got < 1) { for (char *q = line; *q; q++) if (*q != ' ' && *q != '\t' && *q != '\r') { bad++; break; } continue; }
         if (got != 2) bad++;
-        else if (!strcmp(key, "speed") && gyro_tilt_speed_ok(atoi(value)) && strlen(value) == (atoi(value) >= 100 ? 3u : 2u)) c->speed = atoi(value);
+        else if (!strcmp(key, "speed")) {
+            int sp = gyro_tilt_speed_parse(value);
+            if (sp) c->speed = sp; else bad++;
+        }
         else if (!strcmp(key, "invert")) {
             int found = -1;
             for (int i = 0; i < 8; i++) if (gyro_tilt_invert_name(i) && !strcmp(value, gyro_tilt_invert_name(i))) found = i;
@@ -157,6 +170,25 @@ static inline int gyro_tilt_home(GyroTilt *t, double dt, const double (*from)[3]
     *t = (GyroTilt){0};   /* exactly flat, as a fresh start */
     return 1;
 }
+
+#ifndef __cplusplus
+/* Poll a pending B-button reset deadline without clobbering a newer rapid press.
+   Returns 1 while the pose must hold still before homing begins; sets *homing = 1 only when the exact observed
+   expired deadline is atomically cleared to 0 via CAS. A newer deadline written concurrently cancels homing and
+   keeps holding until the new deadline expires. */
+static inline int gyro_tilt_reset_consume(_Atomic uint64_t *deadline, uint64_t now, int *homing) {
+    uint64_t target = atomic_load(deadline);
+    if (!target) return 0;
+    if (now < target) { *homing = 0; return 1; }
+    if (atomic_compare_exchange_strong(deadline, &target, 0)) {
+        *homing = 1;
+        return 0;
+    }
+    if (!target) return 0;
+    if (now < target) { *homing = 0; return 1; }
+    return 1;
+}
+#endif
 
 /* TOTK_GYRO_EMU: whether LB + LT may turn tilt mode on. Never without the game's six-axis device (TOTK_GYRO / gyro.txt);
    "0" never, "1" always, else (unset) only while no controller feeds real motion (a DualSense or Switch Pro keeps its gyro). */

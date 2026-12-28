@@ -131,26 +131,101 @@ int main(int argc, const char **argv) { @autoreleasepool {
     refresh_gamepads();
     assert(!runtime_tilt_active());
 
-    /* With real motion still live, LB+LT does nothing unless TOTK_GYRO_EMU=1. */
+    /* With real motion still live, LB+LT does nothing unless TOTK_GYRO_EMU=1; runtime_tilt_allowed matches. */
+    assert(runtime_tilt_allowed() == 0);
     fakeNow += 200000000ull;
     hidPad.buttons = (1ull << 6) | (1ull << 8);
     refresh_gamepads();
     assert(!runtime_tilt_active());
 
     setenv("TOTK_GYRO_EMU", "1", 1);
+    assert(runtime_tilt_allowed() == 1);
     hidPad.buttons = 0; fakeNow += 200000000ull; refresh_gamepads();
     hidPad.buttons = (1ull << 6) | (1ull << 8); fakeNow += 50000000ull; refresh_gamepads();
     assert(runtime_tilt_active() == 1);
 
-    /* TOTK_GYRO_EMU=0 turns it off immediately on the next refresh. */
+    /* TOTK_GYRO_EMU=0 turns it off immediately on the next refresh and flips runtime_tilt_allowed to 0. */
     setenv("TOTK_GYRO_EMU", "0", 1);
+    assert(runtime_tilt_allowed() == 0);
     hidPad.buttons = 0; fakeNow += 200000000ull; refresh_gamepads();
     assert(!runtime_tilt_active());
 
-    /* Disconnecting the last controller turns tilt mode off. */
+    /* Six-axis disabled: runtime_tilt_allowed is 0 even with TOTK_GYRO_EMU=1. */
+    setenv("TOTK_GYRO_EMU", "1", 1);
+    fakeGyroEnabled = 0;
+    assert(runtime_tilt_allowed() == 0);
+    fakeGyroEnabled = 1;
+
+    /* Mouse-to-tilt sensor handoff isolation: stale mouse samples and mouse mode toggles cannot contaminate or
+       steal fusion while tilt owns it, and mouse cleanly resumes after tilt ends. */
     unsetenv("TOTK_GYRO_EMU");
     runtime_motion_live(0);
-    assert(runtime_motion_controller_live() == 0);
+    runtime_motion_mouse(1);
+    {
+        const double mouseAcc[3] = {0, 1, 0}, mouseGyro[3] = {4.0, -3.0, 2.0};
+        fakeNow += 10000000ull;
+        runtime_motion_feed_mouse(mouseAcc, mouseGyro, fakeNow);
+        RuntimeMotionState ms = {0};
+        assert(runtime_motion_read(&ms, 1) == 1);
+        assert(fabs(ms.acc[1] - 1.0f) < 0.05f);   /* mouse sample active before tilt */
+    }
+    hidPad.buttons = (1ull << 6) | (1ull << 8); fakeNow += 200000000ull; refresh_gamepads();
+    assert(runtime_tilt_active() == 1);
+    {
+        /* Stale in-flight mouse sample arriving after tilt took ownership MUST be discarded under fusion lock. */
+        const double staleMouseAcc[3] = {1, 0, 0}, staleMouseGyro[3] = {9.0, 9.0, 9.0};
+        fakeNow += 10000000ull;
+        runtime_motion_feed_mouse(staleMouseAcc, staleMouseGyro, fakeNow);
+        RuntimeMotionState s = {0};
+        if (runtime_motion_read(&s, 1) == 1) {
+            /* If the tilt timer already ticked, it must be flat (z = -1 G), never the stale mouse acc (x = 1 G). */
+            assert(fabs(s.acc[0]) < 0.2f);
+        }
+        /* Toggling mouse mode off & back on during tilt mode must NOT reset or disrupt tilt ownership. */
+        runtime_motion_mouse(0);
+        runtime_motion_mouse(1);
+        const double flatAcc[3] = {0, 0, -1}, zeroGyro[3] = {0, 0, 0};
+        fakeNow += 10000000ull;
+        runtime_motion_feed_tilt(flatAcc, zeroGyro, fakeNow);
+        runtime_motion_feed_mouse(staleMouseAcc, staleMouseGyro, fakeNow + 1000000ull);
+        assert(runtime_motion_read(&s, 1) == 1);
+        assert(fabs(s.acc[2] - (-1.0f)) < 0.05f && fabs(s.gyro[0]) < 0.05f);
+    }
+
+    /* Rapid B-button reset deadline: a newer press at/before expiry must not be clobbered by CAS consume. */
+    dispatch_sync(tiltQueue, ^{
+        tiltHoming = 0;
+        uint64_t d1 = fakeNow + TILT_RESET_NS;
+        atomic_store(&tiltReset, d1);
+        assert(gyro_tilt_reset_consume(&tiltReset, d1 - 1, &tiltHoming) == 1 && !tiltHoming);
+        /* Simulate rapid second B press advancing the deadline before consumer runs at d1. */
+        uint64_t d2 = d1 + TILT_RESET_NS;
+        atomic_store(&tiltReset, d2);
+        assert(gyro_tilt_reset_consume(&tiltReset, d1, &tiltHoming) == 1 && !tiltHoming && atomic_load(&tiltReset) == d2);
+        assert(gyro_tilt_reset_consume(&tiltReset, d2, &tiltHoming) == 0 && tiltHoming == 1 && atomic_load(&tiltReset) == 0);
+        tiltHoming = 0;
+    });
+
+    /* Turn tilt off via LB+LT: stale tilt sample is discarded and mouse mode cleanly regains fusion. */
+    hidPad.buttons = 0; fakeNow += 200000000ull; refresh_gamepads();
+    hidPad.buttons = (1ull << 6) | (1ull << 8); fakeNow += 50000000ull; refresh_gamepads();
+    assert(!runtime_tilt_active());
+    {
+        const double staleTiltAcc[3] = {0, 0, 1}, staleTiltGyro[3] = {5.0, 0, 0};
+        const double mouseAcc[3] = {0, 0, -1}, mouseGyro[3] = {0, 0, 0.5};
+        fakeNow += 10000000ull;
+        runtime_motion_feed_tilt(staleTiltAcc, staleTiltGyro, fakeNow);
+        RuntimeMotionState s = {0};
+        assert(runtime_motion_read(&s, 1) == 0);   /* stale tilt sample rejected after handoff */
+        fakeNow += 10000000ull;
+        runtime_motion_feed_mouse(mouseAcc, mouseGyro, fakeNow);
+        assert(runtime_motion_read(&s, 1) == 1);
+        assert(fabs(s.acc[2] - (-1.0f)) < 0.05f);
+    }
+    runtime_motion_mouse(0);
+
+    /* Disconnecting the last controller turns tilt mode off. */
+    hidPad.buttons = 0; fakeNow += 200000000ull; refresh_gamepads();
     hidPad.buttons = (1ull << 6) | (1ull << 8); fakeNow += 200000000ull; refresh_gamepads();
     assert(runtime_tilt_active() == 1);
     hidPad.present = 0; hidPad.buttons = 0; fakeNow += 200000000ull; refresh_gamepads();
@@ -164,12 +239,10 @@ int main(int argc, const char **argv) { @autoreleasepool {
     run_main_sync();
     puts("pass: tilt gamepad + input + motion_fusion integration");
 #else
-    /* Non-BotW builds (TOTK 1.4.3, TOTK NS2) do not activate tilt mode. */
-    assert(runtime_tilt_active() == 0);
+    /* Non-BotW builds (TOTK 1.4.3, TOTK NS2) do not compile tilt mode or call runtime_tilt_active in input.c. */
     probe_input_setup();
     hidPad.present = 1; hidPad.lx = 18000; hidPad.buttons = (1ull << 6) | (1ull << 8);
     refresh_gamepads();
-    assert(runtime_tilt_active() == 0);
     int32_t lx = 0, ly = 0, rx = 0, ry = 0;
     probe_input_read(&lx, &ly, &rx, &ry);
     assert(lx == 18000);
@@ -283,6 +356,10 @@ class GyroTiltRuntimeAndPanelTests(unittest.TestCase):
             ):
                 with self.subTest(target=name):
                     exe = self._build_integration(tmp, name, defines)
+                    # Verify non-BotW input.c emits zero runtime_tilt_active references/symbols.
+                    nm = subprocess.run(['nm', '-m', str(exe)], capture_output=True, text=True, timeout=15)
+                    self.assertEqual(nm.returncode, 0, nm.stderr)
+                    self.assertNotIn('runtime_tilt_active', nm.stdout)
                     run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                     self.assertIn('pass: tilt disabled for non-BotW build', run.stdout)

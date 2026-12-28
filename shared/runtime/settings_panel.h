@@ -158,11 +158,11 @@ static void settings_pointer_used(void);
    mode link cleanly with zero tilt UI. */
 #ifndef SETTINGS_TILT_HOOKS
 __attribute__((weak)) int runtime_tilt_available(void) { return 0; }
+__attribute__((weak)) int runtime_tilt_allowed(void) { return 0; }
 __attribute__((weak)) int runtime_tilt_speed(void) { return 60; }
 __attribute__((weak)) void runtime_tilt_speed_set(int speed) { (void)speed; }
 __attribute__((weak)) int runtime_tilt_invert(void) { return 0; }
 __attribute__((weak)) void runtime_tilt_invert_set(int invert) { (void)invert; }
-__attribute__((weak)) int runtime_motion_controller_live(void) { return 0; }
 #endif
 /* Invert bitmasks matching TILT_INVERT_* in shared/runtime/gyro_tilt.h (kept header-free so games without gyro_tilt.h
    compile cleanly without an extra symlink). */
@@ -1090,11 +1090,11 @@ static void settings_footer_note(NSString *text, BOOL bad) { (void)bad; [setting
  });
 }
 #endif
-/* Tilt mode's menus show only when tilt mode is built into this game and no controller with a gyro of its own
-   (DualSense, DualShock, Switch Pro) is connected, and on the drawings only with the controller: the list or the
-   controller drawing then gives up their row. YES when that changed. */
+/* Tilt mode's menus show only when tilt mode is built into this game and currently allowed by the canonical runtime
+   predicate (runtime_tilt_allowed: six-axis enabled, TOTK_GYRO_EMU and real-gyro controller state), and on the drawings
+   only with the controller: the list or the controller drawing then gives up their row. YES when that changed. */
 -(BOOL)tiltLayout{
- BOOL shown=runtime_tilt_available()&&!runtime_motion_controller_live()&&(!self.drawings||g_settings_bindings_device);
+ BOOL shown=runtime_tilt_available()&&runtime_tilt_allowed()&&(!self.drawings||g_settings_bindings_device);
  if(!self.tiltStrip||self.tiltStrip.hidden!=shown)return NO;
  self.tiltStrip.hidden=!shown;
  NSView *area=self.drawings?(NSView *)self.padDiagram:(NSView *)self.bindingsScroll;

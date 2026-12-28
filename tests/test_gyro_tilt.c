@@ -3,6 +3,7 @@
    when tilt mode is allowed. Originally authored by @liafonx in PR #1354, rebased & expanded for BotW + BotW NS2. */
 #define _DEFAULT_SOURCE   /* M_PI */
 #include "../shared/runtime/gyro_tilt.h"
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -66,6 +67,14 @@ static double height_of(const GyroTilt *before, const GyroTilt *after, const dou
     for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) v[i] += b[k][i] * d[k];   /* b^T d */
     for (int i = 0; i < 3; i++) z += q[2][i] * v[i];
     return z;
+}
+
+typedef struct { _Atomic uint64_t deadline; _Atomic int stop; } ResetRaceCtx;
+static void *reset_writer_thread(void *arg) {
+    ResetRaceCtx *ctx = (ResetRaceCtx *)arg;
+    for (uint64_t i = 0; i < 20000; i++) atomic_store(&ctx->deadline, 1000000ull + (i + 1) * 100ull);
+    atomic_store(&ctx->stop, 1);
+    return NULL;
 }
 
 int main(void) {
@@ -193,6 +202,9 @@ int main(void) {
         expect(gyro_tilt_config("speed=60\r\ninvert=off\r\n", &cfg) == 0 && cfg.speed == 60 && !cfg.invert, "tilt.txt: no spaces, CRLF");
         expect(gyro_tilt_config("speed = 30\nspeed = 45\nspeed = 090\ninvert = on\ninvert = lx ly\ncolour = red\n", &cfg) == 6 && cfg.speed == 60 && !cfg.invert,
                "tilt.txt: other speeds, on, two axes, an unknown key: six bad lines, defaults kept");
+        /* Very long digit strings (30+ digits, INT_MAX+1, trailing alpha): rejected cleanly with zero atoi overflow UB. */
+        expect(gyro_tilt_config("speed = 9999999999999999999999999999999\nspeed = 999999999999999999999999999999999999999\nspeed = 2147483648\nspeed = 60a\nspeed = 0060\n", &cfg) == 5 && cfg.speed == 60 && !cfg.invert,
+               "tilt.txt: 30+ digit overflow strings and malformed speeds rejected without UB");
         const int speeds[] = {60, 90, 180, 360};
         const int inverts[] = {0, TILT_INVERT_LX, TILT_INVERT_LY, TILT_INVERT_RX, TILT_INVERT_ALL};
         for (int si = 0; si < 4; si++) {
@@ -206,6 +218,31 @@ int main(void) {
             for (int i = 0; i < 25; i++) gyro_tilt_tick_at(&a1, 32767, 0, 0, speeds[si], 0.01, NULL, g, a);
             expect(near(height_of(&flat, &a1, right), -sin(speeds[si] * 0.25 * deg), 1e-9), "speed preset turns exact angle in 0.25 s");
         }
+    }
+
+    /* B-button reset CAS semantics: rapid B presses never lose a newer deadline or home prematurely. */
+    {
+        _Atomic uint64_t dl = 0; int homing = 0;
+        expect(gyro_tilt_reset_consume(&dl, 100, &homing) == 0 && !homing, "reset_consume: idle when deadline is 0");
+        atomic_store(&dl, 300);
+        expect(gyro_tilt_reset_consume(&dl, 250, &homing) == 1 && !homing && atomic_load(&dl) == 300, "reset_consume: holds still before deadline");
+        /* Rapid second B press during homing cancels homing and holds until the new deadline. */
+        expect(gyro_tilt_reset_consume(&dl, 300, &homing) == 0 && homing == 1 && atomic_load(&dl) == 0, "reset_consume: exact expiration clears deadline and starts homing");
+        atomic_store(&dl, 600);
+        expect(gyro_tilt_reset_consume(&dl, 450, &homing) == 1 && homing == 0 && atomic_load(&dl) == 600, "reset_consume: rapid B during homing cancels homing and holds");
+        /* Concurrent writer stress: future deadlines (> now) are never clobbered to 0 or homed early. */
+        ResetRaceCtx ctx = { .deadline = 1000000ull, .stop = 0 };
+        pthread_t th;
+        expect(pthread_create(&th, NULL, reset_writer_thread, &ctx) == 0, "reset_consume: start writer thread");
+        int early_home = 0;
+        while (!atomic_load(&ctx.stop)) {
+            int h = 0;
+            uint64_t now = 500000ull;   /* strictly earlier than every deadline written (>= 1000000) */
+            int holding = gyro_tilt_reset_consume(&ctx.deadline, now, &h);
+            if (!holding || h || atomic_load(&ctx.deadline) == 0) early_home = 1;
+        }
+        pthread_join(th, NULL);
+        expect(!early_home && atomic_load(&ctx.deadline) >= 1000000ull, "reset_consume: CAS never clobbers newer deadline under concurrency");
     }
 
     if (failures) { fprintf(stderr, "gyro tilt: %d failure(s)\n", failures); return 1; }

@@ -1930,6 +1930,7 @@ void runtime_motion_deadzone_default(double deg_s);   /* when TOTK_GYRO_DEADZONE
 void runtime_motion_live(int on);   /* a controller with motion attached (1) / detached (0) */
 int runtime_motion_controller_live(void);   /* a controller with motion is attached now */
 int runtime_tilt_available(void);   /* runtime/gamepad.m: tilt mode (LB + LT, runtime/gyro_tilt.h) is built into this game */
+int runtime_tilt_allowed(void);     /* runtime/gamepad.m: canonical runtime & UI predicate (six-axis, TOTK_GYRO_EMU, controller gyro) */
 int runtime_tilt_active(void);      /* runtime/gamepad.m: tilt mode owns the sticks */
 int runtime_tilt_speed(void);       /* the settings panel's tilt rows: 60, 90, 180 or 360 degrees a second, saved in tilt.txt */
 void runtime_tilt_speed_set(int speed);
@@ -1956,6 +1957,8 @@ void runtime_feedback_motion_source_changed(void);   /* switch between DSU and n
 void runtime_motion_phone(int on);  /* the iPhone's own sensor feeds the six-axis device (1) / stops (0) */
 void runtime_motion_mouse(int on);  /* mouse mode (key 7) takes the sensor over (1) / gives it back to the controller (0) */
 void runtime_motion_feed_mouse(const double acc_g[3], const double gyro_rad_s[3], uint64_t now_ns);   /* already in the reference frame */
+void runtime_motion_tilt(int on);   /* tilt mode (LB + LT) takes the sensor over (1) / gives it back to mouse or controller (0) */
+void runtime_motion_feed_tilt(const double acc_g[3], const double gyro_rad_s[3], uint64_t now_ns);   /* already in the reference frame */
 #endif
 void runtime_feedback_quiet(void);   /* focus lost: stop rumbling */
 #ifdef __OBJC__

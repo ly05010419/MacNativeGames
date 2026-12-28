@@ -3682,19 +3682,8 @@ static void load_controller_map(void) {
 #endif
 #if (defined(GAME_BOTW) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
 #include "gyro_tilt.h"        // tilt mode: the sticks as a tilted and turned controller
-static _Atomic int tiltMode;  /* tilt mode owns the sensor while on (below) */
-static inline void tilt_guarded_motion_mouse(int on) { if (!atomic_load(&tiltMode)) runtime_motion_mouse(on); }
-static inline void tilt_guarded_motion_feed_mouse(const double acc[3], const double gyro[3], uint64_t now) {
-    if (!atomic_load(&tiltMode)) runtime_motion_feed_mouse(acc, gyro, now);
-}
-#define runtime_motion_mouse tilt_guarded_motion_mouse
-#define runtime_motion_feed_mouse tilt_guarded_motion_feed_mouse
 #endif
 #include "gamepad_core.h"   /* the shared plumbing (shared/runtime) */
-#if (defined(GAME_BOTW) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
-#undef runtime_motion_mouse
-#undef runtime_motion_feed_mouse
-#endif
 
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 static int settings_chord_held(void) {    /* gamepadLock held */
@@ -3721,6 +3710,7 @@ static void gamepad_mapping_reset(void) {   /* main thread */
    and feeds the pose to the sensor in the mouse's place (runtime_motion_mouse); the game gets neither stick meanwhile
    (runtime/input.c). While the settings panel or a text field has the controller, the pose holds still. B (leaving the
    device) lays it flat again. Off: the sensor goes back to the mouse mode's gyro or to the controller. */
+static _Atomic int tiltMode;                   /* tilt mode owns the sensor while on (runtime_motion_tilt) */
 static GyroTilt tilt;                          /* tilt queue */
 static uint64_t tiltLast;
 static dispatch_source_t tiltTimer;
@@ -3729,6 +3719,9 @@ static GyroTiltChord tiltChord;                /* main queue (refresh_gamepads) 
 static _Atomic uint64_t tiltReset;             /* B pressed: turn it back to flat from this time (0: none) */
 static int tiltHoming;                         /* tilt queue: on the way back to flat */
 int runtime_tilt_available(void) { return 1; }
+int runtime_tilt_allowed(void) {
+    return gyro_tilt_allowed(getenv("TOTK_GYRO_EMU"), runtime_gyro_enabled(), runtime_motion_controller_live());
+}
 int runtime_tilt_active(void) { return atomic_load(&tiltMode); }
 /* The settings panel's tilt rows (runtime/settings_panel.h): tilt.txt (gyro_tilt_config) read once at the first use, a
    pick saved and in force at the next tick, also while tilt mode is on. */
@@ -3766,10 +3759,10 @@ static void tilt_tick(void) {
        back to flat too, so the next entry starts level. Not at once: the game is still on the device for a few frames after
        the press and turned the platform toward a jump (owner, 2026-10-29), so the pose holds still for TILT_RESET_NS, then
        turns back with a real rate (gyro_tilt_home), never a jump the game's own pose would miss. The sticks wait meanwhile. */
-    uint64_t now = runtime_now_ns(), reset = atomic_load(&tiltReset);
-    if (reset && now >= reset) { atomic_store(&tiltReset, 0); reset = 0; tiltHoming = 1; }
+    uint64_t now = runtime_now_ns();
+    int holding = gyro_tilt_reset_consume(&tiltReset, now, &tiltHoming);
     pthread_mutex_lock(&gamepadLock);
-    if (!atomic_load(&textCapture) && !reset && !tiltHoming) { lx = gamepadState.lx; ly = gamepadState.ly; rx = gamepadState.rx; }
+    if (!atomic_load(&textCapture) && !holding && !tiltHoming) { lx = gamepadState.lx; ly = gamepadState.ly; rx = gamepadState.rx; }
     pthread_mutex_unlock(&gamepadLock);
     double dt = tiltLast && now > tiltLast && now - tiltLast < 100000000ull ? (now - tiltLast) / 1e9 : TILT_TICK_NS / 1e9, gyro[3], acc[3];
     tiltLast = now;
@@ -3781,11 +3774,11 @@ static void tilt_tick(void) {
         int invert = atomic_load(&tiltInvert);   /* reverse tilt: one axis or all three */
         gyro_tilt_tick_at(&tilt, invert & TILT_INVERT_LX ? -lx : lx, invert & TILT_INVERT_LY ? -ly : ly, invert & TILT_INVERT_RX ? -rx : rx, atomic_load(&tiltSpeed), dt, have ? (const double (*)[3])from : NULL, gyro, acc);
     }
-    if (atomic_load(&tiltMode)) runtime_motion_feed_mouse(acc, gyro, now);
+    if (atomic_load(&tiltMode)) runtime_motion_feed_tilt(acc, gyro, now);
 }
 static void tilt_toggle(const char *why) {   /* main queue */
     int on = !atomic_load(&tiltMode);
-    if (on && !gyro_tilt_allowed(getenv("TOTK_GYRO_EMU"), runtime_gyro_enabled(), runtime_motion_controller_live())) {
+    if (on && !runtime_tilt_allowed()) {
         fprintf(stderr, "[totk-input] tilt mode (%s): not available: %s\n", why, !runtime_gyro_enabled() ? "the game has no six-axis device in this run (TOTK_GYRO / gyro.txt)"
                 : "a controller with a gyro is in use or TOTK_GYRO_EMU=0 (TOTK_GYRO_EMU=1 allows it anyway)");
         return;
@@ -3795,7 +3788,7 @@ static void tilt_toggle(const char *why) {   /* main queue */
     dispatch_sync(tiltQueue, ^{
         if (on) {
             tilt = (GyroTilt){0}; tiltLast = 0; tiltHoming = 0; atomic_store(&tiltReset, 0);   /* on: flat again */
-            runtime_motion_mouse(1);
+            runtime_motion_tilt(1);
             atomic_store(&tiltMode, 1);
             tiltTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, tiltQueue);
             dispatch_source_set_timer(tiltTimer, dispatch_time(DISPATCH_TIME_NOW, 0), TILT_TICK_NS, 1000000);
@@ -3804,12 +3797,7 @@ static void tilt_toggle(const char *why) {   /* main queue */
         } else {
             atomic_store(&tiltMode, 0);
             if (tiltTimer) { dispatch_source_cancel(tiltTimer); tiltTimer = nil; }
-#if GAMEPAD_MOUSE_MODE
-            pthread_mutex_lock(&gamepadLock); int mouse = mouseGyro; pthread_mutex_unlock(&gamepadLock);
-#else
-            int mouse = 0;
-#endif
-            runtime_motion_mouse(mouse);
+            runtime_motion_tilt(0);
         }
     });
     if (on) fprintf(stderr, "[totk-input] tilt mode on (%s): the left stick tilts the controller, the right stick turns it; let go and it stays (up to %d degrees a second, reversed: %s)\n",
@@ -5196,10 +5184,11 @@ static void update_feedback_controllers(void) {
     /* After the unlock: the tilt timer takes gamepadLock. The last controller gone: tilt mode ends, so the keyboard drives again. */
     if (tiltPressed) tilt_toggle("LB + LT");
     else if (!next.connected && atomic_load(&tiltMode)) tilt_toggle("controller disconnected");
-    else if (atomic_load(&tiltMode) && !gyro_tilt_allowed(getenv("TOTK_GYRO_EMU"), runtime_gyro_enabled(), runtime_motion_controller_live()))
-        tilt_toggle("a controller with a gyro of its own is in use");   /* LB + LT is off for those too (gyro_tilt_allowed) */
+    else if (atomic_load(&tiltMode) && !runtime_tilt_allowed())
+        tilt_toggle("a controller with a gyro of its own is in use");   /* LB + LT is off for those too (runtime_tilt_allowed) */
     else if (tiltCancel && atomic_load(&tiltMode)) {
-        atomic_store(&tiltReset, runtime_now_ns() + TILT_RESET_NS);
+        uint64_t resetAt = runtime_now_ns() + TILT_RESET_NS;
+        atomic_store(&tiltReset, resetAt ? resetAt : 1);
         fprintf(stderr, "[totk-input] tilt mode: B pressed, the controller turns back to flat in %.1f s\n", TILT_RESET_NS / 1e9);
     }
 #endif
