@@ -306,6 +306,35 @@ def place_ns2_overlays(res, version, made):
         build_app.copy_tree(folder, target)
 
 
+def prepare_ns2_romfs_patches(tree, data, res, version, logs, env):
+    """A Switch 2 game's default RomFS patches (build_app.NS2_ROMFS_PATCHES: quick-menu capture timing and game-over
+    flow) when an existing app lacks romfs-patches/manifest.tsv: an express update gives an app packed before them its
+    romfs-patches without overwriting an existing (or custom --aspect) romfs-patches folder."""
+    if version not in build_app.NS2_ROMFS_PATCHES:
+        return None
+    if (res / f'extracted/{version}/romfs-patches/manifest.tsv').is_file():
+        return None
+    try:
+        check_work_romfs(tree, data, version, 'its RomFS patches')
+    except BuildError as error:
+        say(f'   RomFS patches (romfs-patches) not made: {error}; the app keeps what it has')
+        return None
+    run([env.get('PY', tree / '.venv/bin/python'), 'scripts/make_romfs_patches.py', '--version', version],
+        logs / f'romfs_patches-{version}.log', cwd=tree, env=env)
+    say('   RomFS patches (quick-menu capture timing, game-over retry): made from the work folder\'s RomFS')
+    return tree / f'extracted/{version}/romfs-patches'
+
+
+def place_ns2_romfs_patches(res, version, made):
+    """prepare_ns2_romfs_patches' folder in the staged app."""
+    if not made:
+        return
+    target = res / f'extracted/{version}/romfs-patches'
+    if target.exists():
+        build_app.remove_tree(target)
+    build_app.copy_tree(made, target)
+
+
 def old_work_name(game):
     """The work folder an app that records none used, next to it (build_app.py before 31 October 2026)."""
     return {'totk': 'TOTK_build', 'botw': 'BotW_build'}.get(game, f'{APPS[game][2]}_build')
@@ -1053,6 +1082,7 @@ def main(argv):
     if canvas_action == 'add':   # this promotion also renews the stock 4K overlays; smaller overlays stay as they were
         stale_overlays = [name for name in stale_overlays if not name.startswith(('3840x2160', '5120x2880'))]
     ns2_overlays = prepare_ns2_overlays(tree, data, res, version, logs, env)   # a Switch 2 game's: made again here
+    ns2_patches = prepare_ns2_romfs_patches(tree, data, res, version, logs, env)
     stale_overlays = [name for name in stale_overlays if name not in {folder.name for folder in ns2_overlays}]
     if stale_overlays:
         say(f'   the app\'s picture-size RomFS overlays ({", ".join(stale_overlays)}) were made by another '
@@ -1121,6 +1151,7 @@ def main(argv):
             migrate_shader_data(tmp, version, logs, work, bundle_id)
         replace_native_5k(new_res, canvas_action, canvas_source, version)
         place_ns2_overlays(new_res, version, ns2_overlays)
+        place_ns2_romfs_patches(new_res, version, ns2_patches)
         retail_main = tree / f'extracted/{version}/exefs/main'
         build_app.write_main_build_id(retail_main, new_res / f'extracted/{version}/exefs/main.build-id')   # an app packed before it had one
         build_app.write_rewritten_words(retail_main, new_res, version, game, tree / '.venv/bin/python', logs)   # runtime/cheats.c
