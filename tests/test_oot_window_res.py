@@ -15,7 +15,8 @@ class OotWindowRes(unittest.TestCase):
 
     def test_rows(self):
         self.assertIn('settings_row(settings_text("自适应窗口分辨率","Resolution follows the window"),nil,nil,^int{return settingsWindowRes;}', self.panel)
-        self.assertIn('pick=settings_oot_output_row();pick.enabled=^BOOL{return !settingsWindowRes;}', self.panel)
+        rows = self.panel[self.panel.index('static void settings_oot_picture_rows('):]
+        self.assertEqual(rows[:rows.index('\n}\n')].count('.enabled=^BOOL{return !settingsWindowRes;}'), 2)   # Resolution and Upscale to
         self.assertIn('rows.lastObject.enabled=^BOOL{return !settingsWindowRes;};   /* 自适应窗口分辨率 on: the window\'s shape */', self.panel)
 
     def test_fit_covers_the_window(self):
