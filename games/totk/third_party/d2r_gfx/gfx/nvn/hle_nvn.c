@@ -3267,7 +3267,25 @@ static int uncapped_now(void) { int m = mfx_enabled(); return g_uncapped && !gam
 /* 40+40 on an 80 Hz link (mtl_link_hz) too, although 80 divides: a frame that misses its refresh starts at the next one and the
    lost time is never made up, so the GPU looks idle and macOS keeps it slow. Ocarina of Time at 2K in Low Power Mode (M4 Max,
    2026-12-26): 26-33 fps by the refreshes, 36-40 by our clock, where 50+50 (our clock) held. */
-static int mfx_own_clock(void) { int r = game_hold_fps(); return r && (g_paced_hz <= 0 || g_paced_hz % r || (r == 40 && g_paced_hz == 80)); }
+/* 60 a second (the 60 lock, 60+60) on a ProMotion display too: by the refreshes, macOS showed every second picture 4 ms
+   late for tens of seconds (12.5 + 20.8 ms) with the GPU half idle, and 60+60 lost real pictures. Ocarina of
+   Time, M4 Max, Low Power Mode, 2026-12-27: pictures as long as the one before 7-84 % by the refreshes, 58-98 % by our clock;
+   60+60 showed 51 of 60 real pictures a second, 58-59 by our clock. 30+30 got worse (22 % uneven against none) and stays on
+   the refreshes. Default on in Ocarina of Time only, the one game measured; TOTK_OWN_CLOCK=0 / 1, flag own_clock. */
+#ifdef GAME_OOT
+enum { OWN_CLOCK_DEFAULT = 1 };
+#else
+enum { OWN_CLOCK_DEFAULT = 0 };
+#endif
+int mtl_display_holds_any(void);   // nvn_mtl.m
+static _Atomic int g_own_clock = -1;
+static int own_clock_on(void) {
+    int v = atomic_load(&g_own_clock);
+    if (v < 0) { const char *e = getenv("TOTK_OWN_CLOCK"); v = e && *e ? strcmp(e, "0") != 0 : OWN_CLOCK_DEFAULT; atomic_store(&g_own_clock, v); }
+    return v;
+}
+void nvn_own_clock_set(int on) { atomic_store(&g_own_clock, on != 0); LOG("[flag] own_clock = %d", on != 0); }
+static int mfx_own_clock(void) { int r = game_hold_fps(); return r && (g_paced_hz <= 0 || g_paced_hz % r || (r == 40 && g_paced_hz == 80) || (r == 60 && g_paced_hz == 120 && own_clock_on() && mtl_display_holds_any())); }
 /* Opt-in until live scene/clock validation (Breath of the Wild: on by default, UNCAPPED_INTERVAL_FROM_ENV in nvn_obj.h).
    Only applies to the existing Mac real-time uncapped path; original timing, MetalFX and deterministic tests
    retain the guest interval. GPU/texture lifetime waits are unchanged. */
