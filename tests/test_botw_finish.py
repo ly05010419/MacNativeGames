@@ -139,6 +139,80 @@ class Passes(unittest.TestCase):
         self.assertLess(fail, up.index('rp_end();'))
         self.assertIn('return 0;\n    }\n    rp_end();', up)
 
+    def test_aa_encode_failure_keeps_game_fxaa_draw(self):
+        # When AA was prepared (aa != nil) and encoding fails (!smoothed), return 0 before bfin_pass so the game's
+        # original FXAA draw stays intact rather than copying un-antialiased src into the canvas.
+        up = branch(FIN, 'static int botw_fin_upscale(', '\n}\n')
+        enc_fail = up.index('if (!smoothed) {')
+        self.assertLess(up.index('if (aa) {'), enc_fail)
+        self.assertLess(enc_fail, up.index('if (!bfin_pass(smoothed ? aa : src'))
+        self.assertIn('return 0; }', up[enc_fail:up.index('if (!bfin_pass(')])
+
+    def test_state_predicate_rejects_depth_stencil_a2c_and_clears(self):
+        fn = branch(FIN, 'static inline int bfin_state_ok(', '\n}\n') + '\n}\n'
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d, True)
+        src = Path(d, 'state.c')
+        src.write_text('''#include <assert.h>
+#include <stdint.h>
+enum { NVN_LOGIC_OP_COPY = 3, NVN_ALPHA_FUNC_ALWAYS = 8, NVN_DEPTH_FUNC_LESS = 2, NVN_DEPTH_FUNC_ALWAYS = 8 };
+''' + fn + '''
+int main(void) {
+    assert(bfin_state_ok(0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS, 0, 0, 0, 0, 0, 0, 0, 0, 0) == 1);
+    assert(bfin_state_ok(0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS, 0, 1, 0, 0, NVN_DEPTH_FUNC_LESS, 0, 0, 0, 0) == 1);
+    assert(bfin_state_ok(0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS, 0, 1, 1, 0, NVN_DEPTH_FUNC_ALWAYS, 0, 0, 0, 0) == 1);
+    assert(bfin_state_ok(0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS, 0, 1, 1, 1, NVN_DEPTH_FUNC_ALWAYS, 0, 0, 0, 0) == 0);
+    assert(bfin_state_ok(0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS, 0, 1, 0, 1, NVN_DEPTH_FUNC_ALWAYS, 0, 0, 0, 0) == 0);
+    assert(bfin_state_ok(0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS, 0, 1, 1, 0, NVN_DEPTH_FUNC_LESS, 0, 0, 0, 0) == 0);
+    assert(bfin_state_ok(0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS, 0, 1, 0, 0, NVN_DEPTH_FUNC_ALWAYS, 1, 0, 0, 0) == 0);
+    assert(bfin_state_ok(0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS, 1, 0, 0, 0, 0, 0, 0, 0, 0) == 0);
+    assert(bfin_state_ok(0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS, 0, 1, 0, 0, 0, 0, 1, 0, 0) == 0);
+    assert(bfin_state_ok(0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS, 0, 1, 0, 0, 0, 0, 0, 1, 0) == 0);
+    assert(bfin_state_ok(0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS, 0, 1, 0, 0, 0, 0, 0, 0, 1) == 0);
+    assert(bfin_state_ok(1, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS, 0, 0, 0, 0, 0, 0, 0, 0, 0) == 0);
+    assert(bfin_state_ok(0, 0, NVN_ALPHA_FUNC_ALWAYS, 0, 0, 0, 0, 0, 0, 0, 0, 0) == 0);
+    assert(bfin_state_ok(0, NVN_LOGIC_OP_COPY, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0) == 0);
+    return 0;
+}
+''')
+        subprocess.run(['xcrun', 'clang', '-Wall', '-Wextra', '-Werror', str(src), '-o', str(Path(d, 'state'))], check=True)
+        subprocess.run([str(Path(d, 'state'))], check=True)
+
+    def test_sdr_hdr_domain_isolation(self):
+        # SDR compose (8df2e4b9, including BT.2446 over SDR) allows Finish; native HDR (e1031201), cached HDR
+        # (g_hdr_draw_native / FP16) and unknown domains bypass Finish before g_bfin.pending is ever set.
+        up = branch(FIN, 'static int botw_fin_upscale(', '\n}\n')
+        self.assertLess(up.index('if (!bfin_sdr_allowed('), up.index('if (post) { g_bfin.pending = 1;'))
+        before = branch(FIN, 'static void botw_fin_before(', '\n}\n')
+        self.assertLess(before.index('if (!bfin_sdr_allowed('), before.index('rp_end();'))
+        dom_fn = ('enum { BOTW_COLOR_UNKNOWN = 0, BOTW_COLOR_SDR = 1, BOTW_COLOR_HDR = 2 };\n' +
+                  branch(MTL, 'static inline int botw_compose_domain_for_key(', '\n}\n') + '\n}\n')
+        sdr_fn = branch(FIN, 'static inline int bfin_sdr_allowed(', '\n}\n') + '\n}\n'
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d, True)
+        src = Path(d, 'domain.c')
+        src.write_text('''#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+''' + dom_fn + sdr_fn + '''
+int main(void) {
+    const char *sdr = "8df2e4b9effddb1f1a874a09914c37bac8e348df06315925efb3cecc1bddd15c-v";
+    const char *hdr = "e10312019a4e8c0ea507142e5e0bc42ae8cd3131c180d5cf769a6e890b4ca9c0-v";
+    const char *unk = "a453f376904a5546000000000000000000000000000000000000000000000000-v";
+    assert(botw_compose_domain_for_key(sdr, 0, 0) == BOTW_COLOR_SDR);
+    assert(bfin_sdr_allowed(BOTW_COLOR_SDR, 0, 0) == 1);      /* SDR & BT.2446 over SDR */
+    assert(botw_compose_domain_for_key(hdr, 0, 0) == BOTW_COLOR_HDR);
+    assert(bfin_sdr_allowed(BOTW_COLOR_HDR, 0, 0) == 0);      /* native HDR bypassed */
+    assert(botw_compose_domain_for_key(sdr, 1, 0) == BOTW_COLOR_HDR);
+    assert(botw_compose_domain_for_key(sdr, 0, 1) == BOTW_COLOR_HDR);
+    assert(bfin_sdr_allowed(BOTW_COLOR_SDR, 1, 0) == 0);      /* cached HDR shadow bypassed */
+    assert(bfin_sdr_allowed(BOTW_COLOR_SDR, 0, 1) == 0);      /* FP16 HDR format bypassed */
+    assert(botw_compose_domain_for_key(unk, 0, 0) == BOTW_COLOR_UNKNOWN);
+    assert(bfin_sdr_allowed(BOTW_COLOR_UNKNOWN, 0, 0) == 0);  /* unknown domain bypassed */
+    return 0;
+}
+''')
+        subprocess.run(['xcrun', 'clang', '-DGAME_BOTW2=1', '-Wall', '-Wextra', '-Werror', str(src), '-o', str(Path(d, 'domain'))], check=True)
+        subprocess.run([str(Path(d, 'domain'))], check=True)
+
     def test_the_aa_passes_are_built_on_190_on_the_mac(self):
         guard = '#if TARGET_OS_OSX && (!defined(GAME_BOTW) || defined(GAME_BOTW190))'
         self.assertIn(guard, SMAA)
