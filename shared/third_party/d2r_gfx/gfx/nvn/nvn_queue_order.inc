@@ -91,7 +91,7 @@ static pthread_cond_t g_qo_cv = PTHREAD_COND_INITIALIZER;   // broadcast (under 
    section guards the encoding. Order: replay section, then g_qo_mu; g_qo_mu is never held across a replay. */
 static pthread_mutex_t g_qo_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_qo_kick_cv = PTHREAD_COND_INITIALIZER; static int g_qo_kick;
-/* OOT_QO_ASYNC=1 (off by default): flushed work replays on the queue-order thread, the way the GPU runs a flushed queue
+/* OOT_QO_ASYNC=1: flushed work replays on the queue-order thread, the way the GPU runs a flushed queue
    while the CPU goes on; presents are queued behind their frame; a guest thread waits only where NVN makes it wait (a
    sync, an acquire, a finish). Measured 2026-11-08 (village, same App and save): the main thread had spent 67 % of its
    time replaying inside nvnEventSignal, but moved off it the game waits for the previous frame's GPU completion every
@@ -103,7 +103,11 @@ static pthread_cond_t g_qo_kick_cv = PTHREAD_COND_INITIALIZER; static int g_qo_k
    the sum of their frame times; the same walk, same save, frame rate not capped). Its frame: submit, the CPU signals
    1.4-2.3 ms later, the rest replays in about 4 ms while the game thread goes on with the next frame, as the GPU does on
    the console. */
-#ifdef GAME_TOTK2
+/* On by default for Ocarina of Time (2026-12-27): on arrival in Kokiri village (about 4,100 draws a frame, while the game
+   records up to 1,050 command buffers a frame, about 140 once it has settled) its own work and the replay ran one after
+   the other. One recorded walk replayed twice each way, M4 Max, 60 lock, the 100 slowest frames: 48.1 / 47.5 fps shown
+   replayed in place, 51.7 / 52.6 on this thread; pictures held over 26 ms 4-5 % against none. */
+#if defined(GAME_TOTK2) || (defined(GAME_OOT) && !TARGET_OS_IPHONE)   /* measured on a Mac only */
 #define QO_ASYNC_DEFAULT 1
 #else
 #define QO_ASYNC_DEFAULT 0
