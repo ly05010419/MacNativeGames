@@ -215,7 +215,7 @@ static void settings_window_size(unsigned w,unsigned h,double ratio) {
 }
 static void settings_window_for(int mode) {
  unsigned w=1920,h=1080;
- if(mode==OUTPUT_MODE_METALFX){w=2560;h=1440;}
+ if(mode==OUTPUT_MODE_METALFX||mode==OUTPUT_MODE_1080P_METALFX){w=2560;h=1440;}
  else if(mode==OUTPUT_MODE_NATIVE_METALFX||mode==OUTPUT_MODE_NATIVE_4K||mode==OUTPUT_MODE_NATIVE_4K_METALFX||mode==OUTPUT_MODE_NATIVE_6K){w=3840;h=2160;}
  else if(mode==OUTPUT_MODE_NATIVE_5K||mode==OUTPUT_MODE_4K_TO_5K_METALFX){w=5120;h=2880;}
  else if(mode==OUTPUT_MODE_720P){w=1280;h=720;}
@@ -887,13 +887,14 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
    ^(int v){dm_gfx_keepalive_set(v);runtime_shared_setting_save("gpu-keepalive.txt",v?"on":"off","GPU keep-alive");})];}
  int modes=runtime_output_modes();
  NSMutableArray<NSString *> *res=[NSMutableArray array];NSMutableArray<NSNumber *> *resModes=[NSMutableArray array];
- static const int order[]={OUTPUT_MODE_720P,OUTPUT_MODE_720P_METALFX,OUTPUT_MODE_OFF,OUTPUT_MODE_METALFX,OUTPUT_MODE_NATIVE,OUTPUT_MODE_NATIVE_METALFX,OUTPUT_MODE_NATIVE_4K,OUTPUT_MODE_4K_TO_5K_METALFX,OUTPUT_MODE_NATIVE_5K,
+ static const int order[]={OUTPUT_MODE_720P,OUTPUT_MODE_720P_METALFX,OUTPUT_MODE_1080P,OUTPUT_MODE_1080P_METALFX,OUTPUT_MODE_OFF,OUTPUT_MODE_METALFX,OUTPUT_MODE_NATIVE,OUTPUT_MODE_NATIVE_METALFX,OUTPUT_MODE_NATIVE_4K,OUTPUT_MODE_4K_TO_5K_METALFX,OUTPUT_MODE_NATIVE_5K,
   OUTPUT_MODE_NATIVE_4K_METALFX,OUTPUT_MODE_NATIVE_6K};   /* the last two: VR only (game_patches_v143.c vr_big_mode) */
  for(unsigned i=0;i<sizeof order/sizeof *order;i++){
   int m=order[i];if(!(modes&1<<m))continue;unsigned nw=0,nh=0;runtime_output_native(m,&nw,&nh);
   /* OFF / METALFX: 1080p, or the game's own canvas where runtime_output_native gives one (Tears of the Kingdom NS2's
-     2048x1152, tk2_canvas.h) */
+     2048x1152, tk2_canvas.h; Breath of the Wild NS2's 2560x1440, bw2_canvas.h) */
   [res addObject:m==OUTPUT_MODE_720P?@"720p":m==OUTPUT_MODE_720P_METALFX?settings_text("720p + MetalFX 放大","720p + MetalFX upscaling"):
+   m==OUTPUT_MODE_1080P?@"1080p":m==OUTPUT_MODE_1080P_METALFX?settings_text("1080p + MetalFX 放大","1080p + MetalFX upscaling"):
    m==OUTPUT_MODE_OFF&&nw&&nh?[NSString stringWithFormat:@(TOTK_UI("游戏原尺寸（%u×%u）","The game's own (%u×%u)")),nw,nh]:
    m==OUTPUT_MODE_METALFX&&nw&&nh?[NSString stringWithFormat:@(TOTK_UI("%u×%u + MetalFX 放大","%u×%u + MetalFX upscaling")),nw,nh]:
    m==OUTPUT_MODE_OFF?@"1080p":m==OUTPUT_MODE_METALFX?settings_text("1080p + MetalFX 放大","1080p + MetalFX upscaling"):
