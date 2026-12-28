@@ -1,9 +1,15 @@
 /* Breath of the Wild NS2 (GAME_BOTW2) player-overlay protection shared by romfs.c (content:/conorig:) and
    aoc_romfs.c (aocup:). Never allow player mods from TOTK_ROMFS_MODS to override Switch 2 runtime modules,
-   NRR/NRO files in any directory, NVN2 shader archives, Pack/Bootup_Graphics.pack, or version markers. */
+   NRR/NRO files in any directory, NVN2 shader archives, Pack/Bootup_Graphics.pack, or version markers —
+   neither directly by path nor hidden inside SARC / Yaz0-SARC archive payloads. */
 #pragma once
 #include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+#include <unistd.h>
 
 static inline unsigned char bw2_ascii_lower(unsigned char c) {
     return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + ('a' - 'A')) : c;
@@ -63,4 +69,292 @@ static inline int bw2_overlay_protected(const char *name) {
         bw2_eq_ci(name, "System/Version.txt")) return 1;
     return bw2_suffix_ci(name, ".sharcb") || bw2_suffix_ci(name, ".sbfsha") ||
            bw2_suffix_ci(name, ".bfsha") || bw2_suffix_ci(name, ".bnsh") || bw2_suffix_ci(name, ".sharc");
+}
+
+static inline int bw2_overlay_path_blocked(const char *name) {
+    return bw2_overlay_protected(name);
+}
+
+/* --- Bounded SARC / Yaz0-SARC payload inspection for direct-manifest overlays --- */
+#define BW2_MAX_ARCHIVE_DEPTH 8
+#define BW2_MAX_ARCHIVE_BYTES (512u << 20)
+
+static inline uint16_t bw2_u16(const uint8_t *p, int be) {
+    return be ? (uint16_t)(((uint16_t)p[0] << 8) | p[1])
+              : (uint16_t)(((uint16_t)p[1] << 8) | p[0]);
+}
+
+static inline uint32_t bw2_u32(const uint8_t *p, int be) {
+    return be ? (((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3])
+              : (((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0]);
+}
+
+static inline int bw2_yaz0_decompress(const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_cap, size_t *out_len) {
+    if (src_len < 16 || memcmp(src, "Yaz0", 4) != 0) return 0;
+    uint32_t unpacked = bw2_u32(src + 4, 1);
+    size_t target = unpacked < dst_cap ? (size_t)unpacked : dst_cap;
+    size_t i = 16, n = 0;
+    while (n < target) {
+        if (i >= src_len) return 0;
+        uint8_t code = src[i++];
+        for (int bit = 0; bit < 8 && n < target; bit++) {
+            if (code & (0x80u >> bit)) {
+                if (i >= src_len) return 0;
+                dst[n++] = src[i++];
+            } else {
+                if (i + 2 > src_len) return 0;
+                uint8_t b1 = src[i++], b2 = src[i++];
+                size_t dist = (size_t)(((b1 & 0x0Fu) << 8) | b2) + 1;
+                size_t len = (size_t)(b1 >> 4);
+                if (len == 0) {
+                    if (i >= src_len) return 0;
+                    len = (size_t)src[i++] + 0x12u;
+                } else {
+                    len += 2u;
+                }
+                if (dist > n) return 0;
+                if (len > target - n) len = target - n;
+                for (size_t k = 0; k < len; k++) dst[n + k] = dst[n - dist + k];
+                n += len;
+            }
+        }
+    }
+    if (out_len) *out_len = n;
+    return 1;
+}
+
+typedef struct {
+    const uint8_t *base;
+    size_t len;
+    int be;
+    uint32_t data_off;
+    const uint8_t *sfat_nodes;
+    uint16_t count;
+    const uint8_t *sfnt_names;
+    size_t sfnt_avail;
+} Bw2Sarc;
+
+static inline int bw2_sarc_parse(const uint8_t *buf, size_t len, Bw2Sarc *out) {
+    if (len < 0x20 || memcmp(buf, "SARC", 4) != 0) return 0;
+    int be = -1;
+    if (buf[6] == 0xFE && buf[7] == 0xFF) be = 1;
+    else if (buf[6] == 0xFF && buf[7] == 0xFE) be = 0;
+    else return 0;
+    uint16_t hdr_len = bw2_u16(buf + 4, be);
+    uint32_t data_off = bw2_u32(buf + 0x0C, be);
+    if (hdr_len < 0x14 || (size_t)hdr_len + 12u > len || data_off > len) return 0;
+    if (memcmp(buf + hdr_len, "SFAT", 4) != 0) return 0;
+    uint16_t sfat_hdr = bw2_u16(buf + hdr_len + 4, be);
+    uint16_t count = bw2_u16(buf + hdr_len + 6, be);
+    if (sfat_hdr < 12) return 0;
+    size_t sfat_end = (size_t)hdr_len + (size_t)sfat_hdr + (size_t)count * 16u;
+    if (sfat_end + 8u > len || memcmp(buf + sfat_end, "SFNT", 4) != 0) return 0;
+    uint16_t sfnt_hdr = bw2_u16(buf + sfat_end + 4, be);
+    if (sfnt_hdr < 8 || sfat_end + sfnt_hdr > data_off) return 0;
+    out->base = buf;
+    out->len = len;
+    out->be = be;
+    out->data_off = data_off;
+    out->sfat_nodes = buf + hdr_len + sfat_hdr;
+    out->count = count;
+    out->sfnt_names = buf + sfat_end + sfnt_hdr;
+    out->sfnt_avail = data_off - (sfat_end + sfnt_hdr);
+    return 1;
+}
+
+static inline int bw2_sarc_entry(const Bw2Sarc *s, uint16_t idx, const char **name_out,
+                                 const uint8_t **data_out, size_t *size_out) {
+    const uint8_t *node = s->sfat_nodes + (size_t)idx * 16u;
+    uint32_t attr = bw2_u32(node + 4, s->be);
+    uint32_t start = bw2_u32(node + 8, s->be);
+    uint32_t end = bw2_u32(node + 12, s->be);
+    if ((attr >> 24) == 0) return 0; /* nameless SFAT entry: fail closed */
+    size_t name_off = (size_t)(attr & 0xFFFFu) * 4u;
+    if (name_off >= s->sfnt_avail) return 0;
+    const uint8_t *nul = memchr(s->sfnt_names + name_off, '\0', s->sfnt_avail - name_off);
+    if (!nul) return 0;
+    if (start > end || (size_t)s->data_off + (size_t)end > s->len) return 0;
+    *name_out = (const char *)(s->sfnt_names + name_off);
+    *data_out = s->base + s->data_off + start;
+    *size_out = (size_t)(end - start);
+    return 1;
+}
+
+static inline int bw2_sarc_find(const Bw2Sarc *s, const char *target, const uint8_t **data_out, size_t *size_out) {
+    for (uint16_t i = 0; i < s->count; i++) {
+        const char *name = NULL; const uint8_t *data = NULL; size_t size = 0;
+        if (!bw2_sarc_entry(s, i, &name, &data, &size)) return 0;
+        if (!strcmp(name, target)) { *data_out = data; *size_out = size; return 1; }
+    }
+    return 0;
+}
+
+static inline int bw2_read_exact(int fd, uint64_t offset, uint8_t *buf, size_t len,
+                                 ssize_t (*pread_fn)(int, void *, size_t, off_t)) {
+    size_t done = 0;
+    while (done < len) {
+        ssize_t n = pread_fn(fd, buf + done, len - done, (off_t)(offset + done));
+        if (n <= 0) return 0;
+        done += (size_t)n;
+    }
+    return 1;
+}
+
+/* Unpack a SARC or Yaz0-SARC buffer if it is one.
+   Returns: 1 = unpacked SARC (*raw_out valid, *owned_out must be freed), 0 = not a SARC, -1 = corrupt/too large. */
+static inline int bw2_unpack_sarc_buf(const uint8_t *buf, size_t len, const uint8_t **raw_out,
+                                      size_t *raw_len_out, uint8_t **owned_out) {
+    *raw_out = NULL; *raw_len_out = 0; *owned_out = NULL;
+    if (len >= 4 && !memcmp(buf, "SARC", 4)) {
+        *raw_out = buf; *raw_len_out = len; return 1;
+    }
+    if (len >= 16 && !memcmp(buf, "Yaz0", 4)) {
+        uint8_t peek[16]; size_t plen = 0;
+        if (!bw2_yaz0_decompress(buf, len, peek, sizeof peek, &plen)) return -1;
+        if (plen < 4 || memcmp(peek, "SARC", 4) != 0) return 0;
+        uint32_t unpacked = bw2_u32(buf + 4, 1);
+        if (unpacked < 0x20 || unpacked > BW2_MAX_ARCHIVE_BYTES) return -1;
+        uint8_t *tmp = malloc(unpacked);
+        if (!tmp) return -1;
+        size_t got = 0;
+        if (!bw2_yaz0_decompress(buf, len, tmp, unpacked, &got) || got != unpacked) {
+            free(tmp); return -1;
+        }
+        *raw_out = tmp; *raw_len_out = unpacked; *owned_out = tmp; return 1;
+    }
+    return 0;
+}
+
+typedef struct {
+    int fd;
+    uint64_t offset, size;
+    ssize_t (*pread_fn)(int, void *, size_t, off_t);
+    int tried;
+    uint8_t *file_buf, *unpacked_buf;
+    int has_sarc;
+    Bw2Sarc sarc;
+} Bw2OrigSarc;
+
+static inline void bw2_orig_sarc_ensure(Bw2OrigSarc *orig) {
+    if (!orig || orig->tried) return;
+    orig->tried = 1;
+    if (orig->fd < 0 || orig->size < 4 || orig->size > BW2_MAX_ARCHIVE_BYTES || !orig->pread_fn) return;
+    orig->file_buf = malloc((size_t)orig->size);
+    if (!orig->file_buf) return;
+    if (!bw2_read_exact(orig->fd, orig->offset, orig->file_buf, (size_t)orig->size, orig->pread_fn)) return;
+    const uint8_t *raw = NULL; size_t raw_len = 0;
+    if (bw2_unpack_sarc_buf(orig->file_buf, (size_t)orig->size, &raw, &raw_len, &orig->unpacked_buf) == 1)
+        orig->has_sarc = bw2_sarc_parse(raw, raw_len, &orig->sarc);
+}
+
+static inline void bw2_orig_sarc_free(Bw2OrigSarc *orig) {
+    if (!orig) return;
+    free(orig->unpacked_buf);
+    free(orig->file_buf);
+    orig->unpacked_buf = orig->file_buf = NULL;
+    orig->has_sarc = 0;
+}
+
+static inline int bw2_overlay_buf_blocked(const uint8_t *buf, size_t len, const uint8_t *orig_buf, size_t orig_len,
+                                          Bw2OrigSarc *lazy_orig, int depth, char *why, size_t why_cap) {
+    if (depth > BW2_MAX_ARCHIVE_DEPTH) {
+        snprintf(why, why_cap, "archive nested too deeply");
+        return 1;
+    }
+    const uint8_t *raw = NULL; size_t raw_len = 0; uint8_t *owned_raw = NULL;
+    int kind = bw2_unpack_sarc_buf(buf, len, &raw, &raw_len, &owned_raw);
+    if (kind == 0) return 0;
+    if (kind < 0) {
+        snprintf(why, why_cap, "unreadable Yaz0/SARC archive");
+        return 1;
+    }
+    Bw2Sarc cur;
+    if (!bw2_sarc_parse(raw, raw_len, &cur)) {
+        free(owned_raw);
+        snprintf(why, why_cap, "malformed SARC archive");
+        return 1;
+    }
+    int has_orig_sarc = 0;
+    Bw2Sarc orig_sarc;
+    uint8_t *owned_orig = NULL;
+    if (orig_buf && orig_len) {
+        const uint8_t *oraw = NULL; size_t olen = 0;
+        if (bw2_unpack_sarc_buf(orig_buf, orig_len, &oraw, &olen, &owned_orig) == 1)
+            has_orig_sarc = bw2_sarc_parse(oraw, olen, &orig_sarc);
+    }
+    int blocked = 0;
+    for (uint16_t i = 0; i < cur.count; i++) {
+        const char *mname = NULL; const uint8_t *mdata = NULL; size_t mlen = 0;
+        if (!bw2_sarc_entry(&cur, i, &mname, &mdata, &mlen)) {
+            snprintf(why, why_cap, "malformed SARC entry");
+            blocked = 1; break;
+        }
+        int prot = bw2_overlay_path_blocked(mname);
+        int maybe_archive = (mlen >= 4 && !memcmp(mdata, "SARC", 4)) || (mlen >= 16 && !memcmp(mdata, "Yaz0", 4));
+        if (!prot && !maybe_archive) continue;
+        const Bw2Sarc *os = has_orig_sarc ? &orig_sarc : NULL;
+        if (!os && lazy_orig) {
+            bw2_orig_sarc_ensure(lazy_orig);
+            if (lazy_orig->has_sarc) os = &lazy_orig->sarc;
+        }
+        const uint8_t *odata = NULL; size_t olen = 0;
+        int in_orig = os ? bw2_sarc_find(os, mname, &odata, &olen) : 0;
+        if (prot) {
+            /* Preserve an unmodified protected member carried forward from the volume's own pack (e.g. TitleBG.pack),
+               but reject any added or modified protected NS2 member. */
+            if (in_orig && olen == mlen && (mlen == 0 || memcmp(odata, mdata, mlen) == 0)) continue;
+            snprintf(why, why_cap, "protected NS2 member %s", mname);
+            blocked = 1; break;
+        }
+        if (maybe_archive) {
+            if (in_orig && olen == mlen && (mlen == 0 || memcmp(odata, mdata, mlen) == 0)) continue;
+            if (bw2_overlay_buf_blocked(mdata, mlen, in_orig ? odata : NULL, in_orig ? olen : 0,
+                                        NULL, depth + 1, why, why_cap)) {
+                blocked = 1; break;
+            }
+        }
+    }
+    free(owned_orig);
+    free(owned_raw);
+    return blocked;
+}
+
+/* Inspect an already-verified player overlay file fd on GAME_BOTW2.
+   Non-SARC files return 0 after a single <=64-byte pread with zero heap allocations. */
+static inline int bw2_overlay_fd_blocked(int fd, uint64_t size, int orig_fd, uint64_t orig_off, uint64_t orig_size,
+                                         ssize_t (*orig_pread)(int, void *, size_t, off_t), char *why, size_t why_cap) {
+    if (size < 4) return 0;
+    uint8_t hdr[64];
+    size_t hlen = size < sizeof hdr ? (size_t)size : sizeof hdr;
+    if (!bw2_read_exact(fd, 0, hdr, hlen, pread)) {
+        snprintf(why, why_cap, "overlay header read error");
+        return 1;
+    }
+    int is_sarc = !memcmp(hdr, "SARC", 4);
+    int is_yaz0 = hlen >= 16 && !memcmp(hdr, "Yaz0", 4);
+    if (!is_sarc && !is_yaz0) return 0;
+    if (is_yaz0) {
+        uint8_t peek[16]; size_t plen = 0;
+        if (!bw2_yaz0_decompress(hdr, hlen, peek, sizeof peek, &plen)) {
+            /* A valid Yaz0 stream of <16 uncompressed bytes or long initial literal run fits in 64 bytes;
+               if header peek failed only because the file itself is tiny/corrupt, verify below if needed. */
+            if (size <= hlen) { snprintf(why, why_cap, "unreadable Yaz0 header"); return 1; }
+        } else if (plen < 4 || memcmp(peek, "SARC", 4) != 0) {
+            return 0; /* Yaz0-compressed non-SARC (e.g. .sbfres, .sbyml, .srsizetable) */
+        }
+    }
+    if (size > BW2_MAX_ARCHIVE_BYTES) {
+        snprintf(why, why_cap, "overlay archive too large");
+        return 1;
+    }
+    uint8_t *buf = malloc((size_t)size);
+    if (!buf) { snprintf(why, why_cap, "out of memory inspecting archive"); return 1; }
+    if (!bw2_read_exact(fd, 0, buf, (size_t)size, pread)) {
+        free(buf); snprintf(why, why_cap, "overlay archive read error"); return 1;
+    }
+    Bw2OrigSarc lazy_orig = { orig_fd, orig_off, orig_size, orig_pread, 0, NULL, NULL, 0, {0} };
+    int blocked = bw2_overlay_buf_blocked(buf, (size_t)size, NULL, 0, &lazy_orig, 0, why, why_cap);
+    bw2_orig_sarc_free(&lazy_orig);
+    free(buf);
+    return blocked;
 }

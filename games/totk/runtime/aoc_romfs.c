@@ -19,6 +19,7 @@
 #ifdef GAME_BOTW2
 #include "start_notice.h"   /* overlay_file_check / overlay_content_fail for aocup: TOTK_ROMFS_MODS */
 #include "bw2_overlay_guard.h"
+#include "manifest_read.h"
 #endif
 #include "game_data.h"
 #include "game_version.h"
@@ -110,27 +111,6 @@ static Entry entry(const Vol *v, uint64_t i) { Entry e; memcpy(&e, v->index_byte
 static const char *entry_name(const Vol *v, Entry e) { return (const char *)v->index_bytes + v->strings_offset + e.name; }
 static uint64_t lower(const Vol *v, const char *name) { uint64_t lo = 0, hi = v->file_count; while (lo < hi) { uint64_t m = lo + (hi - lo) / 2; if (strcmp(entry_name(v, entry(v, m)), name) < 0) lo = m + 1; else hi = m; } return lo; }
 #ifdef GAME_BOTW2
-static int is_hex64_lower(const char *s) {
-    size_t n = 0;
-    for (; s[n]; n++) if (!((s[n] >= '0' && s[n] <= '9') || (s[n] >= 'a' && s[n] <= 'f'))) return 0;
-    return n == 64;
-}
-static int parse_manifest_line(char *line, const char **name_out, uint64_t *size_out, const char **sha_out, const char **orig_out) {
-    char *t1 = strchr(line, '\t');
-    char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
-    char *t3 = t2 ? strchr(t2 + 1, '\t') : NULL;
-    if (!t1 || !t2 || !t3 || strchr(t3 + 1, '\t')) return 0;
-    *t1 = *t2 = *t3 = 0;
-    const char *name = line, *size_s = t1 + 1, *sha = t2 + 1, *orig = t3 + 1;
-    if (!*name || strlen(name) >= 4096 || !*size_s) return 0;
-    for (const char *p = size_s; *p; p++) if (*p < '0' || *p > '9') return 0;
-    errno = 0; char *end = NULL; unsigned long long sz = strtoull(size_s, &end, 10);
-    if (errno != 0 || !end || *end != 0) return 0;
-    if (!is_hex64_lower(sha)) return 0;
-    if (strcmp(orig, "-") && !is_hex64_lower(orig)) return 0;
-    *name_out = name; *size_out = (uint64_t)sz; *sha_out = sha; *orig_out = orig;
-    return 1;
-}
 static void sha_overlay_file(int fd, uint64_t size, const char *expected, const char *what) {
     size_t cap = size < (8u << 20) ? (size_t)size : (8u << 20);
     CC_SHA256_CTX c; CC_SHA256_Init(&c);
@@ -175,27 +155,35 @@ static void aocup_overlay_load(Vol *v) {
     }
     start_notice_mods(dir);
     AocOverlay *ov = NULL; size_t nov = 0, cap = 0, skipped = 0;
+    ManifestReader mr; manifest_reader_init(&mr, m);
     char line[8192];
-    while (fgets(line, sizeof line, m)) {
-        size_t len = strlen(line);
-        if (len == sizeof line - 1 && line[len - 1] != '\n') {
-            int ch = fgetc(m);
-            if (ch != EOF && ch != '\n') { fclose(m); runtime_fail("aocup overlay manifest line too long"); }
-        }
-        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
-        if (!len || line[0] == '#') continue;
+    for (;;) {
+        ManifestLineStatus st_line = manifest_reader_next(&mr, line, sizeof line);
+        if (st_line == MANIFEST_LINE_EOF) break;
+        if (st_line == MANIFEST_LINE_ERR_IO) { fclose(m); runtime_fail("aocup overlay manifest read error"); }
+        if (st_line == MANIFEST_LINE_ERR_NUL) { fclose(m); runtime_fail("aocup overlay manifest line contains NUL byte"); }
+        if (st_line == MANIFEST_LINE_ERR_LONG) { fclose(m); runtime_fail("aocup overlay manifest line too long"); }
+        if (!line[0] || line[0] == '#') continue;
         const char *name = NULL, *sha = NULL, *orig = NULL; uint64_t size = 0;
-        if (!parse_manifest_line(line, &name, &size, &sha, &orig)) { fclose(m); runtime_fail("aocup overlay manifest line"); }
+        if (!manifest_parse_line(line, &name, &size, &sha, &orig)) { fclose(m); runtime_fail("aocup overlay manifest line"); }
         if (!romfs_path_valid_relative(name)) { fclose(m); runtime_fail("aocup overlay path"); }
         uint64_t i = lower(v, name);
         if (i >= v->file_count || strcmp(entry_name(v, entry(v, i)), name)) continue;
-        if (bw2_overlay_protected(name)) {
+        if (bw2_overlay_path_blocked(name)) {
             fprintf(stderr, AOC_TAG "aocup overlay: skipping protected NS2 file %s\n", name);
             skipped++; continue;
         }
+        Entry orig_e = entry(v, i);
         char file[8200]; need(snprintf(file, sizeof file, "%s/%s", dir, name) < (int)sizeof file, "aocup overlay file path");
         struct stat st; int fd = overlay_file_check(file, size, &st);
-        sha_overlay_file(fd, size, sha, name); close(fd);
+        sha_overlay_file(fd, size, sha, name);
+        char why[256] = "";
+        if (bw2_overlay_fd_blocked(fd, size, v->image_fd, orig_e.offset, orig_e.size, pread, why, sizeof why)) {
+            close(fd);
+            fprintf(stderr, AOC_TAG "aocup overlay: skipping protected NS2 archive %s (%s)\n", name, why);
+            skipped++; continue;
+        }
+        close(fd);
         if (nov == cap) {
             cap = cap ? cap * 2 : 16;
             ov = realloc(ov, cap * sizeof *ov);
@@ -204,9 +192,7 @@ static void aocup_overlay_load(Vol *v) {
         char *copy = strdup(file); need(copy != NULL, "aocup overlay path copy");
         ov[nov++] = (AocOverlay){i, size, copy, st.st_dev, st.st_ino, st.st_mtimespec};
     }
-    int read_err = ferror(m);
     fclose(m);
-    need(!read_err, "aocup overlay manifest read error");
     if (nov) {
         qsort(ov, nov, sizeof *ov, aocup_overlay_order);
         for (size_t k = 1; k < nov; k++)
