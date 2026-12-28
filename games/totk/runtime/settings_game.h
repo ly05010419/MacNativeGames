@@ -151,10 +151,8 @@
    (blueprint_live.h BL_MGR_AT); shared into Tears of the Kingdom's list (blueprint_site.h BLUEPRINT_GAME) */
 #define SETTINGS_HAS_BLUEPRINTS 1
 #endif
-#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(GAME_TOTK2)
+#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(GAME_BOTW2) || defined(GAME_TOTK2)
 #define SETTINGS_HAS_AA_ROWS 1   /* the effects page's quality row follows the method (settings_aa_rebuild, part 2) */
-#elif defined(GAME_BOTW2)
-#define SETTINGS_HAS_AA_ROWS 1
 #endif
 #include "totk_fps_limit.h"   /* totk_fps_limits: the frame lock choices */
 #include "aspect_math.h"     /* aspect_near, ASPECT_GAME */
@@ -171,26 +169,42 @@ void dm_gfx_set_flag(const char *name, int value);
 void dm_gfx_ssao_start(int pct); int dm_gfx_ssao_locked(void); int dm_gfx_ssao_live(void); void dm_gfx_ssao_set(int pct);   /* totk_ssao.h */
 void dm_gfx_aniso_start(int n); int dm_gfx_aniso_locked(void); int dm_gfx_aniso(void); void dm_gfx_aniso_set(int n);   /* gfx/nvn/nvn_mtl.m */
 void dm_gfx_keepalive_start(int on); int dm_gfx_keepalive_locked(void); int dm_gfx_keepalive(void); void dm_gfx_keepalive_set(int on);   /* gfx/nvn/nvn_mtl.m */
+#if defined(GAME_BOTW190) || defined(GAME_BOTW2)
+int dm_gfx_smaa_quality(void); void dm_gfx_smaa_quality_set(int q);   /* gfx/nvn/totk_aa_config.h: 1.4.3's rows (botw_effects.h) */
+int dm_gfx_aa_method(void); void dm_gfx_aa_method_set(int method);
+int dm_gfx_fxaa_quality(void); void dm_gfx_fxaa_quality_set(int q);
 #ifdef GAME_BOTW190
 int runtime_shadow_res_available(void); int runtime_shadow_res_locked(void); int runtime_shadow_res_saved(void);
 void runtime_shadow_res_save(int size);   /* game_patches_botw.c */
 double runtime_fov_scale(void); void runtime_fov_scale_set(double k); int runtime_fov_scale_locked(void); int runtime_fov_available(void);
-int dm_gfx_smaa_quality(void); void dm_gfx_smaa_quality_set(int q);   /* gfx/nvn/totk_aa_config.h: 1.4.3's rows (botw_effects.h) */
-int dm_gfx_aa_method(void); void dm_gfx_aa_method_set(int method);
-int dm_gfx_fxaa_quality(void); void dm_gfx_fxaa_quality_set(int q);
-#elif defined(GAME_BOTW2)
-/* Weak fallbacks so GAME_BOTW2 builds standalone without FOV / shadow-resolution game patches, and lights them up once linked. */
-__attribute__((weak)) int runtime_shadow_res_available(void) { return 0; }
-__attribute__((weak)) int runtime_shadow_res_locked(void) { return 0; }
-__attribute__((weak)) int runtime_shadow_res_saved(void) { return 0; }
-__attribute__((weak)) void runtime_shadow_res_save(int size) { (void)size; }
-__attribute__((weak)) double runtime_fov_scale(void) { return 1.0; }
-__attribute__((weak)) void runtime_fov_scale_set(double k) { (void)k; }
-__attribute__((weak)) int runtime_fov_scale_locked(void) { return 0; }
-__attribute__((weak)) int runtime_fov_available(void) { return 0; }
-int dm_gfx_smaa_quality(void); void dm_gfx_smaa_quality_set(int q);   /* gfx/nvn/totk_aa_config.h: 1.4.3's rows (botw_effects.h) */
-int dm_gfx_aa_method(void); void dm_gfx_aa_method_set(int method);
-int dm_gfx_fxaa_quality(void); void dm_gfx_fxaa_quality_set(int q);
+static inline int settings_botw_shadow_res_available(void) { return runtime_shadow_res_available(); }
+static inline int settings_botw_shadow_res_locked(void) { return runtime_shadow_res_locked(); }
+static inline int settings_botw_shadow_res_saved(void) { return runtime_shadow_res_saved(); }
+static inline void settings_botw_shadow_res_save(int size) { runtime_shadow_res_save(size); }
+static inline double settings_botw_fov_scale(void) { return runtime_fov_scale(); }
+static inline void settings_botw_fov_scale_set(double k) { runtime_fov_scale_set(k); }
+static inline int settings_botw_fov_scale_locked(void) { return runtime_fov_scale_locked(); }
+static inline int settings_botw_fov_available(void) { return runtime_fov_available(); }
+#else
+/* Weak-import declarations (zero function bodies in this header so same-TU strong defs never conflict);
+   separate-TU weak fallbacks in nvn_mtl.m satisfy standalone links and yield to bw2_patches.h once merged. */
+extern int runtime_shadow_res_available(void) __attribute__((weak_import));
+extern int runtime_shadow_res_locked(void) __attribute__((weak_import));
+extern int runtime_shadow_res_saved(void) __attribute__((weak_import));
+extern void runtime_shadow_res_save(int size) __attribute__((weak_import));
+extern double runtime_fov_scale(void) __attribute__((weak_import));
+extern void runtime_fov_scale_set(double k) __attribute__((weak_import));
+extern int runtime_fov_scale_locked(void) __attribute__((weak_import));
+extern int runtime_fov_available(void) __attribute__((weak_import));
+static inline int settings_botw_shadow_res_available(void) { return &runtime_shadow_res_available != NULL ? runtime_shadow_res_available() : 0; }
+static inline int settings_botw_shadow_res_locked(void) { return &runtime_shadow_res_locked != NULL ? runtime_shadow_res_locked() : 0; }
+static inline int settings_botw_shadow_res_saved(void) { return &runtime_shadow_res_saved != NULL ? runtime_shadow_res_saved() : 0; }
+static inline void settings_botw_shadow_res_save(int size) { if (&runtime_shadow_res_save != NULL) runtime_shadow_res_save(size); }
+static inline double settings_botw_fov_scale(void) { return &runtime_fov_scale != NULL ? runtime_fov_scale() : 1.0; }
+static inline void settings_botw_fov_scale_set(double k) { if (&runtime_fov_scale_set != NULL) runtime_fov_scale_set(k); }
+static inline int settings_botw_fov_scale_locked(void) { return &runtime_fov_scale_locked != NULL ? runtime_fov_scale_locked() : 0; }
+static inline int settings_botw_fov_available(void) { return &runtime_fov_available != NULL ? runtime_fov_available() : 0; }
+#endif
 #endif
 void nvn_fps_lock_set(int fps);   /* gfx/nvn/hle_nvn.c: the shared totk_fps_limits choices */
 /* The effects page (effects_patch.h's game-code rows and the shader rows): 1.4.3 and its NS2 Edition, whose shader rows
@@ -825,8 +839,8 @@ static void settings_effects_reset(void) {
   runtime_setting_remove(*f);
 #endif
 #if defined(GAME_BOTW190) || defined(GAME_BOTW2)
- if(runtime_shadow_res_available()&&!runtime_shadow_res_locked()){runtime_shadow_res_save(0);runtime_setting_remove("shadows.txt");}
- if(runtime_fov_available()&&!runtime_fov_scale_locked()){runtime_fov_scale_set(1);runtime_setting_remove("graphics-fov.txt");}
+ if(settings_botw_shadow_res_available()&&!settings_botw_shadow_res_locked()){settings_botw_shadow_res_save(0);runtime_setting_remove("shadows.txt");}
+ if(settings_botw_fov_available()&&!settings_botw_fov_scale_locked()){settings_botw_fov_scale_set(1);runtime_setting_remove("graphics-fov.txt");}
  settings_botw_effects_reset();
 #endif
  fprintf(stderr,"[totk] settings: the effects page back to the defaults\n");
@@ -851,14 +865,14 @@ static TOTKSettingRow *settings_botw_fov_row(void) {
 #if !defined(GAME_BOTW190) && !defined(GAME_BOTW2)
  return settings_fixed(t,settings_text("这个版本没有","Not in this version"));
 #else
- if(!runtime_fov_available())return settings_fixed(t,settings_text("这个版本没有","Not in this version"));
+ if(!settings_botw_fov_available())return settings_fixed(t,settings_text("这个版本没有","Not in this version"));
  NSString *(^text)(int)=^NSString *(int v){return v==100?settings_text("1×（游戏原样）","1x (as the game has it)"):[NSString stringWithFormat:@"%g×",v/100.0];};
- int now=(int)lround(runtime_fov_scale()*100);
- if(runtime_fov_scale_locked())return settings_fixed(t,text(now));
+ int now=(int)lround(settings_botw_fov_scale()*100);
+ if(settings_botw_fov_scale_locked())return settings_fixed(t,text(now));
  NSMutableArray<NSNumber *> *values=[@[@100,@110,@120,@130,@140,@150] mutableCopy];
  if(![values containsObject:@(now)])[values addObject:@(now)];
  NSMutableArray<NSString *> *choices=[NSMutableArray array];for(NSNumber *v in values)[choices addObject:text(v.intValue)];
- return settings_row(t,choices,values,^int{return (int)lround(runtime_fov_scale()*100);},^(int v){runtime_fov_scale_set(v/100.0);settings_save_int("graphics-fov.txt",v,"field of view");});
+ return settings_row(t,choices,values,^int{return (int)lround(settings_botw_fov_scale()*100);},^(int v){settings_botw_fov_scale_set(v/100.0);settings_save_int("graphics-fov.txt",v,"field of view");});
 #endif
 }
 #endif

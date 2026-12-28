@@ -8322,7 +8322,7 @@ static uint64_t g_pmemo_hit, g_pmemo_none, g_pmemo_uread, g_pmemo_udiff, g_pmemo
     /* geometry as compute (nvn_geometry_rt.inc): a vertex variant's capture entry (geo_fn, main0_gs); a geometry kernel's output
        layout from its reflection's "geometry" (vertices, invocations, output 1 points / 6 line strip / 7 triangle strip, index
        words per invocation, words per output vertex, input vertices per primitive) and its compute pipeline */
-    id<MTLFunction> geo_fn; int geo_vertices, geo_invocations, geo_output, geo_index_stride, geo_stride, geo_input_vertices; id<MTLComputePipelineState> geo_pso; NSString *geo_lean; int geo_words; int16_t *geo_slot;   /* geo_lean: a full kernel's lean variant (nvn_geometry_rt.inc); geo_words / geo_slot: a lean kernel's capture record (words, each capture word's slot or -1) */ id<MTLArgumentEncoder> ae; NSUInteger arg_len; int stage, range_ro, writes_depth, lay_ok, hdr_compose; uint8_t drv_scanned[3];   /* drv_scanned (TOTK): driver segment c0 / c2 reads found by drv_scan in the MSL but missing from the reflection json */ /* lay_ok (TOTK): vertex MSL can write the layer (1) or not (-1), 0 = not checked yet; writes_depth (TOTK): the fragment function has a [[depth(...)]] output, so its pipeline needs a depth attachment */ const char *builtin; uint64_t logged; char key[80]; id<MTLBuffer> c1buf; uint64_t c1_gpu; size_t c1off; int ssao_slot, fx, quad_discard;   /* ssao_slot: TOTK_SSAO parameter float4 in c1 (0 = not patched; totk_ssao.h); quad_discard: its discarded pixels go on for their neighbours (msl_quad_discard.h); fx: the effect switch it belongs to (totk_fx.h) */
+    id<MTLFunction> geo_fn; int geo_vertices, geo_invocations, geo_output, geo_index_stride, geo_stride, geo_input_vertices; id<MTLComputePipelineState> geo_pso; NSString *geo_lean; int geo_words; int16_t *geo_slot;   /* geo_lean: a full kernel's lean variant (nvn_geometry_rt.inc); geo_words / geo_slot: a lean kernel's capture record (words, each capture word's slot or -1) */ id<MTLArgumentEncoder> ae; NSUInteger arg_len; int stage, range_ro, writes_depth, lay_ok, hdr_compose; uint8_t drv_scanned[3];   /* drv_scanned (TOTK): driver segment c0 / c2 reads found by drv_scan in the MSL but missing from the reflection json */ /* lay_ok (TOTK): vertex MSL can write the layer (1) or not (-1), 0 = not checked yet; writes_depth (TOTK): the fragment function has a [[depth(...)]] output, so its pipeline needs a depth attachment */ const char *builtin; uint64_t logged; char key[80]; id<MTLBuffer> c1buf; uint64_t c1_gpu; size_t c1off; int ssao_slot, fx, quad_discard; id<MTLBuffer> ssao_ring[4]; uint64_t ssao_gpu[4], ssao_fence[4], ssao_gen[4]; int ssao_cur;   /* ssao_slot/ssao_ring: TOTK_SSAO GPU-safe c1 ring (0 = not patched; totk_ssao.h); quad_discard: its discarded pixels go on for their neighbours (msl_quad_discard.h); fx: the effect switch it belongs to (totk_fx.h) */
     /* read only (pool_demand_for): a memo's NSData or a fresh bitmap, per binding aid; its bytes beside it, and the aids set
        (a dictionary keyed by boxed aids until 2026-11-24: cleared, set and looked up for every draw of a pool shader). */
     NSData *pool_demand[NVN_REFL_MAXB]; const uint64_t *pool_demand_bytes[NVN_REFL_MAXB]; uint64_t pool_demand_set;
@@ -16028,7 +16028,9 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
                 } }
         } else if (b->kind == NVN_RB_C1) {      // B：着色器自带常数段，取着色器时建好 | B: the shader's own constant segment, built when the shader is fetched
             __unsafe_unretained id<MTLBuffer> cb = sh->c1buf ? sh->c1buf : zero_bank();   // TOTK: held by sh / zero_bank's static (strong: a retain + release per draw)   // c1 长 0（全库 600 份）而着色器仍声明：读 0 | c1 has length 0 (600 of them in the whole library) yet the shader still declares it: reads 0
-            slots[aid] = (sh->c1buf ? sh->c1_gpu : zero_bank_gpu()) + (sh->c1buf ? sh->c1off : 0);
+            uint64_t gpu = (sh->c1buf ? sh->c1_gpu : zero_bank_gpu()) + (sh->c1buf ? sh->c1off : 0);
+            if (sh->ssao_slot) ssao_c1_bind(sh, &cb, &gpu);
+            slots[aid] = gpu;
             USE(cb, MTLResourceUsageRead);
         } else if (b->kind == NVN_RB_GEO) {   // geometry-as-compute helper buffers of the current geometry draw (nvn_geometry_rt.inc)
             slots[aid] = b->reg < 5 && g_geo_bind[b->reg] ? g_geo_bind[b->reg] : dummy_buf_gpu();
@@ -28186,6 +28188,18 @@ int botw_uw_scene_picture(void) {
     const tex_t *t = tid > 0 && tid < g_ntreg ? &g_treg[tid].t : NULL;
     return t && t->d.width >= 320 && t->d.height && fabs((double)t->d.width / t->d.height * 9 / 16 - 1) < 0.02 && gpu_owned(t->serial);
 }
+#ifdef GAME_BOTW2
+/* Separate-TU weak fallbacks for standalone GAME_BOTW2 builds without bw2_patches.h; strong definitions in
+   game_patches_ns2.c override these automatically at link time with zero redefinition conflict in settings_game.h. */
+__attribute__((weak)) int runtime_shadow_res_available(void) { return 0; }
+__attribute__((weak)) int runtime_shadow_res_locked(void) { return 0; }
+__attribute__((weak)) int runtime_shadow_res_saved(void) { return 0; }
+__attribute__((weak)) void runtime_shadow_res_save(int size) { (void)size; }
+__attribute__((weak)) double runtime_fov_scale(void) { return 1.0; }
+__attribute__((weak)) void runtime_fov_scale_set(double k) { (void)k; }
+__attribute__((weak)) int runtime_fov_scale_locked(void) { return 0; }
+__attribute__((weak)) int runtime_fov_available(void) { return 0; }
+#endif
 #endif
 #ifdef GAME_BOTW
 /* DM_NVN_TILELOG diagnostics: serials a [tile] line was logged for are remembered (what == NULL), and the serial table's

@@ -66,22 +66,22 @@ static void settings_botw_effects_reset(void) {
    on the Great Plateau the shadows of Link, rocks and cliffs go, with no other evident fault in that scene; AO and other conditions not checked). Without that switch, the sizes only. */
 static TOTKSettingRow *settings_botw190_shadow_row(NSString *t) {
  int fx=-1;for(int i=0;i<dm_gfx_fx_count();i++)if(!strcmp(dm_gfx_fx_id(i),"shadow"))fx=i;
- if(!runtime_shadow_res_available()){
+ if(!settings_botw_shadow_res_available()){
   if(fx>=0&&dm_gfx_fx_available(fx))
    return settings_row(t,@[settings_text("关（无阴影，立即生效）","Off (no shadows, at once)"),settings_text("游戏原样","As the game has it")],@[@-1,@0],
     ^int{return dm_gfx_fx_on(fx)?0:-1;},^(int v){dm_gfx_fx_set(fx,v>=0);settings_effects_save();});
   return settings_fixed(t,settings_text("这个版本没有","Not in this version"));
  }
- if(runtime_shadow_res_locked())return settings_fixed(t,settings_text("由 TOTK_SHADOW_RES 设置","Set by TOTK_SHADOW_RES"));
+ if(settings_botw_shadow_res_locked())return settings_fixed(t,settings_text("由 TOTK_SHADOW_RES 设置","Set by TOTK_SHADOW_RES"));
  t=[t stringByAppendingString:settings_text("（下次启动生效）"," (from the next launch)")];
  /* Off (the effect switch "shadow", totk_fx.h: every shadow-map comparison reads lit) acts at once and is saved in
     graphics-effects.txt; the resolution keeps its own file and its next-launch rule. -1 = off in this row. */
  if(fx<0||!dm_gfx_fx_available(fx))
   return settings_row(t,@[settings_text("游戏原样","As the game has it"),settings_text("2048（每级）","2048 per cascade")],@[@0,@2048],
-   ^int{return runtime_shadow_res_saved();},^(int v){runtime_shadow_res_save(v);});
+   ^int{return settings_botw_shadow_res_saved();},^(int v){settings_botw_shadow_res_save(v);});
  return settings_row(t,@[settings_text("关（无阴影，立即生效）","Off (no shadows, at once)"),settings_text("游戏原样","As the game has it"),settings_text("2048（每级）","2048 per cascade")],@[@-1,@0,@2048],
-  ^int{return dm_gfx_fx_on(fx)?runtime_shadow_res_saved():-1;},
-  ^(int v){dm_gfx_fx_set(fx,v>=0);if(v>=0)runtime_shadow_res_save(v);settings_effects_save();});
+  ^int{return dm_gfx_fx_on(fx)?settings_botw_shadow_res_saved():-1;},
+  ^(int v){dm_gfx_fx_set(fx,v>=0);if(v>=0)settings_botw_shadow_res_save(v);settings_effects_save();});
 }
 static NSArray<TOTKSettingRow *> *settings_effect_rows(void) {
  NSString *none=settings_text("这个版本没有","Not in this version");

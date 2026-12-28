@@ -90,7 +90,7 @@ const char *dm_gfx_fx_id(int i) { return i >= 0 && i < FX_N ? k_fx[i].id : ""; }
 const char *dm_gfx_fx_name(int i, int english) { return i >= 0 && i < FX_N ? (english ? k_fx[i].en : k_fx[i].zh) : ""; }
 int dm_gfx_fx_available(int i) {
 #if defined(GAME_BOTW190) || defined(GAME_BOTW2)
-    return (i == FX_AO && ssao_on()) || i == FX_GRASS || i == FX_SHADOW;   // grass: its own key pair above; the others' keys are TOTK's; AO is the AO patch's own switch (1.9.0 0eeb23f2 c1[3].w, NS2 9cdb346f c1[8].w), shadows the comparison samplers (its shadow pre-pass compares by sampler; the AO patch's bit 1 is TOTK's only)
+    return (i == FX_AO && dm_gfx_ssao_live()) || i == FX_GRASS || i == FX_SHADOW;   // grass: its own key pair above; the others' keys are TOTK's; AO is the AO patch's own switch (1.9.0 0eeb23f2 c1[3].w, NS2 9cdb346f c1[8].w), shadows the comparison samplers (its shadow pre-pass compares by sampler; the AO patch's bit 1 is TOTK's only)
 #elif defined(GAME_BOTW)
     (void)i; return 0;   // the keys are TOTK 1.4.3's
 #else
