@@ -18,6 +18,7 @@
 #include "image_steady.h"   /* a file that changes while it is hashed */
 #ifdef GAME_BOTW2
 #include "start_notice.h"   /* overlay_file_check / overlay_content_fail for aocup: TOTK_ROMFS_MODS */
+#include "bw2_overlay_guard.h"
 #endif
 #include "game_data.h"
 #include "game_version.h"
@@ -26,6 +27,7 @@
 #include "totk_ui_lang.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <TargetConditionals.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -48,28 +50,36 @@
 typedef struct { uint64_t offset, size; uint32_t name, len; } Entry;
 #ifdef GAME_BOTW2
 typedef struct { uint64_t index, size; char *path; dev_t dev; ino_t ino; struct timespec mtime; } AocOverlay;
+typedef struct { int fd; _Atomic uint32_t refs; } AocFile;
+static void aoc_file_put(AocFile *f) {
+    if (f && atomic_fetch_sub_explicit(&f->refs, 1, memory_order_acq_rel) == 1) {
+        close(f->fd);
+        free(f);
+    }
+}
 #endif
 typedef struct {
     int index; uint64_t image_size; const char *image_sha, *index_sha;
-    uint8_t *index_bytes; size_t index_size; uint64_t file_count, strings_offset; int image_fd; char mount[32]; int loaded;
+    uint8_t *index_bytes; size_t index_size; uint64_t file_count, strings_offset; int image_fd; char mount[32];
+    _Atomic int loaded; pthread_mutex_t load_lock;
 #ifdef GAME_BOTW2
     AocOverlay *overlays; size_t noverlay, overlay_cap;
 #endif
 } Vol;
 static Vol vols[AOC_MAX] = {   /* sizes and hashes: config_load */
 #ifdef GAME_BOTW2
-    {1, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, NULL, 0, 0},
-    {2, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, NULL, 0, 0},
-    {3, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, NULL, 0, 0},
+    {1, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0},
+    {2, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0},
+    {3, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0},
 #else
-    {1, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0},
-    {2, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0},
+    {1, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, PTHREAD_MUTEX_INITIALIZER},
+    {2, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, PTHREAD_MUTEX_INITIALIZER},
 #endif
 };
 static struct {
     uint8_t vol, last_vol; uint64_t entry, last, closer;
 #ifdef GAME_BOTW2
-    uint32_t ovl; int fd;
+    uint32_t ovl; AocFile *file;
 #endif
 } handles[AOC_NH];   /* entry = file index + 1; 0 is free;
    last, last_vol, closer: what a free slot last held and the thread that closed it (handle_close.h) */
@@ -100,26 +110,26 @@ static Entry entry(const Vol *v, uint64_t i) { Entry e; memcpy(&e, v->index_byte
 static const char *entry_name(const Vol *v, Entry e) { return (const char *)v->index_bytes + v->strings_offset + e.name; }
 static uint64_t lower(const Vol *v, const char *name) { uint64_t lo = 0, hi = v->file_count; while (lo < hi) { uint64_t m = lo + (hi - lo) / 2; if (strcmp(entry_name(v, entry(v, m)), name) < 0) lo = m + 1; else hi = m; } return lo; }
 #ifdef GAME_BOTW2
-static int has_suffix_ci(const char *s, const char *suf) {
-    size_t sl = strlen(s), tl = strlen(suf);
-    if (sl < tl) return 0;
-    for (size_t i = 0; i < tl; i++) {
-        unsigned char a = (unsigned char)s[sl - tl + i], b = (unsigned char)suf[i];
-        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + ('a' - 'A'));
-        if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + ('a' - 'A'));
-        if (a != b) return 0;
-    }
-    return 1;
+static int is_hex64_lower(const char *s) {
+    size_t n = 0;
+    for (; s[n]; n++) if (!((s[n] >= '0' && s[n] <= '9') || (s[n] >= 'a' && s[n] <= 'f'))) return 0;
+    return n == 64;
 }
-/* Breath of the Wild NS2 Upgrade Pack (aocup:, AOC index 3) carries Switch 2 runtime modules, NVN2 shader archives
-   (Pack/Bootup_Graphics.pack holds all 10 Shader/uking_*.product.sbfsha and 3 Nin_Ounce_NVN2 system archives), and
-   version metadata. Never allow TOTK_ROMFS_MODS to replace these on aocup:, even if a Switch 1 mod ships them. */
-static int aocup_protected(const char *name) {
-    if (!strncmp(name, ".nrr/", 5) || !strncmp(name, ".nro/", 5)) return 1;
-    if (strstr(name, "Nin_Ounce_NVN2")) return 1;
-    if (!strcmp(name, "System/AoCUpgradeVersion.txt") || !strcmp(name, "Pack/Bootup_Graphics.pack")) return 1;
-    return has_suffix_ci(name, ".sharcb") || has_suffix_ci(name, ".sbfsha") ||
-           has_suffix_ci(name, ".bfsha") || has_suffix_ci(name, ".bnsh") || has_suffix_ci(name, ".sharc");
+static int parse_manifest_line(char *line, const char **name_out, uint64_t *size_out, const char **sha_out, const char **orig_out) {
+    char *t1 = strchr(line, '\t');
+    char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+    char *t3 = t2 ? strchr(t2 + 1, '\t') : NULL;
+    if (!t1 || !t2 || !t3 || strchr(t3 + 1, '\t')) return 0;
+    *t1 = *t2 = *t3 = 0;
+    const char *name = line, *size_s = t1 + 1, *sha = t2 + 1, *orig = t3 + 1;
+    if (!*name || strlen(name) >= 4096 || !*size_s) return 0;
+    for (const char *p = size_s; *p; p++) if (*p < '0' || *p > '9') return 0;
+    errno = 0; char *end = NULL; unsigned long long sz = strtoull(size_s, &end, 10);
+    if (errno != 0 || !end || *end != 0) return 0;
+    if (!is_hex64_lower(sha)) return 0;
+    if (strcmp(orig, "-") && !is_hex64_lower(orig)) return 0;
+    *name_out = name; *size_out = (uint64_t)sz; *sha_out = sha; *orig_out = orig;
+    return 1;
 }
 static void sha_overlay_file(int fd, uint64_t size, const char *expected, const char *what) {
     size_t cap = size < (8u << 20) ? (size_t)size : (8u << 20);
@@ -151,47 +161,61 @@ static uint32_t aocup_overlay_slot(const Vol *v, uint64_t i) {
    Because aocup: has higher priority than conorig:, mods overlaid only on conorig: are silently shadowed whenever
    aocup: holds an upgraded copy (2,796 overlapping files plus aocup:-only .TexH.sbfres). The manifest's original
    SHA-256 column refers to conorig: (or "-"), so we verify each matching mod file's size and SHA-256 on disk and keep
-   its filesystem identity (dev, ino, size, mtime) for open-time verification, while skipping protected NS2 files. */
+   its filesystem identity (dev, ino, size, mtime) for open-time verification, while skipping protected NS2 files.
+   Built into a local table and published onto v only after the entire manifest passes validation. */
 static void aocup_overlay_load(Vol *v) {
     const char *dir = getenv("TOTK_ROMFS_MODS");
     if (!dir || !*dir || !strcmp(dir, "0")) return;
     char path[4096]; need(snprintf(path, sizeof path, "%s/manifest.tsv", dir) < (int)sizeof path, "aocup overlay path");
-    FILE *m = fopen(path, "r");
-    if (!m) return;
+    errno = 0; FILE *m = fopen(path, "r");
+    if (!m) {
+        if (errno == ENOENT) return;
+        fprintf(stderr, AOC_TAG "aocup overlay: cannot open %s (%s)\n", path, strerror(errno));
+        runtime_fail("aocup overlay manifest cannot be opened");
+    }
     start_notice_mods(dir);
-    char line[8192]; size_t skipped = 0;
+    AocOverlay *ov = NULL; size_t nov = 0, cap = 0, skipped = 0;
+    char line[8192];
     while (fgets(line, sizeof line, m)) {
-        if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
-        char name[4096], sha[65], orig[65]; unsigned long long size = 0;
-        need(sscanf(line, "%4095[^\t]\t%llu\t%64[0-9a-f]\t%64[0-9a-f-]", name, &size, sha, orig) == 4 &&
-             strlen(sha) == 64 && (strlen(orig) == 64 || !strcmp(orig, "-")), "aocup overlay manifest line");
-        need(romfs_path_valid_relative(name), "aocup overlay path");
+        size_t len = strlen(line);
+        if (len == sizeof line - 1 && line[len - 1] != '\n') {
+            int ch = fgetc(m);
+            if (ch != EOF && ch != '\n') { fclose(m); runtime_fail("aocup overlay manifest line too long"); }
+        }
+        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+        if (!len || line[0] == '#') continue;
+        const char *name = NULL, *sha = NULL, *orig = NULL; uint64_t size = 0;
+        if (!parse_manifest_line(line, &name, &size, &sha, &orig)) { fclose(m); runtime_fail("aocup overlay manifest line"); }
+        if (!romfs_path_valid_relative(name)) { fclose(m); runtime_fail("aocup overlay path"); }
         uint64_t i = lower(v, name);
         if (i >= v->file_count || strcmp(entry_name(v, entry(v, i)), name)) continue;
-        if (aocup_protected(name)) {
+        if (bw2_overlay_protected(name)) {
             fprintf(stderr, AOC_TAG "aocup overlay: skipping protected NS2 file %s\n", name);
             skipped++; continue;
         }
         char file[8200]; need(snprintf(file, sizeof file, "%s/%s", dir, name) < (int)sizeof file, "aocup overlay file path");
         struct stat st; int fd = overlay_file_check(file, size, &st);
         sha_overlay_file(fd, size, sha, name); close(fd);
-        if (v->noverlay == v->overlay_cap) {
-            v->overlay_cap = v->overlay_cap ? v->overlay_cap * 2 : 16;
-            v->overlays = realloc(v->overlays, v->overlay_cap * sizeof *v->overlays);
-            need(v->overlays != NULL, "aocup overlay table");
+        if (nov == cap) {
+            cap = cap ? cap * 2 : 16;
+            ov = realloc(ov, cap * sizeof *ov);
+            need(ov != NULL, "aocup overlay table");
         }
         char *copy = strdup(file); need(copy != NULL, "aocup overlay path copy");
-        v->overlays[v->noverlay++] = (AocOverlay){i, (uint64_t)size, copy, st.st_dev, st.st_ino, st.st_mtimespec};
+        ov[nov++] = (AocOverlay){i, size, copy, st.st_dev, st.st_ino, st.st_mtimespec};
     }
+    int read_err = ferror(m);
     fclose(m);
-    if (v->noverlay) {
-        qsort(v->overlays, v->noverlay, sizeof *v->overlays, aocup_overlay_order);
-        for (size_t k = 1; k < v->noverlay; k++)
-            if (v->overlays[k].index == v->overlays[k - 1].index)
-                overlay_same_file_fail(entry_name(v, entry(v, v->overlays[k].index)), v->overlays[k - 1].path, v->overlays[k].path);
+    need(!read_err, "aocup overlay manifest read error");
+    if (nov) {
+        qsort(ov, nov, sizeof *ov, aocup_overlay_order);
+        for (size_t k = 1; k < nov; k++)
+            if (ov[k].index == ov[k - 1].index)
+                overlay_same_file_fail(entry_name(v, entry(v, ov[k].index)), ov[k - 1].path, ov[k].path);
     }
-    if (v->noverlay || skipped)
-        fprintf(stderr, AOC_TAG "aocup overlay: %zu files from %s (%zu protected skipped)\n", v->noverlay, dir, skipped);
+    v->overlays = ov; v->noverlay = nov; v->overlay_cap = cap;
+    if (nov || skipped)
+        fprintf(stderr, AOC_TAG "aocup overlay: %zu files from %s (%zu protected skipped)\n", nov, dir, skipped);
     start_notice_off();
 }
 #endif
@@ -240,7 +264,9 @@ static void verify_image(Vol *v, const char *dir) {
     if (out >= 0) { int ok = write(out, &want, sizeof want) == (ssize_t)sizeof want && fsync(out) == 0; close(out); if (!ok || rename(tmp, path) != 0) unlink(tmp); }
 }
 static void vol_load(Vol *v) {
-    if (v->loaded) return;
+    if (atomic_load_explicit(&v->loaded, memory_order_acquire)) return;
+    pthread_mutex_lock(&v->load_lock);
+    if (atomic_load_explicit(&v->loaded, memory_order_acquire)) { pthread_mutex_unlock(&v->load_lock); return; }
     need(present(v), "add-on content not extracted");
     char dir[4096], path[4200]; vol_dir(v, dir, sizeof dir);
     need(snprintf(path, sizeof path, "%s/runtime-index.bin", dir) < (int)sizeof path, "add-on content index path");
@@ -262,7 +288,8 @@ static void vol_load(Vol *v) {
 #ifdef GAME_BOTW2
     if (v->index == 3) aocup_overlay_load(v);
 #endif
-    v->loaded = 1;
+    atomic_store_explicit(&v->loaded, 1, memory_order_release);
+    pthread_mutex_unlock(&v->load_lock);
     fprintf(stderr, AOC_TAG "add-on content %d ready: %llu files, %llu bytes\n", v->index, (unsigned long long)v->file_count, (unsigned long long)v->image_size);
 }
 /* nn::aoc */
@@ -298,19 +325,39 @@ unsigned runtime_aoc_mount(const char *name, int index, void *cache, uint64_t si
 }
 static Vol *vol_of_path(const char *path, const char **rel) {
     if (!path) return NULL;
-    for (int i = 0; i < AOC_MAX; i++) { Vol *v = &vols[i]; if (!v->loaded || !*v->mount) continue;
-        size_t n = strlen(v->mount); if (strncmp(path, v->mount, n) || path[n] != ':') continue;
-        if (rel) *rel = romfs_path_relative(v->mount, path); return v; }
-    return NULL;
+    Vol *found = NULL; char mname[32] = "";
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < AOC_MAX; i++) {
+        Vol *v = &vols[i];
+        if (!atomic_load_explicit(&v->loaded, memory_order_acquire) || !v->mount[0]) continue;
+        size_t n = strlen(v->mount);
+        if (strncmp(path, v->mount, n) || path[n] != ':') continue;
+        memcpy(mname, v->mount, n + 1); found = v; break;
+    }
+    pthread_mutex_unlock(&lock);
+    if (found && rel) *rel = romfs_path_relative(mname, path);
+    return found;
 }
 int runtime_aoc_owns(const char *path) { return vol_of_path(path, NULL) != NULL; }
 int runtime_aoc_owns_name(const char *name) {
-    if (!name) return 0;
-    for (int i = 0; i < AOC_MAX; i++) if (vols[i].loaded && *vols[i].mount && !strcmp(vols[i].mount, name)) return 1;
-    return 0;
+    if (!name || !*name) return 0;
+    int own = 0;
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < AOC_MAX; i++)
+        if (atomic_load_explicit(&vols[i].loaded, memory_order_acquire) && vols[i].mount[0] && !strcmp(vols[i].mount, name)) { own = 1; break; }
+    pthread_mutex_unlock(&lock);
+    return own;
 }
 void runtime_aoc_unmount(const char *name) {
-    for (int i = 0; i < AOC_MAX; i++) if (vols[i].loaded && !strcmp(vols[i].mount, name)) { pthread_mutex_lock(&lock); vols[i].mount[0] = 0; pthread_mutex_unlock(&lock); fprintf(stderr, AOC_TAG "fs unmount %s (add-on content %d)\n", name, vols[i].index); }
+    if (!name || !*name) return;
+    int unmounted[AOC_MAX], count = 0;
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < AOC_MAX; i++)
+        if (atomic_load_explicit(&vols[i].loaded, memory_order_acquire) && vols[i].mount[0] && !strcmp(vols[i].mount, name)) {
+            vols[i].mount[0] = 0; unmounted[count++] = vols[i].index;
+        }
+    pthread_mutex_unlock(&lock);
+    for (int i = 0; i < count; i++) fprintf(stderr, AOC_TAG "fs unmount %s (add-on content %d)\n", name, unmounted[i]);
 }
 /* TOTK_AOC_TRACE=1: which files of the packs the game opens (the first 256, and every file it asks for that is not there). */
 static void trace_open(const char *path, int found, int overlay) {
@@ -324,7 +371,7 @@ unsigned runtime_aoc_open(uint64_t *out, const char *path, int mode) {
     if (!v || !p) return NOT_FOUND;
     uint64_t i = lower(v, p); int found = i < v->file_count && !strcmp(p, entry_name(v, entry(v, i)));
 #ifdef GAME_BOTW2
-    uint32_t ov = found ? aocup_overlay_slot(v, i) : 0; int fd = -1;
+    uint32_t ov = found ? aocup_overlay_slot(v, i) : 0; AocFile *ofile = NULL;
 #else
     uint32_t ov = 0;
 #endif
@@ -333,7 +380,7 @@ unsigned runtime_aoc_open(uint64_t *out, const char *path, int mode) {
 #ifdef GAME_BOTW2
     if (ov) {
         const AocOverlay *o = &v->overlays[ov - 1];
-        fd = open(o->path, O_RDONLY | O_CLOEXEC);
+        int fd = open(o->path, O_RDONLY | O_CLOEXEC);
         struct stat st;
         if (fd < 0 || fstat(fd, &st) != 0 || (uint64_t)st.st_size != o->size || st.st_dev != o->dev || st.st_ino != o->ino ||
             st.st_mtimespec.tv_sec != o->mtime.tv_sec || st.st_mtimespec.tv_nsec != o->mtime.tv_nsec) {
@@ -341,62 +388,91 @@ unsigned runtime_aoc_open(uint64_t *out, const char *path, int mode) {
             fprintf(stderr, AOC_TAG "aocup overlay: %s is missing or changed since the start check\n", o->path);
             runtime_fail("aocup overlay file changed while the game ran (restart the game)");
         }
+        ofile = malloc(sizeof *ofile);
+        if (!ofile) { close(fd); runtime_fail("aocup overlay file allocation"); }
+        ofile->fd = fd; atomic_init(&ofile->refs, 1);
     }
 #endif
     pthread_mutex_lock(&lock);
     for (unsigned j = 1; j < AOC_NH; j++) if (!handles[j].entry) {
         handles[j].vol = (uint8_t)(v - vols); handles[j].entry = i + 1;
 #ifdef GAME_BOTW2
-        handles[j].ovl = ov; handles[j].fd = fd;
+        handles[j].ovl = ov; handles[j].file = ofile;
 #endif
         *out = AOC_HANDLE_BASE + j; pthread_mutex_unlock(&lock); return 0;
     }
     pthread_mutex_unlock(&lock);
 #ifdef GAME_BOTW2
-    if (fd >= 0) close(fd);
+    aoc_file_put(ofile);
 #endif
     runtime_fail("add-on content file handle table full"); return INVALID;
 }
 int runtime_aoc_handle(uint64_t h) { return h > AOC_HANDLE_BASE && h < AOC_HANDLE_BASE + AOC_NH; }
-static int handle_entry(uint64_t h, Vol **v, Entry *e, uint32_t *ovl, int *ofd) {
+#ifdef GAME_BOTW2
+static int handle_entry(uint64_t h, Vol **v, Entry *e, uint32_t *ovl, AocFile **ofile) {
     if (!runtime_aoc_handle(h)) return 0;
     uint64_t j = h - AOC_HANDLE_BASE;
     pthread_mutex_lock(&lock);
     uint64_t i = handles[j].entry; uint8_t vi = handles[j].vol;
-#ifdef GAME_BOTW2
-    if (ovl) *ovl = handles[j].ovl;
-    if (ofd) *ofd = handles[j].fd;
-#else
-    if (ovl) *ovl = 0;
-    if (ofd) *ofd = -1;
-#endif
+    uint32_t ov = i ? handles[j].ovl : 0;
+    AocFile *f = (i && ov) ? handles[j].file : NULL;
+    if (f && ofile) atomic_fetch_add_explicit(&f->refs, 1, memory_order_relaxed);
     pthread_mutex_unlock(&lock);
     if (!i) return 0;
+    if (ovl) *ovl = ov;
+    if (ofile) *ofile = f;
     *v = &vols[vi]; *e = entry(*v, i - 1); return 1;
 }
-unsigned runtime_aoc_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uint64_t size) {
-    Vol *v; Entry e; uint32_t ov = 0; int ofd = -1;
-    if (!out || offset < 0 || !handle_entry(h, &v, &e, &ov, &ofd)) return INVALID;
-    int rfd = v->image_fd; uint64_t base = e.offset, fsize = e.size;
-#ifdef GAME_BOTW2
-    if (ov) { rfd = ofd; base = 0; fsize = v->overlays[ov - 1].size; }
 #else
-    (void)ov; (void)ofd;
+static int handle_entry(uint64_t h, Vol **v, Entry *e) {
+    if (!runtime_aoc_handle(h)) return 0;
+    pthread_mutex_lock(&lock); uint64_t i = handles[h - AOC_HANDLE_BASE].entry; uint8_t vi = handles[h - AOC_HANDLE_BASE].vol; pthread_mutex_unlock(&lock);
+    if (!i) return 0; *v = &vols[vi]; *e = entry(*v, i - 1); return 1;
+}
 #endif
+unsigned runtime_aoc_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uint64_t size) {
+    Vol *v; Entry e;
+#ifdef GAME_BOTW2
+    uint32_t ov = 0; AocFile *ofile = NULL;
+    if (!out || offset < 0 || !handle_entry(h, &v, &e, &ov, &ofile)) return INVALID;
+    int rfd = v->image_fd; uint64_t base = e.offset, fsize = e.size;
+    if (ov) {
+        if (!ofile) return INVALID;
+        rfd = ofile->fd; base = 0; fsize = v->overlays[ov - 1].size;
+    }
+    if ((uint64_t)offset > fsize || (!buffer && size)) { aoc_file_put(ofile); return INVALID; }
+#ifdef AOC_TEST_BEFORE_PREAD
+    if (ov) AOC_TEST_BEFORE_PREAD(rfd);
+#endif
+#else
+    if (!out || offset < 0 || !handle_entry(h, &v, &e)) return INVALID;
+    int rfd = v->image_fd; uint64_t base = e.offset, fsize = e.size;
     if ((uint64_t)offset > fsize || (!buffer && size)) return INVALID;
+#endif
     uint64_t n = size; if (n > fsize - (uint64_t)offset) n = fsize - (uint64_t)offset; uint64_t done = 0;
     dm_guest_write_prepare(buffer, (size_t)n);
     while (done < n) { size_t chunk = (size_t)(n - done); if (chunk > 8 << 20) chunk = 8 << 20;
-        ssize_t r = pread(rfd, (uint8_t *)buffer + done, chunk, (off_t)(base + (uint64_t)offset + done)); if (r <= 0) runtime_fail("add-on content read failure"); done += (uint64_t)r; }
+        ssize_t r = pread(rfd, (uint8_t *)buffer + done, chunk, (off_t)(base + (uint64_t)offset + done));
+        if (r <= 0) {
+#ifdef GAME_BOTW2
+            aoc_file_put(ofile);
+#endif
+            runtime_fail("add-on content read failure");
+        }
+        done += (uint64_t)r; }
+#ifdef GAME_BOTW2
+    aoc_file_put(ofile);
+#endif
     *out = done; return 0;
 }
 unsigned runtime_aoc_size(int64_t *out, uint64_t h) {
-    Vol *v; Entry e; uint32_t ov = 0;
-    if (!out || !handle_entry(h, &v, &e, &ov, NULL)) return INVALID;
+    Vol *v; Entry e;
 #ifdef GAME_BOTW2
+    uint32_t ov = 0;
+    if (!out || !handle_entry(h, &v, &e, &ov, NULL)) return INVALID;
     if (ov) { *out = (int64_t)v->overlays[ov - 1].size; return 0; }
 #else
-    (void)ov;
+    if (!out || !handle_entry(h, &v, &e)) return INVALID;
 #endif
     *out = (int64_t)e.size; return 0;
 }
@@ -404,18 +480,18 @@ void runtime_aoc_close(uint64_t h) {   /* the check and the release under one lo
     if (!runtime_aoc_handle(h)) handle_close_fail("close invalid add-on content handle", h, NULL, 0);
     uint64_t j = h - AOC_HANDLE_BASE; pthread_mutex_lock(&lock);
     if (!handles[j].entry) {
-        const Vol *v = &vols[handles[j].last_vol]; uint64_t last = handles[j].last, closer = handles[j].closer; pthread_mutex_unlock(&lock);
+        Vol *v = &vols[handles[j].last_vol]; uint64_t last = handles[j].last, closer = handles[j].closer; pthread_mutex_unlock(&lock);
         handle_close_fail("close invalid add-on content handle", h,
-                          !last ? "" : v->loaded && last - 1 < v->file_count ? entry_name(v, entry(v, last - 1)) : "a file of add-on content", closer);
+                          !last ? "" : atomic_load_explicit(&v->loaded, memory_order_acquire) && last - 1 < v->file_count ? entry_name(v, entry(v, last - 1)) : "a file of add-on content", closer);
     }
 #ifdef GAME_BOTW2
-    int fd = handles[j].ovl ? handles[j].fd : -1;
-    handles[j].ovl = 0; handles[j].fd = -1;
+    AocFile *f = handles[j].ovl ? handles[j].file : NULL;
+    handles[j].ovl = 0; handles[j].file = NULL;
 #endif
     handles[j].last = handles[j].entry; handles[j].last_vol = handles[j].vol; handles[j].entry = 0; handles[j].closer = handle_thread();
     pthread_mutex_unlock(&lock);
 #ifdef GAME_BOTW2
-    if (fd >= 0) close(fd);
+    aoc_file_put(f);
 #endif
 }
 unsigned runtime_aoc_entry_type(int *out, const char *path) {

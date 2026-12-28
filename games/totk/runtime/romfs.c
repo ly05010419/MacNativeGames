@@ -10,6 +10,9 @@
 #include "romfs_path.h"
 #include "romfs_mounts.h"
 #include "romfs_heap.h"
+#ifdef GAME_BOTW2
+#include "bw2_overlay_guard.h"
+#endif
 #include <CommonCrypto/CommonDigest.h>
 #include <TargetConditionals.h>
 #include <fcntl.h>
@@ -275,7 +278,11 @@ static void overlay_load(const char *dir,int required,int mods) {
  while(fgets(line,sizeof(line),m)){
   if(line[0]=='#'||line[0]=='\n')continue;char name[4096],sha[65],orig[65];unsigned long long size=0;
   need(sscanf(line,"%4095[^\t]\t%llu\t%64[0-9a-f]\t%64[0-9a-f-]",name,&size,sha,orig)==4&&strlen(sha)==64&&(strlen(orig)==64||!strcmp(orig,"-")),"RomFS overlay manifest line");
-  need(path_ok(name),"RomFS overlay path");uint64_t i=lower(name);int known=i<file_count&&!strcmp(entry_name(entry(i)),name),add=!strcmp(orig,"-");
+  need(path_ok(name),"RomFS overlay path");
+#ifdef GAME_BOTW2
+  if(mods&&bw2_overlay_protected(name)){fprintf(stderr,"[totk] RomFS overlay: skipping protected NS2 file %s\n",name);continue;}
+#endif
+  uint64_t i=lower(name);int known=i<file_count&&!strcmp(entry_name(entry(i)),name),add=!strcmp(orig,"-");
   if(!known&&!add){fprintf(stderr,"[totk] RomFS overlay: %s/manifest.tsv names %s, which the RomFS lacks; a new file has \"-\" as its original's SHA-256\n",dir,name);runtime_fail("RomFS overlay names a file the RomFS lacks");}
   if(known&&add){fprintf(stderr,"[totk] RomFS overlay: %s/manifest.tsv adds %s, which the RomFS already has; give its original's SHA-256\n",dir,name);runtime_fail("RomFS overlay adds a file the RomFS already has");}
   size_t over=SIZE_MAX;if(mods&&known)for(size_t k=0;k<first;k++)if(overlays[k].index==i&&(k<pack_files||!strcmp(overlays[k].sha,orig))){over=k;break;}
