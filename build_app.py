@@ -52,7 +52,7 @@ import os, sys
 # No bytecode from this command or from any Python it starts: a work folder's environment can run the Python inside the
 # signed MNG Launcher.app, and a .pyc file written there breaks the app's seal (tests/test_python_no_bytecode.py).
 sys.dont_write_bytecode, os.environ['PYTHONDONTWRITEBYTECODE'] = True, '1'
-import argparse, concurrent.futures, contextlib, ctypes, errno, glob, hashlib, itertools, json, platform, plistlib, shutil, struct, subprocess, threading, time, traceback
+import argparse, concurrent.futures, contextlib, ctypes, errno, glob, hashlib, itertools, json, platform, plistlib, shutil, stat, struct, subprocess, threading, time, traceback
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent
@@ -1647,13 +1647,33 @@ def variant_folder(game):
     return Path.home()/'Library/Application Support/MacNativeGames'/APPS[game][2]/'shader-cache/rt-totk-native-v9-unverified/variants'
 
 
+def variant_sources_in(folder):
+    """Recorded variant sources in `folder` whose name is their SHA-256 (non-regular entries and mismatches left out)."""
+    folder = Path(folder)
+    try:
+        entries = sorted(folder.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    out = []
+    for p in entries:
+        if p.suffix != '.metal' or len(p.stem) != 64:
+            continue
+        try:
+            if not stat.S_ISREG(p.stat().st_mode):
+                continue
+            digest = sha256(p)
+        except FileNotFoundError:
+            continue
+        if digest == p.stem:
+            out.append(p)
+    return out
+
+
 def variant_sources(game):
     """The recorded variant sources whose name is their SHA-256 (anything else is left out). Compiled ahead with the
     startup shaders, they are loaded by the game instead of compiled when a draw first needs them: 80-225 ms each on the
     submit thread with a cold Metal cache, and most of those draws cannot be deferred (2026-10-22)."""
-    folder = variant_folder(game)
-    found = sorted(folder.glob('*.metal')) if folder.is_dir() else []
-    return [p for p in found if len(p.stem) == 64 and sha256(p) == p.stem]
+    return variant_sources_in(variant_folder(game))
 
 
 NO_METAL_COMPILER = ('no Metal shader compiler was found: it comes with an Xcode\'s Metal toolchain (Xcode > Settings > '
@@ -1741,7 +1761,25 @@ def step_shader_libs(tree, logs, *, version='v0', required=False, seed=None, pat
         digest = seed_sha256(src.parent, src.name, known)
         if not (libs/f'{digest}.metallib').is_file():
             todo.setdefault(digest, src)
-    variants = [] if ns2_game(version) or not patched_variants else variant_sources('botw' if version.startswith('botw') else 'totk')   # patched variants: TOTK / BotW only
+    variants = []
+    if patched_variants:
+        ns2 = ns2_game(version)
+        if ns2:
+            if version not in APPS:
+                raise BuildError(f'unknown Switch 2 game version for patched variants: {version}')
+            game = version
+        else:
+            game = 'botw' if version.startswith('botw') else 'totk'
+        seen = {}
+        for src in variant_sources(game):
+            seen.setdefault(src.stem, src)
+        if ns2:
+            # build_app.py runs mac_pipelines after step_shader_libs, so a clean first build records patched variants
+            # into build/mac-pipelines/<version>/cache/variants (nvn_mtl.m variant_record), and the next build or
+            # update (update_runtime.py --shader-libs / --seed) precompiles them into ShaderData-<version>.bundle here.
+            for src in variant_sources_in(tree/f'build/mac-pipelines/{version}/cache/variants'):
+                seen.setdefault(src.stem, src)
+        variants = sorted(seen.values(), key=lambda p: p.stem)
     for src in variants:
         if not (libs/f'{src.stem}.metallib').is_file():
             todo.setdefault(src.stem, src)
