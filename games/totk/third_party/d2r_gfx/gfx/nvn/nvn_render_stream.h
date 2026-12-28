@@ -39,7 +39,7 @@ static _Atomic uint64_t g_rs_spin_flag;   // "flag rs_spin_us <µs>": set while 
 static uint64_t rs_spin_ns(void) {
     uint64_t f = atomic_load_explicit(&g_rs_spin_flag, memory_order_relaxed); if (f) return f;
     static uint64_t v;
-#if defined(GAME_OOT) || defined(GAME_BOTW) || !defined(GAME_NS2)   /* !GAME_NS2 and not Breath of the Wild: Tears of the Kingdom */
+#if defined(GAME_OOT) || defined(GAME_BOTW) || defined(GAME_TOTK2) || !defined(GAME_NS2)   /* !GAME_NS2 and not Breath of the Wild: Tears of the Kingdom */
     /* Ocarina (2026-11-08): 200 us kept B on a P-core 77% of the frame; 20 us -> 48%, fps unchanged (cp1 52.4 vs j22 52.6).
        Breath of the Wild 1.9.0 (2026-11-14, M4 Max, Kakariko standing still, about 105 fps, no frame interpolation): B in
        this wait 62% -> 51% of its samples, package CPU power about 10.7 -> 10.3 W (powermetrics), frame p50 9.5 -> 9.25 ms. */
@@ -53,6 +53,13 @@ static uint64_t rs_spin_ns(void) {
        over 8 pairs (95 % intervals), GPU time unchanged; 3840x2160 (GPU-bound, about 45 fps) frame unchanged, process CPU
        about -2 points, the same in separate runs of the recorded Kakariko route (two each way, TOTK_RS_SPIN_US=5 or not).
        Not measured on 1.6.0 (20 us there) nor on an iPhone or iPad (the render stream is off there by default). */
+    enum { RS_SPIN_DEFAULT_US = 5 };
+#elif defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+    /* Tears of the Kingdom NS2 Edition on the Mac (Apple M4, 2048x1152 unlocked visible, 8x30 s ABBABAAB,
+       TOTK_RS_SPIN_US=5 vs 20, n = 10,504 / 10,324 frames): Time Profiler had rs_worker spinning empty at 9.83 % of
+       process CPU (62.1 % of the encode thread); 5 us lowered process CPU 316.6 -> 312.8 % (-3.8 points, proc_cpu_ms
+       38.17 -> 37.85 ms) with frame p50 (11.841 -> 11.872 ms, +0.26 %), p95 (13.290 -> 13.260 ms, -0.23 %) and GPU
+       p50 (-0.32 %) unchanged. Switch 1 1.4.3 and iOS keep 20 us (the render stream is off on iOS by default). */
     enum { RS_SPIN_DEFAULT_US = 5 };
 #else
     /* Tears of the Kingdom 1.4.3 (2026-11-24, M6, field at the save, about 1,910 draws a frame, 15 s each at one place,
