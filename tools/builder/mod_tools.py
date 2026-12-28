@@ -168,11 +168,28 @@ def code_check(repo, version, exefs):
     return 'ok' if all(i[:32] == key for i in named) else 'other_build'
 
 
-def top_folders(repo, app, version):
-    """The app RomFS's top-level folder names (S5.4 C1: what a flat RomFS mod may hold), from its index."""
+def _aocup_index(app, version):
+    """The Upgrade Pack's index for bw2 (extracted/bw2/aoc/3/runtime-index.bin), or None."""
+    if version != 'bw2':
+        return None
+    path = Path(app) / 'Contents/Resources/totk/extracted' / version / 'aoc/3/runtime-index.bin'
+    return path if path.is_file() else None
+
+
+def _all_names(repo, app, version):
+    """Every path known to the app's read-only volumes (base RomFS plus bw2's aocup: Upgrade Pack)."""
     manifest_tool, _ = tools(repo, version)
     index = _app_romfs(app, version) / 'runtime-index.bin'
-    return {name.split('/', 1)[0] for name in manifest_tool.read_index(index)} if index.is_file() else set()
+    names = set(manifest_tool.read_index(index)) if index.is_file() else set()
+    aocup = _aocup_index(app, version)
+    if aocup is not None:
+        names |= set(manifest_tool.read_index(aocup))
+    return names
+
+
+def top_folders(repo, app, version):
+    """The app RomFS's top-level folder names (S5.4 C1: what a flat RomFS mod may hold), from its index."""
+    return {name.split('/', 1)[0] for name in _all_names(repo, app, version)}
 
 
 def _app_romfs(app, version):
@@ -266,7 +283,7 @@ def game_spelling(repo, app, version, mod_romfs):
     two files differing only in case (Tears of the Kingdom 1.4.3: 0 of 304,243; such a name is left as it is). The
     (old, new) paths renamed."""
     mod_romfs = Path(mod_romfs)
-    index = tools(repo, version)[0].read_index(_app_romfs(app, version) / 'runtime-index.bin')
+    index = _all_names(repo, app, version)
     folded = {}
     for name in index:
         folded.setdefault(name.lower(), []).append(name)
@@ -302,9 +319,19 @@ def validate(repo, app, version, mod_dir):
         return Validation(False, 'no_app_romfs', code=code, rules=RULES)
     found = _found(repo, app, version, romfs)
     # the heap table a mod changes counts as a file it replaces: the game loads its sizes (make_mod_manifest heap_tables)
-    added, replaced = len(found.added), len(found.lines) - len(found.added) + bool(getattr(found, 'heap', None))
-    taken, misspelt = tuple(sorted(found.taken)), tuple(name for name, _ in found.misspelt)
-    names = tools(repo, version)[0].read_index(index)
+    manifest_tool = tools(repo, version)[0]
+    names = manifest_tool.read_index(index)
+    aocup = _aocup_index(app, version)
+    aocup_names = set(manifest_tool.read_index(aocup)) if aocup is not None else set()
+    aocup_folded = {}
+    for p in aocup_names:
+        aocup_folded.setdefault(p.lower(), []).append(p)
+    aocup_replaced = sum(1 for p in found.added if p in aocup_names)
+    aocup_misspelt = [p for p in found.added if p not in aocup_names and p.lower() in aocup_folded]
+    added = len(found.added) - aocup_replaced - len(aocup_misspelt)
+    replaced = len(found.lines) - len(found.added) + aocup_replaced + bool(getattr(found, 'heap', None))
+    taken = tuple(sorted(found.taken))
+    misspelt = tuple(name for name, _ in found.misspelt) + tuple(aocup_misspelt)
     versions, ignored = other_versions(romfs, names)
     unread = tuple(unread_on(version, names, (line.split('\t', 1)[0] for line in found.lines
                                               if line.split('\t', 1)[0] not in found.added)))

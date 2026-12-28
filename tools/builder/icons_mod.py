@@ -30,7 +30,7 @@ BOTW_SCRIPT = Path(__file__).resolve().parents[2] / 'games/totk/scripts/make_bot
 
 
 def botw(version):
-    return version.startswith('botw')
+    return version.startswith('botw') or version == 'bw2'
 
 
 class BuildError(Exception):
@@ -99,6 +99,8 @@ def status(library, current):
 def build(repo, app, version, library, inputs, builder_dir, cancel=None, style='xbox'):
     """The made mod's folder (<library>/.icons-build, holding romfs/); BuildError with the step that failed. style: the
     Breath of the Wild icons, xbox or playstation (make_botw_button_icons.py --style)."""
+    if version == 'bw2':
+        raise BuildError('unsupported', 'button icon generation is not supported for bw2 yet')
     work = library.root / '.icons-build'
     shutil.rmtree(work, ignore_errors=True)
     romfs = work / 'romfs'

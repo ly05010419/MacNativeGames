@@ -101,8 +101,11 @@ def add(runner, repo, app, version, library, source, name=None, cancel=None, pic
                 library.state['notes'][mod_id].append('case_fixed')   # as the console's SD card reads it
             if candidate.romfs and botw:                       # merged with the player's files, as a package is
                 shutil.rmtree(merged, ignore_errors=True)
-                library.state['notes'][mod_id].append(mod_botw.import_plain(repo, app, version, library.path(mod_id),
-                                                                             merged))
+                try:
+                    note = mod_botw.import_plain(repo, app, version, library.path(mod_id), merged)
+                except mod_botw.MergeFailed as e:
+                    raise mod_find.Refused('bnp_failed', str(e)) from None
+                library.state['notes'][mod_id].append(note)
             if candidate.romfs and mod_tkmm.supported(version) and not packages:      # read as TKMM imports it
                 shutil.rmtree(merged, ignore_errors=True)
                 note = mod_tkmm.import_plain(repo, app, version, library.path(mod_id), merged, library.root / mod_tkmm.CACHE)
