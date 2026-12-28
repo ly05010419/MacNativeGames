@@ -44,7 +44,6 @@ oot/ios/tools/device_pipelines.py
 oot/ios/tools/install_device.py
 oot/scripts/extract_app_icon.py
 oot/scripts/extract_shared_fonts.py
-oot/scripts/install_texture_pack.py
 oot/scripts/locate_shaders.py
 oot/scripts/prepare_modules.py
 oot/third_party/d2r/equiv.py
@@ -82,7 +81,6 @@ tomodachi/tools/rewrite_modules.py
 tomodachi/tools/runtime_preflight.py
 totk/ios/tools/device_pipelines.py
 totk/ios/tools/install_device.py
-totk/scripts/install_texture_pack.py
 totk/scripts/locate_shaders.py
 totk/third_party/d2r/equiv.py
 totk/third_party/d2r/structck.py

@@ -70,7 +70,7 @@ def app_image_dir(app, version):
         info = {}
     chosen = subprocess.run(['defaults', 'read', info['CFBundleIdentifier'], f'MNGGameDataFolder.{version}'], capture_output=True,
                             text=True).stdout.strip() if info.get('CFBundleIdentifier') else ''
-    game = 'BotW' if version.startswith('botw') else 'TOTK'
+    game = 'BotW' if version.startswith('botw') else 'TOTK2' if version == 'tk2' else 'TOTK'
     folders = [Path(f) for f in (chosen, info.get('MNGGameDataFolder')) if f]
     folders.append(Path.home()/f'Library/Application Support/MacNativeGames/{game}/GameData')
     places = [place for folder in folders for place in (folder/version, folder)]
@@ -362,11 +362,13 @@ PACK_HEAP = 'heap'                       # in PACK_FOLDER: the folders of HEAP_F
 def installed_pack(version):
     """The folder of the texture pack the player installed (scripts/install_texture_pack.py), from PACK_PATH as
     runtime/romfs.c reads it (runtime_texture_pack_path); None when there is none, and for a game without that option
-    (runtime_texture_pack_choice: Tears of the Kingdom has it). Its disk may be disconnected: pack_is_there."""
-    if version not in VERSIONS:
+    (runtime_texture_pack_choice: Tears of the Kingdom and its Switch 2 Edition have it). Its disk may be disconnected:
+    pack_is_there."""
+    if version not in (*VERSIONS, 'tk2'):
         return None
+    game = 'TOTK2' if version == 'tk2' else 'TOTK'
     try:
-        pack = Path((Path.home()/'Library/Application Support/MacNativeGames/TOTK'/PACK_PATH).read_text().strip())
+        pack = Path((Path.home()/'Library/Application Support/MacNativeGames'/game/PACK_PATH).read_text().strip())
     except (OSError, UnicodeDecodeError):
         return None
     return pack if pack.is_absolute() else None
