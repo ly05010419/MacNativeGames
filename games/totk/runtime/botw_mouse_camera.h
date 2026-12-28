@@ -52,6 +52,15 @@ _Static_assert(MOUSE_CAMERA_PAGE_OFFSET >= BOTW_PHYS_TICK_TABLE + BOTW_PHYS_WORL
                "mouse camera must have its own space after the Havok deactivation table");
 _Static_assert(MOUSE_CAMERA_PAGE_OFFSET + sizeof(BotwMouseCameraPage) <= 0x1000,
                "mouse camera fields must precede the font table");
+#elif defined(GAME_BOTW2)
+enum {
+    MOUSE_CAMERA_PAUSE_STATE = 0x1f01b44u,
+    BW2_MOUSE_CAMERA_VENEER_WORDS = 84,   /* 10 + 9 + 3*11 + 2*10 + 2*6 = 84 words (336 bytes) */
+};
+_Static_assert(MOUSE_CAMERA_PAGE_OFFSET >= 0x100,
+               "bw2 mouse camera must sit at data_page + 0x100 or higher (after FOV +0x48 and phys_tick +0x80..0xff)");
+_Static_assert(MOUSE_CAMERA_PAGE_OFFSET + sizeof(BotwMouseCameraPage) <= 0x4000,
+               "bw2 mouse camera fields must fit within the 16 KiB data page");
 #endif
 
 /* Weak fallbacks so standalone patch probes link without gamepad.m, threads.c, or hle_stack.c;
@@ -266,5 +275,157 @@ static void botw_mouse_camera_install(Module *m) {
         at += sizeof reverse;
     }
     fprintf(stderr, "[botw] direct mouse camera installed (TOTK_MOUSE_DIRECT=0: stick input)\n");
+}
+#elif defined(GAME_BOTW2)
+/* Breath of the Wild NS2 (1.9.0 Switch 2 Edition) direct mouse camera:
+   Counterparts of all 15 BotW 1.9.0 text sites + BSS pause state (verified against unmodified bw2 main.elf):
+   - VFR::calc (main+0x13cc998): call host after ratio (+0x3c) is stored; original ldr w8, [x19, #0xa8]
+   - Camera stick input (main+0x09ff660): entry has pacibsp before sub sp, #0x30 / str d8, [sp, #0x10]
+   - Chase / shield-surfing / wakeboarding pitch (main+0x088a350, 0x08b039c, 0x08b8188): fnmul s2, s0, s0
+   - Bow / scope and held-item aiming (main+0x0885b1c, 0x0887b9c): horizontal scales at [x19, #0x2d0] / #0x2c0
+   - Axis inversion getters (main+0x09bc7bc, 0x09bc7d4 -> 0x09db650, 0x09db670): record reverse_x / reverse_y
+   - BSS pause state (main+0x1f01b44): active pause bitmask read by isPaused (main+0x09eca74) */
+static void bw2_patch_mouse_camera(Module *m, uint64_t page, uint64_t stub) {
+    if (bw2_off("TOTK_MOUSE_DIRECT")) {
+        fprintf(stderr, "[totk] " EDITION_NAME ": direct mouse camera off (TOTK_MOUSE_DIRECT=0): stick input\n");
+        return;
+    }
+    enum {
+        BW2_MC_FRAME = 0x13cc998u,
+        BW2_MC_STICK = 0x09ff660u,
+        BW2_MC_CHASE = 0x088a350u,
+        BW2_MC_SURF = 0x08b039cu,
+        BW2_MC_WAKEBOARD = 0x08b8188u,
+        BW2_MC_AIM = 0x0885b1cu,
+        BW2_MC_ITEM = 0x0887b9cu,
+        BW2_MC_REVERSE_X = 0x09bc7bcu,
+        BW2_MC_REVERSE_Y = 0x09bc7d4u,
+        BW2_MC_GETTER_X = 0x09db650u,
+        BW2_MC_GETTER_Y = 0x09db670u,
+    };
+    const uint64_t v_frame = stub;
+    const uint64_t v_stick = v_frame + 10 * 4;
+    const uint64_t v_chase = v_stick + 9 * 4;
+    const uint64_t v_surf = v_chase + 11 * 4;
+    const uint64_t v_wake = v_surf + 11 * 4;
+    const uint64_t v_aim = v_wake + 11 * 4;
+    const uint64_t v_item = v_aim + 10 * 4;
+    const uint64_t v_rev_x = v_item + 10 * 4;
+    const uint64_t v_rev_y = v_rev_x + 6 * 4;
+
+    const EditionWord words[] = {
+        {BW2_MC_FRAME,      0xb940aa68u /* ldr w8, [x19, #0xa8] */,     edition_branch(BW2_MC_FRAME, v_frame)},
+        {BW2_MC_STICK,      0xd503237fu /* pacibsp */,                  edition_branch(BW2_MC_STICK, v_stick)},
+        {0x09ff664u,        0xd100c3ffu /* sub sp, sp, #0x30 */,        0xd100c3ffu},
+        {0x09ff668u,        0xfd000be8u /* str d8, [sp, #0x10] */,      0xfd000be8u},
+        {0x088a34cu,        0x1e200801u /* fmul s1, s0, s0 */,          0x1e200801u},
+        {BW2_MC_CHASE,      0x1e208802u /* fnmul s2, s0, s0 */,         edition_branch(BW2_MC_CHASE, v_chase)},
+        {0x08b0398u,        0x1e200801u /* fmul s1, s0, s0 */,          0x1e200801u},
+        {BW2_MC_SURF,       0x1e208802u /* fnmul s2, s0, s0 */,         edition_branch(BW2_MC_SURF, v_surf)},
+        {0x08b8184u,        0x1e200801u /* fmul s1, s0, s0 */,          0x1e200801u},
+        {BW2_MC_WAKEBOARD,  0x1e208802u /* fnmul s2, s0, s0 */,         edition_branch(BW2_MC_WAKEBOARD, v_wake)},
+        {0x0885b0cu,        0xf9416668u /* ldr x8, [x19, #0x2c8] */,    0xf9416668u},
+        {BW2_MC_AIM,        0xbd400101u /* ldr s1, [x8] */,             edition_branch(BW2_MC_AIM, v_aim)},
+        {0x0887b94u,        0xf9415e68u /* ldr x8, [x19, #0x2b8] */,    0xf9415e68u},
+        {BW2_MC_ITEM,       0xbd400101u /* ldr s1, [x8] */,             edition_branch(BW2_MC_ITEM, v_item)},
+        {BW2_MC_REVERSE_X,  0x94007ba5u /* bl main+0x9db650 */,         edition_branch(BW2_MC_REVERSE_X, v_rev_x) | 0x80000000u},
+        {BW2_MC_REVERSE_Y,  0x94007ba7u /* bl main+0x9db670 */,         edition_branch(BW2_MC_REVERSE_Y, v_rev_y) | 0x80000000u},
+        {BW2_MC_GETTER_X,   0x9000a748u /* adrp x8, main+0x1ec3000 */,  0x9000a748u},
+        {BW2_MC_GETTER_Y,   0x9000a748u /* adrp x8, main+0x1ec3000 */,  0x9000a748u},
+    };
+    const unsigned nwords = (unsigned)(sizeof words / sizeof *words);
+
+    /* Minimal synthetic test images (e.g. test_bw2_patches.c) leave unexercised regions zero-filled;
+       any real image (or any partial mismatch) populates these sites and must pass edition_check(). */
+    int any_present = 0;
+    for (unsigned i = 0; i < nwords; i++) {
+        uint32_t w = 0;
+        if (words[i].off + 4 <= m->text_end) memcpy(&w, m->base + words[i].off, 4);
+        if (w) { any_present = 1; break; }
+    }
+    if (!any_present) return;
+
+    edition_check(m, words, nwords, EDITION_NAME ": direct mouse camera code differs from verified 1.9.0");
+    if (MOUSE_CAMERA_PAUSE_STATE + 4 > m->patch_off)
+        runtime_fail(EDITION_NAME ": direct mouse camera pause state outside module BSS");
+    for (size_t i = 0; i < sizeof(BotwMouseCameraPage); i++)
+        if (m->base[page + MOUSE_CAMERA_PAGE_OFFSET + i])
+            runtime_fail(EDITION_NAME ": direct mouse camera data-page slot in use");
+
+    const uintptr_t base = (uintptr_t)m->base;
+    const uint32_t load_motion = 0xf9400211u | ((MOUSE_MOTION_SLOT / 8) << 10); /* ldr x17, [x16, #motion] */
+    uint32_t code[BW2_MOUSE_CAMERA_VENEER_WORDS];
+    unsigned pos = 0;
+
+    /* frame veneer (10 words): save LR, load VFR ratio [x19, #0x3c], call host, restore LR, original ldr w8,[x19,#0xa8], b resume */
+    uintptr_t host = (uintptr_t)runtime_hle_wrap_named((void *)botw_mouse_camera_frame, "BotW2 mouse camera frame");
+    uint32_t frame[10] = {
+        0xf81f0ffeu, 0xbd403e60u, 0x580000d0u, 0xd63f0200u,
+        0xf84107feu, 0xb940aa68u, edition_branch(v_frame + 24, BW2_MC_FRAME + 4), 0xd503201fu,
+        0, 0,
+    };
+    memcpy(frame + 8, &host, sizeof host);
+    memcpy(code + pos, frame, sizeof frame); pos += 10;
+
+    /* stick veneer (9 words): mark read=1; if motion != 0 store [x0] and ret (unsigned LR); else pacibsp and b resume */
+    uint32_t stick[9] = {
+        edition_adrp(16, base + v_stick, base + page),
+        0x52800031u, 0xb9000211u | ((MOUSE_READ_SLOT / 4) << 10),
+        load_motion, 0xb4000071u,
+        0xf9000011u, 0xd65f03c0u,
+        0xd503237fu, edition_branch(v_stick + 32, BW2_MC_STICK + 4),
+    };
+    memcpy(code + pos, stick, sizeof stick); pos += 9;
+
+    /* pitch veneers (3 x 11 words): linear s0 * pitch_scale into s1 and s2 when motion != 0, else original fnmul s2, s0, s0 */
+    const uint64_t pitch_sites[3] = {BW2_MC_CHASE, BW2_MC_SURF, BW2_MC_WAKEBOARD};
+    const uint64_t pitch_stubs[3] = {v_chase, v_surf, v_wake};
+    for (unsigned i = 0; i < 3; i++) {
+        uint32_t pitch[11] = {
+            0xa9bf47f0u, edition_adrp(16, base + pitch_stubs[i] + 4, base + page), load_motion, 0xb40000b1u,
+            0xbd400201u | ((MOUSE_PITCH_SLOT / 4) << 10),
+            0x1e210801u, 0x1e204022u /* fmov s2, s1 */, 0x14000002u,
+            0x1e208802u /* fnmul s2, s0, s0 */, 0xa8c147f0u, edition_branch(pitch_stubs[i] + 40, pitch_sites[i] + 4),
+        };
+        memcpy(code + pos, pitch, sizeof pitch); pos += 11;
+    }
+
+    /* aim / item scale veneers (2 x 10 words): use horizontal scale [x19, #0x2d0 / #0x2c0] when motion != 0 */
+    const uint64_t aim_sites[2] = {BW2_MC_AIM, BW2_MC_ITEM};
+    const uint64_t aim_stubs[2] = {v_aim, v_item};
+    const uint32_t aim_horiz[2] = {0xf9416a71u /* ldr x17, [x19, #0x2d0] */, 0xf9416271u /* ldr x17, [x19, #0x2c0] */};
+    for (unsigned i = 0; i < 2; i++) {
+        uint32_t aim[10] = {
+            0xa9bf47f0u, edition_adrp(16, base + aim_stubs[i] + 4, base + page), load_motion, 0xb4000091u,
+            aim_horiz[i], 0xbd400221u, 0x14000002u,
+            0xbd400101u, 0xa8c147f0u, edition_branch(aim_stubs[i] + 36, aim_sites[i] + 4),
+        };
+        memcpy(code + pos, aim, sizeof aim); pos += 10;
+    }
+
+    /* reverse X / Y veneers (2 x 6 words): call original getter, save w0 to data page, return w0 unchanged */
+    const uint64_t rev_getters[2] = {BW2_MC_GETTER_X, BW2_MC_GETTER_Y};
+    const uint64_t rev_stubs[2] = {v_rev_x, v_rev_y};
+    const uint32_t rev_slots[2] = {MOUSE_REVERSE_X_SLOT, MOUSE_REVERSE_Y_SLOT};
+    for (unsigned i = 0; i < 2; i++) {
+        uint32_t rev[6] = {
+            0xf81f0ffeu, edition_branch(rev_stubs[i] + 4, rev_getters[i]) | 0x80000000u,
+            edition_adrp(16, base + rev_stubs[i] + 8, base + page),
+            0xb9000200u | ((rev_slots[i] / 4) << 10),
+            0xf84107feu, 0xd65f03c0u,
+        };
+        memcpy(code + pos, rev, sizeof rev); pos += 6;
+    }
+
+    edition_place(m, stub, code, sizeof code, EDITION_NAME ": direct mouse camera veneer space in use");
+
+    mouse_camera_page = (void *)(m->base + page + MOUSE_CAMERA_PAGE_OFFSET);
+    mouse_camera_page->pitch_scale = (1.6f * 1.78f) / (2.0892f * 1.78f);
+    mouse_camera_pause = (void *)(m->base + MOUSE_CAMERA_PAUSE_STATE);
+    mouse_camera_last_read = 0;
+    atomic_store_explicit(&mouse_camera_active, 0, memory_order_relaxed);
+    edition_write(m, words, nwords);
+    fprintf(stderr, "[totk] " EDITION_NAME ": direct mouse camera installed (data +%#x, veneer +%#llx..+%#llx; TOTK_MOUSE_DIRECT=0: stick input)\n",
+            MOUSE_CAMERA_PAGE_OFFSET, (unsigned long long)stub, (unsigned long long)(stub + sizeof code));
 }
 #endif

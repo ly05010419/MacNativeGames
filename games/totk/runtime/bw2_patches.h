@@ -34,10 +34,15 @@ enum {   /* the veneer block, in bytes from its start */
     BW2_EMIT = 160, BW2_EMIT_WORDS = 10,     /* patch_emit_wait */
     BW2_POUCH = 208, BW2_POUCH_WORDS = 18,   /* bw2_patch_pouch */
     BW2_VENEERS = 288,
+    /* Wave 1 (FOV + phys_tick) uses veneer offsets up to 624; direct mouse camera sits at 640..976. */
+    BW2_MOUSE = 640, BW2_MOUSE_WORDS = 84,   /* bw2_patch_mouse_camera (336 bytes) */
+    BW2_VENEERS_ALL = BW2_MOUSE + BW2_MOUSE_WORDS * 4,
 };
 _Static_assert(BW2_BLEND + BW2_BLEND_WORDS * 4 <= BW2_SOUND && BW2_SOUND + BW2_SOUND_WORDS * 4 <= BW2_ARROW &&
                BW2_ARROW + BW2_ARROW_WORDS * 4 <= BW2_ANGLE && BW2_ANGLE + BW2_ANGLE_WORDS * 4 <= BW2_EMIT &&
                BW2_EMIT + BW2_EMIT_WORDS * 4 <= BW2_POUCH && BW2_POUCH + BW2_POUCH_WORDS * 4 <= BW2_VENEERS, "bw2 veneers overlap");
+_Static_assert(BW2_MOUSE >= 624 && (BW2_MOUSE & 15) == 0 && BW2_VENEERS_ALL <= 1872,
+               "bw2 mouse camera veneers must follow Wave 1 (624 B) and fit in the 1,872-byte patch-area tail");
 #define BW2_COUNT(a) ((unsigned)(sizeof(a) / sizeof *(a)))
 #define BW2_NOP 0xd503201fu
 
@@ -332,13 +337,17 @@ static void bw2_patch_pouch(Module *m, uint64_t page, uint64_t stub) {
     edition_write(m, words, BW2_COUNT(words));
 }
 
+#include "botw_mouse_camera.h"
+_Static_assert(BW2_MOUSE_WORDS == BW2_MOUSE_CAMERA_VENEER_WORDS, "bw2 mouse camera veneer word count mismatch");
+
 static void bw2_patches(Module *m) {
     const uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL;
     if (page + 0x4000 != m->size) runtime_fail(EDITION_NAME ": data page layout");
     bw2_patch_canvas(m, page);
     botw_aspect_install(m);
-    const uint64_t block = edition_veneer_block(m, BW2_VENEERS);
+    const uint64_t block = edition_veneer_block(m, BW2_VENEERS_ALL);
     bw2_patch_pouch(m, page, block + BW2_POUCH);
+    bw2_patch_mouse_camera(m, page, block + BW2_MOUSE);
     if (bw2_off("TOTK_REALTIME")) {   /* the others read the page the step fills */
         fprintf(stderr, "[totk] " EDITION_NAME " frame step as shipped (TOTK_REALTIME=0): one fixed step per frame\n");
         return;
