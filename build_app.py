@@ -3431,8 +3431,8 @@ def ns2_leave_out(expected):
 def step_code_ns2(tree, dump, g, env, logs, app=None, mod=None):
     """The dump's ExeFS and RomFS into the work folder (import_dump.py), checked against the verified values, and the code
     rewritten for Apple silicon as for Tears of the Kingdom, the result checked against the verified rewrite. With mod
-    (Tears of the Kingdom NS2 only), its main-module code patches are merged first, as 1.4.3's (merge_mod_exefs): the
-    rewrite of the merged main is then bound by its hash instead."""
+    (Tears of the Kingdom NS2 and Breath of the Wild NS2), its main-module code patches are merged first, as 1.4.3's
+    (merge_mod_exefs): the rewrite of the merged main is then bound by its hash instead."""
     v = g['version']; expected = VERSIONS[v]
     py = tree / '.venv/bin/python'
     exefs, romfs = tree / f'extracted/{v}/exefs', tree / f'extracted/{v}/romfs'
@@ -3610,8 +3610,8 @@ def main_ns2(args, dump):
     title = ns2_source_title(dump)
     if title == '0400486024DEC000':
         return build_oot(args, dump)        # --mod: Ocarina of Time merges a mod's code patches (games/oot/build.py)
-    if args.mod and NS2.get(title or '', {}).get('version') != 'tk2':   # tk2: merged below, as 1.4.3's (merge_mod_exefs)
-        raise BuildError('--mod (code patches) is for Tears of the Kingdom and Ocarina of Time; leave it out for this game')
+    if args.mod and NS2.get(title or '', {}).get('version') not in ('tk2', 'bw2'):   # tk2, bw2: merged below, as 1.4.3's (merge_mod_exefs)
+        raise BuildError('--mod (code patches) is for Tears of the Kingdom, Breath of the Wild and Ocarina of Time; leave it out for this game')
     if args.install_mod_romfs:
         raise BuildError('--install-mod-romfs is for Tears of the Kingdom 1.4.3: put a Switch 2 game\'s data mods on the '
                          'Mods page of MNG Launcher')
@@ -3658,6 +3658,8 @@ def main_ns2(args, dump):
     for size in sizes:
         run([py, 'scripts/make_output_res_overlay.py', size, '--version', v],
             logs / f'output_res_overlay-{v}-{size}.log', cwd=tree, env=env)
+    if mod:
+        check_mod_overlays(tree, mod, v)
     # A .nup carries its game's own icon in its package table's meta block (TLV ICON, a JPEG, the picture a card image's
     # control NCA holds), so a Switch 2 game built from one takes that icon, as the Switch 1 app takes the control data's.
     # A dump folder has no Control data: an original icon, the game's name on its colours, never Nintendo's image (user
@@ -3698,6 +3700,14 @@ def main_ns2(args, dump):
     replaced = step_app(tree, out, logs, version=v, game=v, game_data=args.mac_game_data or 'app', native_5k=args.native_5k if v in ('tk2', 'bw2') else None)
     check_installed(out, logs, replaced, '4/4 app: ')
     step_warm_metal(tree, out, logs)
+    if mod and (mod / 'romfs').is_dir():
+        if v == 'bw2':
+            say(f'4/4 app: {mod.name}/romfs was not installed (a build leaves the player\'s mod folder alone): copy Switch 1 '
+                f'base RomFS mods (conorig:) into ~/Library/Application Support/MacNativeGames/{executable}/mods/{v} with '
+                'manifest.tsv (docs/mods.md; Upgrade Pack aocup: / AOC 3 files have no runtime overlay yet)')
+        else:
+            say(f'4/4 app: {mod.name}/romfs was not installed (a build leaves the player\'s mod folder alone): copy it into '
+                f'~/Library/Application Support/MacNativeGames/{executable}/mods/{v} and write its manifest.tsv (docs/mods.md)')
     say(f'done in {(time.time() - t0) / 60:.0f} min: {out}')
     say(f'Open it from Finder. Saves, the shader cache and the log go to ~/Library/Application Support/MacNativeGames/{executable} '
         f'and ~/Library/Logs/MacNativeGames/. Experimental: docs/ns2-port.md says what works.')

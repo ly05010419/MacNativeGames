@@ -17,6 +17,7 @@ import patch_sites            # noqa: E402
 BUILD_ID_V0 = 'db0507f36b84200ac05f75d76ed5026f'      # the build ID patch_nso.py's tables are keyed on
 SIGNED_BUILD_ID = '277178b7dba1b6d4949a84778d4abc58'  # the one SIGNED_TABLES is keyed on
 NS2_BUILD_ID = '6fc84352f8ff29908d3e708f11be183a'     # Tears of the Kingdom, Nintendo Switch 2 Edition (games/totk2)
+BW2_BUILD_ID = '417ada05f4c747cd9a2b408ff581a526'     # Breath of the Wild, Nintendo Switch 2 Edition (games/botw2)
 OTHER = '00' * 16
 
 
@@ -94,6 +95,22 @@ class Extraction(unittest.TestCase):
         self.assertEqual(len(found), len(set(table)) + len(patch_sites.signed_table_sites(NS2_BUILD_ID))
                          + len(patch_sites.rewriter_sites(NS2_BUILD_ID)))
         self.assertEqual(found, patch_sites.sites('tk2', NS2_BUILD_ID + '9593c8e6'))   # the 20 bytes the build passes
+
+    def test_botw_switch_2_editions_runtime_sites_come_from_its_table(self):
+        """bw2 has no GAME_ADDR table or Patch rows: its runtime's sites are bw2_runtime_sites.txt
+        (tests/test_bw2_mod_sites.py keeps it equal to what bw2_patches.h and bw2_canvas.h check or write), with the
+        rewriter's own for its build."""
+        table = [int(line, 16) for line in (ROOT / 'games/totk/scripts/bw2_runtime_sites.txt').read_text().splitlines()
+                 if line.startswith('0x')]
+        found = patch_sites.sites('bw2', BW2_BUILD_ID)
+        found_offsets = {site.offset for site in found}
+        self.assertTrue(set(table) <= found_offsets)
+        for offset in (0x1220, 0x52074, 0x252548, 0x8c9f68, 0x9eacc8, 0xb69760, 0xdb6df0, 0xdb6e20,
+                       0xf36900, 0xf3da48, 0xf59070, 0x1125f68, 0x13cc988, 0x1400fa8, 0x16606d0):
+            self.assertIn(offset, found_offsets, hex(offset))
+        self.assertEqual(len(found), len(set(table)) + len(patch_sites.signed_table_sites(BW2_BUILD_ID))
+                         + len(patch_sites.rewriter_sites(BW2_BUILD_ID)))
+        self.assertEqual(found, patch_sites.sites('bw2', BW2_BUILD_ID + '00000000'))   # the 20 bytes the build passes
 
     def test_v121_sites_include_the_ultrawide_and_cloth_sites(self):
         found = offsets('v121', BUILD_ID_V0)

@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]          # games/totk
 RUNTIME = ROOT / 'runtime'
 REWRITER = ROOT / 'third_party/d2r/patch_nso.py'
 
-VERSIONS = ('v0', 'v121', 'v143', 'botw190', 'botw160', 'tk2')
+VERSIONS = ('v0', 'v121', 'v143', 'botw190', 'botw160', 'tk2', 'bw2')
 # The #if guard that selects a version's block in game_version.h / game_patches.c; 1.0.0 is the #else block.
 GUARDS = {'v121': 'TOTK_GAME_V121', 'v143': 'TOTK_GAME_V143', 'botw190': 'GAME_BOTW190',
           'botw160': 'GAME_BOTW160'}
@@ -381,13 +381,24 @@ def rewriter_sites(build_id):
     return found
 
 
+def _runtime_sites_table(filename):
+    path = ROOT / 'scripts' / filename
+    return [Site(f'{path.name}:{number}', int(line, 16), 4)
+            for number, line in enumerate(path.read_text().splitlines(), 1) if line.startswith('0x')]
+
+
 def tk2_runtime_sites():
     """The Nintendo Switch 2 Edition's (GAME_TOTK2, tk2_patches.h and what it includes): every word of main's text its
     patches check or write, as tests/test_tk2_patches.py's harness finds them with every patch on (it keeps the table
     equal to the runtime). It has no GAME_ADDR table or Patch rows to read."""
-    path = ROOT / 'scripts/tk2_runtime_sites.txt'
-    return [Site(f'{path.name}:{number}', int(line, 16), 4)
-            for number, line in enumerate(path.read_text().splitlines(), 1) if line.startswith('0x')]
+    return _runtime_sites_table('tk2_runtime_sites.txt')
+
+
+def bw2_runtime_sites():
+    """Breath of the Wild, Nintendo Switch 2 Edition's (GAME_BOTW2, bw2_patches.h and bw2_canvas.h): every word of
+    main's text its patches check or write, as tests/test_bw2_mod_sites.py keeps equal to the runtime. It has no
+    GAME_ADDR table or Patch rows to read."""
+    return _runtime_sites_table('bw2_runtime_sites.txt')
 
 
 def sites(version, build_id=None):
@@ -403,7 +414,12 @@ def sites(version, build_id=None):
         raise ValueError(f'unknown version {version}')
     if build_id:
         build_id = build_id.lower()[:32]
-    own = tk2_runtime_sites() if version == 'tk2' else game_addr_sites(version) + patcher_sites(version)
+    if version == 'tk2':
+        own = tk2_runtime_sites()
+    elif version == 'bw2':
+        own = bw2_runtime_sites()
+    else:
+        own = game_addr_sites(version) + patcher_sites(version)
     every = own + rewriter_sites(build_id) + signed_table_sites(build_id)
     unique = {}
     for site in every:
