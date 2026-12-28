@@ -22,8 +22,14 @@ _Noreturn void runtime_fail(const char *message) {
     printf("runtime_fail: %s\n", message);
     exit(3);
 }
-/* The aspect patch asks for the game's tanf / atanf only for Vert+ (TOTK_ASPECT_VERT=1, not set here). */
-void *runtime_symbol(const char *name) { (void)name; return NULL; }
+/* The aspect patch asks for the game's tanf / atanf only for Vert+ (TOTK_ASPECT_VERT=1). */
+static int test_allow_vert_symbols;
+void *runtime_symbol(const char *name) {
+    if (!test_allow_vert_symbols) return NULL;
+    if (!strcmp(name, "tanf")) return (void *)(uintptr_t)tanf;
+    if (!strcmp(name, "atanf")) return (void *)(uintptr_t)atanf;
+    return NULL;
+}
 
 static unsigned failures;
 #define CHECK(c, ...) do { if (!(c)) { failures++; printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -556,21 +562,43 @@ static void check_aspect(float want) {
           empty(VENEERS_END, HEADLOOK_V1), "a byte past the aspect stubs");   /* +1408: the button prompts' veneer, +1424: the physics steps' */
     CHECK(page_ratio() == want, "aspect ratio on the data page %g, want %g", page_ratio(), want);
 }
-/* The settings panel's ratios (runtime_aspect_set_ratio, settings_game.h), as on 1.4.3: 16:10, 21:9, 32:9 and a window's
-   own shape (自适应窗口分辨率) go on the data page as they are, 16:9 puts 0 (the game's own), a ratio outside 0.5..8 is
-   refused and changes nothing; the frame step, the canvas request and the game's own size beside it stay. */
+/* The settings panel's ratios (runtime_aspect_set_ratio, settings_game.h), as on 1.4.3: Auto (PR #2280: the screen's
+   shape in full screen, 16:9 in a window), 16:10, 21:9, 32:9 and a window's own shape (自适应窗口分辨率) go on the
+   data page as they are, 16:9 puts 0 (the game's own), a ratio outside 0.5..8 is refused and changes nothing; the frame
+   step, the canvas request and the game's own size beside it stay. */
 static void check_aspect_ratios(void) {
     uint8_t before[ASPECT_RATIO];
     memcpy(before, m.base + DATA_PAGE, sizeof before);
+    CHECK(runtime_aspect_auto_available() && runtime_aspect_auto(), "GAME_TOTK2 starts on Auto without TOTK_ASPECT");
     CHECK(near(runtime_aspect_ratio(), 16.0 / 9) && runtime_aspect_now() == 0 && runtime_aspect_start() == 0,
           "aspect at the start: ratio %g, now %g, start %g", runtime_aspect_ratio(), runtime_aspect_now(), runtime_aspect_start());
+    /* Auto: in a window it stays 16:9 whatever the window's shape; in full screen it takes the screen's shape (and 0 on 16:9). */
+    runtime_aspect_view(1600, 1000);
+    CHECK(page_ratio() == 0 && runtime_aspect_now() == 0 && near(runtime_aspect_ratio(), 16.0 / 9), "Auto in a 16:10 window must stay 16:9");
+    runtime_aspect_fullscreen(1);
+    CHECK(near(page_ratio(), 1.6) && near(runtime_aspect_now(), 1.6) && near(runtime_aspect_ratio(), 1.6), "Auto in 16:10 full screen: %g", page_ratio());
+    runtime_aspect_view(3024, 1964);   /* 14" MacBook Pro full panel around the notch */
+    CHECK(near(page_ratio(), 3024.0 / 1964) && near(runtime_aspect_now(), 3024.0 / 1964), "Auto on notched panel: %g", page_ratio());
+    runtime_aspect_view(1920, 1080);   /* 16:9 display: the game's own */
+    CHECK(page_ratio() == 0 && runtime_aspect_now() == 0 && near(runtime_aspect_ratio(), 16.0 / 9), "Auto on 16:9 display: %g", page_ratio());
+    runtime_aspect_view(1600, 1000);
+    CHECK(near(page_ratio(), 1.6), "Auto back on 16:10 display: %g", page_ratio());
+    runtime_aspect_fullscreen(0);
+    CHECK(page_ratio() == 0 && runtime_aspect_now() == 0 && runtime_aspect_auto(), "Auto back to window: %g", page_ratio());
     static const double ratios[] = {16.0 / 10, 21.0 / 9, 32.0 / 9, 2311.0 / 1300, 2560.0 / 1080, 16.0 / 9};
     for (unsigned i = 0; i < sizeof ratios / sizeof *ratios; i++) {
         const float want = fabs(ratios[i] / (16.0 / 9) - 1) < 0.01 ? 0 : (float)ratios[i];
         CHECK(runtime_aspect_set_ratio((float)ratios[i]) == 1, "ratio %g refused", ratios[i]);
+        CHECK(!runtime_aspect_auto(), "picking ratio %g leaves Auto", ratios[i]);
         CHECK(page_ratio() == want && runtime_aspect_now() == want, "ratio %g: page %g, now %g, want %g", ratios[i], page_ratio(), runtime_aspect_now(), want);
         CHECK(near(runtime_aspect_ratio(), want ? want : 16.0 / 9), "ratio %g: the panel reads %g", ratios[i], runtime_aspect_ratio());
     }
+    /* Fixed 16:9 picked: entering full screen does not follow the screen. */
+    runtime_aspect_fullscreen(1);
+    CHECK(page_ratio() == 0 && !runtime_aspect_auto(), "fixed 16:9 in full screen changed: %g", page_ratio());
+    CHECK(runtime_aspect_set_auto() == 1 && runtime_aspect_auto() && near(page_ratio(), 1.6), "set_auto in full screen: %g", page_ratio());
+    runtime_aspect_fullscreen(0);
+    CHECK(page_ratio() == 0 && runtime_aspect_auto(), "set_auto back to window: %g", page_ratio());
     CHECK(runtime_aspect_set_ratio(21.0f / 9) == 1 && runtime_aspect_set_ratio(0.3f) == 0 && runtime_aspect_set_ratio(9.0f) == 0 &&
           page_ratio() == 21.0f / 9, "an out-of-range ratio changed the page: %g", page_ratio());
     CHECK(!memcmp(before, m.base + DATA_PAGE, sizeof before), "an aspect ratio changed the data page below +56");
@@ -622,6 +650,11 @@ int main(int argc, char **argv) {
         if (!before) return 2;
         memcpy(before, m.base, TEXT_END);
     }
+    if (!strcmp(mode, "aspect-vr-hold")) {
+        /* the tangent store before 0x6e0748 (str s0, [x20, #0xac]): lets aspect_vert_reg install the Vert+ stub */
+        uint32_t str_tan = 0xbd00ae80; memcpy(m.base + 0x6e0744, &str_tan, 4);
+        test_allow_vert_symbols = 1;
+    }
     runtime_game_patches(&m);
     if (before) {
         for (uint64_t off = 0; off < TEXT_END; off += 4)
@@ -666,8 +699,28 @@ int main(int argc, char **argv) {
     } else if (!strcmp(mode, "aspect-start")) {
         check_canvas();
         check_aspect(21.0f / 9);
-        CHECK(near(runtime_aspect_start(), 21.0 / 9) && near(runtime_aspect_ratio(), 21.0 / 9) && runtime_aspect_now() == 21.0f / 9,
-              "TOTK_ASPECT=21:9: start %g, ratio %g, now %g", runtime_aspect_start(), runtime_aspect_ratio(), runtime_aspect_now());
+        CHECK(!runtime_aspect_auto() && near(runtime_aspect_start(), 21.0 / 9) && near(runtime_aspect_ratio(), 21.0 / 9) && runtime_aspect_now() == 21.0f / 9,
+              "TOTK_ASPECT=21:9: auto %d, start %g, ratio %g, now %g", runtime_aspect_auto(), runtime_aspect_start(), runtime_aspect_ratio(), runtime_aspect_now());
+        CHECK(runtime_aspect_set_ratio(1.6f) == 1 && near(runtime_aspect_start(), 21.0 / 9),
+              "picking another ratio overwrote runtime_aspect_start(): %g", runtime_aspect_start());
+    } else if (!strcmp(mode, "aspect-zero")) {
+        check_canvas();
+        check_aspect(0);
+        CHECK(!runtime_aspect_auto() && runtime_aspect_start() == 0 && runtime_aspect_now() == 0,
+              "TOTK_ASPECT=0 starts in 16:9, not Auto: auto %d", runtime_aspect_auto());
+        runtime_aspect_view(1600, 1000); runtime_aspect_fullscreen(1);
+        CHECK(page_ratio() == 0 && runtime_aspect_now() == 0, "TOTK_ASPECT=0 stays 16:9 in full screen: %g", page_ratio());
+    } else if (!strcmp(mode, "aspect-vr-hold")) {
+        /* VR (runtime_aspect_vr) holds the slot across Auto's screen / full-screen changes; 0 gives it back to Auto. */
+        extern int runtime_aspect_vr(float a, float k);
+        float vert_val = 0;
+        CHECK(runtime_aspect_auto(), "VR hold starts with Auto");
+        CHECK(runtime_aspect_vr(0.95f, -1.1f) == 1, "runtime_aspect_vr refused");
+        runtime_aspect_view(1600, 1000); runtime_aspect_fullscreen(1);
+        memcpy(&vert_val, m.base + DATA_PAGE + 60, 4);
+        CHECK(near(page_ratio(), 0.95) && near(vert_val, -1.1), "Auto overwrote VR slot: ratio %g, vert %g", page_ratio(), vert_val);
+        CHECK(runtime_aspect_vr(0, 0) == 1, "runtime_aspect_vr(0, 0) refused");
+        CHECK(near(page_ratio(), 1.6) && runtime_aspect_auto(), "Auto did not reclaim slot after VR: %g", page_ratio());
     } else {
         check_frame_step();
         check_bounce();

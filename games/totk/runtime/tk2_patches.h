@@ -181,6 +181,7 @@ static void patch_fade(Module *m, uint64_t block) {
 
 #include "../third_party/d2r_gfx/gfx/nvn/mfx_target.h"   /* mfx_target_pack: 4K + MetalFX's fixed 5K output */
 #include "tk2_canvas.h"   /* the settings panel's resolution (patch_canvas) */
+#define ASPECT_AUTO_MAC 1
 #include "aspect_patch.h"   /* the settings panel's aspect ratio (patch_aspect) */
 
 _Static_assert(TK2_ASPECT + ASPECT_STUB * TK2_ASPECT_SITES <= TK2_ASPECT_VERT, "tk2 veneers: the aspect stubs overlap the Vert+ stubs");

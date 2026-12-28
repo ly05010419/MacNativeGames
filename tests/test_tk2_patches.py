@@ -49,7 +49,7 @@ SWITCHES = ('TOTK_REALTIME', 'TOTK_HIGHFPS_FIX', 'TOTK_FADE_FIX', 'TOTK_EXCL_ACQ
             'TOTK_ROMFS_PATCHES_OUT', 'TOTK_ASPECT', 'TOTK_ASPECT_VERT', 'TOTK_LOD_SCALE', 'TOTK_FAR_SCALE',
             'TOTK_FOV_SCALE', 'TOTK_SHADOW_SCALE', 'TOTK_EXPORT_IOS', 'TOTK_VR_HEADLOOK', 'TOTK_VR_CONTROL',
             'TOTK_CAMERA_SETTINGS')
-ASPECT_LINE = ('Tears of the Kingdom NS2 aspect ratio: the settings panel picks 16:9 / 16:10 / 21:9 / 32:9, starts at %s; '
+ASPECT_LINE = ('Tears of the Kingdom NS2 aspect ratio: the settings panel picks Auto / 16:9 / 16:10 / 21:9 / 32:9, starts at %s; '
                '4 site(s), vertical view kept below 16:9')
 OVERLAY_SCRIPT = TOTK / 'scripts/make_output_res_overlay.py'
 TK2_4K_EXTRA_KIB = 536576   # make_output_res_overlay.py --version tk2 3840x2160 (run i4-canvas, 2026-12-11)
@@ -101,7 +101,7 @@ class Tk2Patches(unittest.TestCase):
         self.assertIn('at least one physics step a frame at 2 sites', result.stderr)
         self.assertIn('resolution: up to 2560x1440 (the game\'s own heaps; no 3840x2160 heap overlay in this app)', result.stderr)
         self.assertIn('canvas: the settings panel picks it up to 2560x1440', result.stderr)
-        self.assertIn(ASPECT_LINE % '16:9', result.stderr)
+        self.assertIn(ASPECT_LINE % 'auto', result.stderr)
         self.assertIn('Tears of the Kingdom NS2 effects page: LOD distance x1 at 12 sites, render distance x1, field of view '
                       'scaled, shadow resolution x1 (cascades and the sun\'s map), depth of field on', result.stderr)
 
@@ -136,9 +136,13 @@ class Tk2Patches(unittest.TestCase):
         self.assertNotIn('effects page:', result.stderr)
 
     def test_aspect_ratio_from_the_start(self):
-        """TOTK_ASPECT=21:9 starts on that ratio (the panel then offers it too); a malformed one stops the start."""
+        """TOTK_ASPECT=21:9 starts on that ratio (the panel then offers it too); TOTK_ASPECT=0 starts on 16:9 instead of
+        Auto; VR holds its ratio across Auto's screen changes; a malformed TOTK_ASPECT stops the start."""
         result = self.assert_passes('aspect-start', TOTK_ASPECT='21:9')
         self.assertIn(ASPECT_LINE % '2.3333 (TOTK_ASPECT)', result.stderr)
+        result = self.assert_passes('aspect-zero', TOTK_ASPECT='0')
+        self.assertIn(ASPECT_LINE % '16:9', result.stderr)
+        self.assert_passes('aspect-vr-hold', TOTK_ASPECT_VERT='1')
         result = self.run_mode('patch', TOTK_ASPECT='wide')
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertIn('TOTK_ASPECT must be <w>:<h>, <w>x<h> or a ratio between 0.5 and 8', result.stdout)
