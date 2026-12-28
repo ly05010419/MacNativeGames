@@ -376,7 +376,7 @@ static NSString *ssao_patch(NvShader *o, NSString *src, NSString *entry_name) {
     const char *why = "no MSL source (a precompiled library)"; NSError *pe = nil; uint64_t t0 = bp_now();
     NSString *ps = src ? ssao_patch_src(o, src, i, &why) : nil;
     id<MTLLibrary> pl = ps ? totk_msl_library(ps, &pe) : nil;   // not variant_library: never recorded into the packaged variants
-    id<MTLFunction> pf = pl ? [pl newFunctionWithName:entry_name] : nil;
+    id<MTLFunction> pf = lib_fn(pl, entry_name);
     if (!pf) { MLOG("【红】[ssao] %s: %s; this shader stays stock", o->key, ps ? (pe ? pe.localizedDescription.UTF8String : "no entry function") : why); return src; }
     o->fn = pf; o->ssao_slot = k_ssao_keys[i].slot;
     MLOG("[ssao] %s patched: parameters in c1[%d], compiled in %.0f ms", o->key, o->ssao_slot, (bp_now() - t0) / 1e6);
