@@ -203,6 +203,8 @@ static _Atomic int windowDisplayHolds80;   /* the window's display (ProMotion) c
 int front_display_holds_80(void){return atomic_load(&windowDisplayHolds80);}
 static _Atomic int windowDisplayVariable;   /* the window's display can vary its refresh: ProMotion, or Adaptive-Sync on another one */
 int front_display_variable(void){return atomic_load(&windowDisplayVariable);}
+static _Atomic int windowFullscreen;   /* between "did enter" and "will exit" full screen */
+int front_fullscreen(void){return atomic_load(&windowFullscreen);}
 static int screen_holds_80(NSScreen *s){
  double lo=s.minimumRefreshInterval,hi=s.maximumRefreshInterval,step=s.displayUpdateGranularity;
  if(!s||step<=0||hi<=lo||0.0125<lo-1e-5||0.0125>hi+1e-5)return 0;
@@ -622,8 +624,9 @@ void runtime_front_resize_aspect(double ratio){
   fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);runtime_cloud_save_quit();mng_window_closed("the window closed: %s (after the save in progress)",closeWhy);});
 }
 -(void)windowDidResize:(NSNotification *)n{(void)n;front_sync_drawable();}
--(void)windowDidEnterFullScreen:(NSNotification *)n{(void)n;[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:window.isKeyWindow];front_sr_view();window_diag_fullscreen(window,YES);}
--(void)windowDidExitFullScreen:(NSNotification *)n{(void)n;[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];front_sr_view();window_diag_fullscreen(window,NO);}
+-(void)windowWillExitFullScreen:(NSNotification *)n{(void)n;atomic_store(&windowFullscreen,0);}
+-(void)windowDidEnterFullScreen:(NSNotification *)n{(void)n;atomic_store(&windowFullscreen,1);[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:window.isKeyWindow];front_sr_view();window_diag_fullscreen(window,YES);}
+-(void)windowDidExitFullScreen:(NSNotification *)n{(void)n;atomic_store(&windowFullscreen,0);[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];front_sr_view();window_diag_fullscreen(window,NO);}
 -(void)windowDidChangeScreen:(NSNotification *)n{(void)n;note_window_screen();front_sr_view();front_hdr_update();}
 /* Whether any part of the window can be seen (TOTK, 2026-10-16 night): macOS stops the display link's callbacks for a
    fully covered window, so presents stop and per-picture measurements of that stretch are void; a test session's log
@@ -800,7 +803,8 @@ void runtime_front_run(void(*callback)(void)){
    fprintf(stderr,"[hdr] TOTK 1.4.3 scene HDR: EDR %s, FP16 extended linear sRGB, RenoDX-style tone mapping\n",front_hdr_enabled()?"on":"off");
   }
   metalLayer.drawableSize=CGSizeMake(ww,wh);runtime_aspect_view(ww,wh);
-  metalLayer.framebufferOnly=NO;window.contentView.wantsLayer=YES;window.contentView.layer=metalLayer;
+  metalLayer.framebufferOnly=NO;metalLayer.opaque=YES;   /* a layer that may be see-through never goes straight to the display (nvn_mtl.m direct_wanted) */
+  window.contentView.wantsLayer=YES;window.contentView.layer=metalLayer;
   bootOverlay=[[NSView alloc] initWithFrame:window.contentView.bounds];bootOverlay.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
   bootOverlay.wantsLayer=YES;bootOverlay.layer.backgroundColor=[NSColor colorWithCalibratedRed:0.035 green:0.075 blue:0.09 alpha:1].CGColor;
   bootStage=[NSTextField labelWithString:@(TOTK_UI("正在启动海拉鲁","Starting Hyrule"))];
