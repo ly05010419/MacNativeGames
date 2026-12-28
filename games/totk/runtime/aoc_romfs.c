@@ -178,7 +178,7 @@ static void aocup_overlay_load(Vol *v) {
         struct stat st; int fd = overlay_file_check(file, size, &st);
         sha_overlay_file(fd, size, sha, name);
         char why[256] = "";
-        if (bw2_overlay_fd_blocked(fd, size, v->image_fd, orig_e.offset, orig_e.size, pread, why, sizeof why)) {
+        if (bw2_overlay_fd_blocked(name, fd, size, v->image_fd, orig_e.offset, orig_e.size, pread, why, sizeof why)) {
             close(fd);
             fprintf(stderr, AOC_TAG "aocup overlay: skipping protected NS2 archive %s (%s)\n", name, why);
             skipped++; continue;

@@ -303,7 +303,7 @@ static void overlay_load(const char *dir,int required,int mods) {
 #ifdef GAME_BOTW2
   if(mods){
    char why[256]="";
-   if(bw2_overlay_fd_blocked(fd,size,known?image_fd:-1,known?e.offset:0,known?e.size:0,src_pread,why,sizeof why)){
+   if(bw2_overlay_fd_blocked(name,fd,size,known?image_fd:-1,known?e.offset:0,known?e.size:0,src_pread,why,sizeof why)){
     close(fd);fprintf(stderr,"[totk] RomFS overlay: skipping protected NS2 archive %s (%s)\n",name,why);continue;
    }
   }
