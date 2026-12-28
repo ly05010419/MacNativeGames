@@ -161,6 +161,10 @@ static void replay_enter(void), replay_leave(void);   // the replay section (bel
 /* guest queue ordering (nvn_queue_order.inc) */
 static int qo_on(void); static void qo_init(void); static void qo_submit(const NVNqueue *q, int n, const uint64_t *h);
 static int qo_fence_sync(const NVNqueue *q, sync_t *s); static int qo_sync_wait(const sync_t *s, uint64_t timeout);
+static int qo_sync_wait_snapshot(const sync_t *s, uint64_t timeout, uint32_t *fenced_out, uint64_t *fence_out);
+static void qo_sync_snapshot(const sync_t *s, uint32_t *fenced_out, uint64_t *fence_out);
+static void qo_sync_publish(sync_t *s, uint32_t fenced, uint64_t fence);
+static void qo_sync_forget(sync_t *s);
 static int qo_present(const NVNqueue *q, win_t *o, int idx, double period, const int crop[4], uint64_t frame); static void qo_wait_present(int idx); static int g_qo_pdefer;
 static void qo_queue_wait_sync(const NVNqueue *q, const sync_t *s); static void qo_drain(const NVNqueue *q); static void qo_cpu_signal(volatile uint32_t *val); static void qo_queue_flush(const NVNqueue *q);
 static int async_replay(void);
@@ -828,8 +832,8 @@ NVN_NOPROTO(nvnProgramSetShadersExt, NVNboolean, NVNprogram *p, int n, const tot
 
 // ---------- 同步 / 事件 ----------
 // ---------- Sync / events ----------
-NVN(nvnSyncInitialize, NVNboolean, NVNsync *s, NVNdevice *d) { (void)d; *(sync_t *)s = (sync_t){MAGIC('S', 'Y', 'N', 'C'), 0, 0}; return 1; }
-NVN(nvnSyncFinalize, void, NVNsync *s) { ((sync_t *)s)->magic = 0; }
+NVN(nvnSyncInitialize, NVNboolean, NVNsync *s, NVNdevice *d) { (void)d; sync_t *o = (sync_t *)s; qo_sync_forget(o); o->magic = MAGIC('S', 'Y', 'N', 'C'); qo_sync_publish(o, 0, 0); return 1; }
+NVN(nvnSyncFinalize, void, NVNsync *s) { sync_t *o = (sync_t *)s; qo_sync_forget(o); o->magic = 0; }
 // 围栏 = 「此前提交到队列的命令全部完成」：记下最近一次提交的栅栏值
 // Fence = "all commands previously submitted to the queue have completed": record the fence value of the most recent submit
 // TOTK: with the translation thread a fence is a submit count (bit 2 of fenced), see fence_now / fence_wait_to.
@@ -880,7 +884,7 @@ static int sync_chain_left(int k) {
     if (lim == -2) { const char *e = getenv("TOTK_SYNC_CHAIN"); lim = e ? atoi(e) : 0; from = e && strchr(e, ':') ? strtoull(strchr(e, ':') + 1, NULL, 10) : 0; }
     return lim > 0 && g_frame >= from && atomic_fetch_add(&used[k], 1) < lim;
 }
-NVN(nvnQueueFenceSync, void, NVNqueue *q, NVNsync *s, NVNsyncCondition c, int f) { qtrace("fence", q, (long)(uintptr_t)s, 0); (void)c; (void)f; if (!async_replay() && qo_fence_sync(q, (sync_t *)s)) return; int tok; uint64_t v = fence_now(&tok); ((sync_t *)s)->fenced = tok ? 5 : 1; ((sync_t *)s)->fence = v;
+NVN(nvnQueueFenceSync, void, NVNqueue *q, NVNsync *s, NVNsyncCondition c, int f) { qtrace("fence", q, (long)(uintptr_t)s, 0); (void)c; (void)f; if (!async_replay() && qo_fence_sync(q, (sync_t *)s)) return; int tok; uint64_t v = fence_now(&tok); qo_sync_publish((sync_t *)s, tok ? 5u : 1u, v);
     if (sync_chain_left(0)) { char w[96]; snprintf(w, sizeof w, "FenceSync sync=%p fence=%llu cond=%d flags=%d", (void *)s, (unsigned long long)v, (int)c, f); guest_chain(w); } }
 // 没围栏过的同步对象按真机行为等到超时；已围栏的只在 GPU 真正完成到该栅栏值后放行
 // A sync object that was never fenced waits until timeout, as on a real device; a fenced one is released only after the GPU has actually completed up to that fence value
@@ -900,9 +904,9 @@ static _Atomic int g_sync_lag = -1;
    wait), settles for the one before under TOTK_SYNC_LAG. */
 static _Atomic uint64_t g_sub_fence_last, g_sub_fence_prev;
 void nvn_set_sync_lag(int on) { atomic_store(&g_sync_lag, on != 0); LOG("[flag] sync_lag = %d", on != 0); }
-/* Breath of the Wild has it on by default (user 2026-10-28; 1.6.0 Hebra: 8.78 -> 7.29 ms a frame with p95 unchanged, where
-   Tears of the Kingdom's p95 went up to 22 ms and stays off); TOTK_SYNC_LAG=0 turns it off. */
-#ifdef GAME_BOTW
+/* Breath of the Wild (Switch 1 and NS2 Edition) has it on by default (user 2026-10-28; 1.6.0 Hebra: 8.78 -> 7.29 ms a frame with p95 unchanged, where
+   Tears of the Kingdom's p95 went up to 22 ms and stays off); TOTK_SYNC_LAG=0 turns it off. Paired with SBUF_SNAP_DEFAULT=1 (#2346). */
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 #define SYNC_LAG_DEFAULT 1
 #else
 #define SYNC_LAG_DEFAULT 0
@@ -914,22 +918,45 @@ void nvn_set_sync_lag(int on) { atomic_store(&g_sync_lag, on != 0); LOG("[flag] 
    settles a wait that falls inside frame i for the end of frame i-1, so the CPU runs one frame ahead of the GPU. */
 static uint64_t g_pf_fence[16]; static unsigned g_pf_n; static uint64_t g_sw_frame_lagged;
 static int sync_lag_frame_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_SYNC_LAG"); v = e && atoi(e) == 2; if (v) LOG("[nvn] TOTK_SYNC_LAG=2：等上一帧渲染栅栏时放宽到再上一帧末（实验）| a wait inside frame i settles for the end of frame i-1"); } return v; }
-static int sync_lag_on(void) { int v = atomic_load(&g_sync_lag); if (v < 0) { const char *e = getenv("TOTK_SYNC_LAG"); v = e ? atoi(e) == 1 : SYNC_LAG_DEFAULT; atomic_store(&g_sync_lag, v); if (v) LOG("[nvn] TOTK_SYNC_LAG=1：游戏等最近一次提交的 GPU 完成时放宽到上一次提交 | waits for the newest submission settle for the one before it"); } return v; }
+static int sync_lag_on(void) {
+    int v = atomic_load(&g_sync_lag);
+    if (v < 0) {
+        const char *e = getenv("TOTK_SYNC_LAG");
+        if (e) {
+            v = atoi(e) == 1;
+        } else {
+            v = SYNC_LAG_DEFAULT;
+            /* Guardrail #2346: never leave default TOTK_SYNC_LAG=1 active when OOT_SBUF_SNAPSHOT=0 is explicitly set
+               (prevents 1-frame texture/glyph corruption unless the caller explicitly requests TOTK_SYNC_LAG=1). */
+            const char *sb = getenv("OOT_SBUF_SNAPSHOT");
+            if (v && sb && atoi(sb) == 0) {
+                v = 0;
+                LOG("[nvn] Guardrail #2346: OOT_SBUF_SNAPSHOT=0 disables default TOTK_SYNC_LAG=1 (set TOTK_SYNC_LAG=1 explicitly to override)");
+            }
+        }
+        atomic_store(&g_sync_lag, v);
+        if (v) LOG("[nvn] TOTK_SYNC_LAG=1：游戏等最近一次提交的 GPU 完成时放宽到上一次提交 | waits for the newest submission settle for the one before it");
+    }
+    return v;
+}
 int nvn_sync_lag_active(void) { return sync_lag_on() || sync_lag_frame_on(); }   // nvn_mtl.m: one-off GPU result reads wait (TOTK_READBACK_WAIT)
 NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     NVN_BLOCKING();
     const sync_t *o = (const sync_t *)s;
-    if (!o->fenced) {
+    uint32_t fenced = 0; uint64_t sfence = 0;
+    qo_sync_snapshot(o, &fenced, &sfence);
+    if (!fenced) {
         if (sync_chain_left(1)) { char w[96]; snprintf(w, sizeof w, "SyncWait on an unfenced sync=%p timeout=%llu", (const void *)s, (unsigned long long)timeout); guest_chain(w); }
         return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
     }
-    if (o->fenced & 8) {   // fenced on a guest queue whose work is still parked (nvn_queue_order.inc)
-        if (!qo_sync_wait(o, timeout)) return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
+    if (fenced & 8) {   // fenced on a guest queue whose work is still parked (nvn_queue_order.inc)
+        if (!qo_sync_wait_snapshot(o, timeout, &fenced, &sfence)) return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
+        if (!fenced) return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
     }
-    int k = (o->fenced & 2) != 0, lg = synclog_env();
-    if (lg) { atomic_fetch_add(&g_sw_calls[k], 1); if (o->fence == mtl_last_fence()) atomic_fetch_add(&g_sw_newest[k], 1); }
-    int tok = (o->fenced & 4) != 0;
-    uint64_t want = o->fence;   // the fence whose GPU completion is waited for (TOTK_SYNC_LAG: one submission earlier)
+    int k = (fenced & 2) != 0, lg = synclog_env();
+    if (lg) { atomic_fetch_add(&g_sw_calls[k], 1); if (sfence == mtl_last_fence()) atomic_fetch_add(&g_sw_newest[k], 1); }
+    int tok = (fenced & 4) != 0;
+    uint64_t want = sfence;   // the fence whose GPU completion is waited for (TOTK_SYNC_LAG: one submission earlier)
     if (want > 1 && sync_lag_on()) {
         int t; uint64_t last = atomic_load(&g_sub_fence_last), prev = atomic_load(&g_sub_fence_prev);
         if (tok) { if (fence_now(&t) == want) want--; }
@@ -940,16 +967,16 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
         uint64_t end_i = 0, end_prev = 0;
         for (unsigned i = 0; i < 16; i++) { uint64_t f = g_pf_fence[i]; if (f >= want && (!end_i || f < end_i)) end_i = f; }
         for (unsigned i = 0; i < 16; i++) { uint64_t f = g_pf_fence[i]; if (end_i && f < end_i && f > end_prev) end_prev = f; }
-        if (end_i && end_prev && end_prev < want) { want = end_prev; if (++g_sw_frame_lagged % 600 == 1) LOG("[nvn] 按帧放宽栅栏等待：第 %llu 次（等 %llu → %llu）", (unsigned long long)g_sw_frame_lagged, (unsigned long long)o->fence, (unsigned long long)want); }
+        if (end_i && end_prev && end_prev < want) { want = end_prev; if (++g_sw_frame_lagged % 600 == 1) LOG("[nvn] 按帧放宽栅栏等待：第 %llu 次（等 %llu → %llu）", (unsigned long long)g_sw_frame_lagged, (unsigned long long)sfence, (unsigned long long)want); }
     }
-    if (tok ? fence_wait_to(o->fence, want, 0) : mtl_wait(want, 0)) { survey_after_wait(s); mtl_wb_fence_done(); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
+    if (tok ? fence_wait_to(sfence, want, 0) : mtl_wait(want, 0)) { survey_after_wait(s); mtl_wb_fence_done(); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
     uint64_t t0 = lg ? now_ns() : 0;
-    totk_tl(TL_WAIT_IN, o->fence, o->fence == mtl_last_fence());
-    { void qo_note(uint32_t, const void *, uint64_t, uint64_t); qo_note(15, s, o->fence, want); }
-    if (sync_chain_left(1)) { char w[96]; snprintf(w, sizeof w, "SyncWait sync=%p fence=%llu newest=%d", (const void *)s, (unsigned long long)o->fence, o->fence == mtl_last_fence()); guest_chain(w); }
-    int ok = tok ? fence_wait_to(o->fence, want, timeout) : mtl_wait(want, timeout);
-    totk_tl(TL_WAIT_OUT, o->fence, ok);
-    { void qo_note(uint32_t, const void *, uint64_t, uint64_t); qo_note(16, s, o->fence, (uint64_t)ok); }
+    totk_tl(TL_WAIT_IN, sfence, sfence == mtl_last_fence());
+    { void qo_note(uint32_t, const void *, uint64_t, uint64_t); qo_note(15, s, sfence, want); }
+    if (sync_chain_left(1)) { char w[96]; snprintf(w, sizeof w, "SyncWait sync=%p fence=%llu newest=%d", (const void *)s, (unsigned long long)sfence, sfence == mtl_last_fence()); guest_chain(w); }
+    int ok = tok ? fence_wait_to(sfence, want, timeout) : mtl_wait(want, timeout);
+    totk_tl(TL_WAIT_OUT, sfence, ok);
+    { void qo_note(uint32_t, const void *, uint64_t, uint64_t); qo_note(16, s, sfence, (uint64_t)ok); }
     if (lg) { atomic_fetch_add(&g_sw_blocked[k], 1); atomic_fetch_add(&g_sw_ns[k], now_ns() - t0); }
     if (ok) { survey_after_wait(s); mtl_wb_fence_done(); }
     return ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
@@ -3196,13 +3223,13 @@ static void fence_syncs(const uint8_t *p, int depth, uint64_t fence, int tok) {
         if (h.op == OP_END) return;
         if (h.op == OP_JUMP) { memcpy(&p, p + 8, 8); continue; }
         if (h.op == OP_CALL) { uint64_t t; memcpy(&t, p + 8, 8); if (depth >= 16) die("fence sync scan: call depth over 16"); fence_syncs((const uint8_t *)(uintptr_t)t, depth + 1, fence, tok); }
-        else if (h.op == OP_FENCE_SYNC) { sync_t *s = ((const p_fence_sync *)(p + 8))->sync; s->fence = fence; s->fenced = tok ? 5 : 1; }
+        else if (h.op == OP_FENCE_SYNC) { sync_t *s = ((const p_fence_sync *)(p + 8))->sync; qo_sync_publish(s, tok ? 5u : 1u, fence); }
         p += h.size;
     }
 }
 static _Atomic int g_fence_sync_used;
 NVN(nvnCommandBufferFenceSync, void, NVNcommandBuffer *c, NVNsync *s, NVNsyncCondition cond, int flags) {
-    (void)cond; (void)flags; ((sync_t *)s)->fenced = 0;
+    (void)cond; (void)flags; qo_sync_publish((sync_t *)s, 0, 0);
     REC(c, OP_FENCE_SYNC, p_fence_sync)->sync = s; atomic_store(&g_fence_sync_used, 1);
     if (sync_chain_left(0)) { char w[96]; snprintf(w, sizeof w, "CommandBufferFenceSync cb=%p sync=%p", (void *)c, (void *)s); guest_chain(w); }
 }
@@ -3591,7 +3618,7 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
        frames never overlapped and the GPU idled between frames. Bit 1 of fenced marks acquire syncs for TOTK_SYNC_LOG. */
     if (s) { static int old_sync = -1; if (old_sync < 0) { const char *e = getenv("TOTK_ACQ_SYNC"); old_sync = e && !strcmp(e, "old"); }
              int tok = 0; uint64_t v = old_sync ? fence_now(&tok) : 0;
-             ((sync_t *)s)->fenced = tok ? 7 : 3; ((sync_t *)s)->fence = v; }
+             qo_sync_publish((sync_t *)s, tok ? 7u : 3u, v); }
     totk_tl(TL_ACQ_OUT, (uint64_t)*idx, 0); qtrace("acquire", w, *idx, (long)(uintptr_t)s);
     return NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS;
 }
