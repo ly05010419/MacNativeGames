@@ -199,16 +199,39 @@ static void rs_sync(void) {
     if (!g_rs_created) return;
     if (g_rs_active) MDIE("render stream: sync inside a streamed pass");
     rs_publish();
-    uint64_t t0 = rs_now(), produced = g_rs_fifo.produced, done;
-    nvn_encode_wait wait = {.looked = t0}; int said = 0;
-    while ((done = atomic_load_explicit(&g_rs_fifo.consumed, memory_order_acquire)) != produced) {
+    uint64_t produced = g_rs_fifo.produced;
+    uint64_t done = atomic_load_explicit(&g_rs_fifo.consumed, memory_order_acquire);
+    if (done == produced) {
+        g_rs_syncs++;
+        if (totk_tl_on()) totk_tl(TL_RS_JOIN, 0, g_rs_syncs);
+        return;
+    }
+    uint64_t t0 = rs_now();
+    nvn_encode_wait wait = {.consumed = done, .looked = t0}; int said = 0;
+    while (done != produced) {
         __builtin_arm_wfe();
+        done = atomic_load_explicit(&g_rs_fifo.consumed, memory_order_acquire);
+        if (done == produced) break;
+        /* Progress needs no clock. Start timing the new packet on its first unchanged wake. */
+        if (done != wait.consumed) {
+            wait = (nvn_encode_wait){.consumed = done};
+            continue;
+        }
+        if (!wait.looked) { wait.looked = rs_now(); continue; }
         uint64_t still = nvn_encode_wait_look(&wait, done, rs_now());
         if (still < NVN_ENCODE_SLOW_NS) continue;
         uint64_t op = nvn_encode_fifo_at(&g_rs_fifo, done);
         const char *at = op == RS_BEGIN ? "opening a pass" : op == RS_END ? "closing a pass" : "inside a pass";
         if (!said++) MLOG("[nvn] 编码线程 2 s 没有处理完一个包，继续等 | the encode stage has been %s (packet %llu) for 2 s; waiting", at, (unsigned long long)op);
-        if (still > NVN_ENCODE_STUCK_NS) MDIE("render stream: the encode stage has been %s (packet %llu) for 30 s", at, (unsigned long long)op);
+        if (still > NVN_ENCODE_STUCK_NS) {
+            /* B may have advanced while A was descheduled after sampling done. */
+            done = atomic_load_explicit(&g_rs_fifo.consumed, memory_order_acquire);
+            if (done != wait.consumed) {
+                wait = (nvn_encode_wait){.consumed = done};
+                continue;
+            }
+            MDIE("render stream: the encode stage has been %s (packet %llu) for 30 s", at, (unsigned long long)op);
+        }
     }
     uint64_t dt = rs_now() - t0; g_rs_syncs++; g_rs_sync_ns += dt; if (dt > g_rs_sync_max_ns) g_rs_sync_max_ns = dt;
     if (totk_tl_on()) totk_tl(TL_RS_JOIN, dt, g_rs_syncs);
