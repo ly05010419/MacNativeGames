@@ -48,7 +48,7 @@ TOTK = ROOT / 'games/totk'
 SWITCHES = ('TOTK_REALTIME', 'TOTK_HIGHFPS_FIX', 'TOTK_FADE_FIX', 'TOTK_EXCL_ACQUIRE', 'TOTK_OUTPUT_RES',
             'TOTK_ROMFS_PATCHES_OUT', 'TOTK_ASPECT', 'TOTK_ASPECT_VERT', 'TOTK_LOD_SCALE', 'TOTK_FAR_SCALE',
             'TOTK_FOV_SCALE', 'TOTK_SHADOW_SCALE', 'TOTK_EXPORT_IOS', 'TOTK_VR_HEADLOOK', 'TOTK_VR_CONTROL',
-            'TOTK_CAMERA_SETTINGS')
+            'TOTK_CAMERA_SETTINGS', 'TOTK_SURVEY')
 ASPECT_LINE = ('Tears of the Kingdom NS2 aspect ratio: the settings panel picks 16:9 / 16:10 / 21:9 / 32:9, starts at %s; '
                '4 site(s), vertical view kept below 16:9')
 OVERLAY_SCRIPT = TOTK / 'scripts/make_output_res_overlay.py'
@@ -111,6 +111,19 @@ class Tk2Patches(unittest.TestCase):
         result = self.assert_passes('patch')
         self.assertIn('[vr] head look: camera hook at main+0x6e0664, all native views at main+0x2b8d7c', result.stderr)
         self.assertIn('camera distance (third person): +300 cm', result.stderr)
+
+    def test_the_benchmark_camera_is_survey_only(self):
+        """TOTK_SURVEY=1 installs the look-at and FOV override at main+0x6e04e8; without it main+0x6e04e8 stays untouched."""
+        result = self.assert_passes('bench-cam', TOTK_SURVEY='1')
+        self.assertIn('Tears of the Kingdom NS2 benchmark camera: look-at and FOV override at main+0x6e04e8', result.stderr)
+        for mode, message in (('mismatch-bench-cam', 'benchmark camera code differs from verified 1.4.3'),
+                              ('bench-cam-tail-in-use', 'benchmark camera veneer space in use')):
+            with self.subTest(mode):
+                res = self.run_mode(mode, TOTK_SURVEY='1')
+                self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
+                self.assertIn(message, res.stdout)
+        exported = self.run_mode('patch', TOTK_SURVEY='1', TOTK_EXPORT_IOS='1')
+        self.assertNotIn('benchmark camera:', exported.stderr)
 
     def test_a_head_look_that_cannot_go_in_switches_off(self):
         """As on 1.4.3: the camera code differs, its veneer space holds a byte, or TOTK_VR_HEADLOOK=0: the game's code

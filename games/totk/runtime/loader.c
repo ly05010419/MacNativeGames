@@ -669,11 +669,11 @@ int runtime_module_offset(uint64_t pc,const char **name,uint64_t *off) {
 #endif
 }
 uintptr_t runtime_frame_controller_return_pc(void) {
-#if defined(GAME_BOTW) || defined(GAME_NS2)
- return 0; /* no survey on Breath of the Wild or a Switch 2 game */
-#elif defined(TOTK_GAME_V143)
+#if defined(GAME_BOTW) || (defined(GAME_NS2) && !defined(GAME_TOTK2))
+ return 0; /* no survey on Breath of the Wild or other Switch 2 games */
+#elif defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
  /* The older graphics diagnostic reads the pre-1.4 controller layout. The survey only needs the system object (caller's x19
-    at x29 + 0x38, same frame as 1.2.1) for its frame-end fence, so 1.4.3 finds it only while TOTK_SURVEY is on. */
+    at x29 + 0x38, same frame as 1.2.1; main+0x2c1e2a8 on NS2 1.4.3) for its frame-end fence, so 1.4.3 / NS2 finds it only while TOTK_SURVEY is on. */
  const char *survey=getenv("TOTK_SURVEY");
  return survey&&!strcmp(survey,"1")?(uintptr_t)modules[0].base+GAME_ADDR(0x8f6cbc):0;
 #else

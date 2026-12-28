@@ -7,6 +7,8 @@
 #include "../zeldaVR/gfx/totk_vr_link.h"
 #include "../zeldaVR/runtime/vr_camera.h"
 void runtime_player_init(Module *main_module) { (void)main_module; }   /* world_survey.c (its tk2 branch reads the Player; not linked here) */
+void runtime_survey_init(Module *main_module) { (void)main_module; }   /* world_survey.c (checked in test_tk2_world_survey.py) */
+uint8_t *runtime_bench_cam;                                            /* world_survey.c */
 int vr_link_views(vr_views *out) { (void)out; return 0; }            /* the VR link (totk_vr_link.c): no headset */
 void vr_resolution(int *w, int *h) { *w = *h = 0; }                 /* the VR settings (settings_game.h): no eye size */
 extern vr_cam_state g_vr_cam;

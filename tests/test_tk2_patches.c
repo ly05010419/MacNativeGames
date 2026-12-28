@@ -63,7 +63,8 @@ enum { STEP_SITES = 12, BOUNCE_SITES = 3, FADE_SITES = 8, CANVAS_SITES = 11, CAN
        ASPECT_RATIO = 56 /* the ratio's float on the data page */ };
 enum { CANVAS_FROM = STEP_SITES + BOUNCE_SITES + FADE_SITES, ASPECT_FROM = CANVAS_FROM + CANVAS_SITES,
        SWAP_FROM = ASPECT_FROM + ASPECT_SITES, SWAP_SITES = 3, PHYSICS_FROM = SWAP_FROM + SWAP_SITES, PHYSICS_SITES = 10,
-       PHYSICS_VENEER = BLOCK + 1424, VENEERS_END = BLOCK + 1440 };
+       PHYSICS_VENEER = BLOCK + 1424, VENEERS_END = BLOCK + 1440,
+       BENCH_CAM_SITE = 0x6e04e8, BENCH_CAM_WORD = 0xb0019eaau, BENCH_CAM_STUB = BLOCK + 1440, BENCH_CAM_WORDS = 27 };
 
 /* The graphics layer's MetalFX flags (nvn_mtl.m), which the resolution modes set. */
 static int mfx_output_flag, mfx_upscale_flag, mfx_target_flag;
@@ -581,6 +582,23 @@ static void check_aspect_ratios(void) {
 #include "test_tk2_effects.h"   /* the effects page's patches (effects_patch.h) */
 #include "test_tk2_prompts.h"   /* the button prompts' hook (prompt_cache.h) */
 
+static void check_bench_cam(void) {
+    CHECK(b_target(BENCH_CAM_SITE) == BENCH_CAM_STUB, "bench cam site: %#x", word_at(BENCH_CAM_SITE));
+    CHECK(runtime_bench_cam == m.base + DATA_PAGE + 0x100, "runtime_bench_cam pointer mismatch");
+    unsigned reg = 99;
+    CHECK(word_at(BENCH_CAM_STUB) == 0xf81f0febu, "bench cam push x11: %#x", word_at(BENCH_CAM_STUB));
+    CHECK(adrp_page(BENCH_CAM_STUB + 4, &reg) == DATA_PAGE && reg == 10, "bench cam data adrp: %#x", word_at(BENCH_CAM_STUB + 4));
+    CHECK(word_at(BENCH_CAM_STUB + 8) == 0x9104014au && word_at(BENCH_CAM_STUB + 12) == 0xb940014bu, "bench cam block load");
+    int bit = -1;
+    CHECK(cond_target(BENCH_CAM_STUB + 16, &bit) == BENCH_CAM_STUB + 24 * 4, "bench cam cbz target");
+    CHECK(word_at(BENCH_CAM_STUB + 24 * 4) == 0xf84107ebu, "bench cam pop x11: %#x", word_at(BENCH_CAM_STUB + 24 * 4));
+    reg = 99;
+    CHECK(adrp_page(BENCH_CAM_STUB + 25 * 4, &reg) == 0x3ab5000 && reg == 10, "bench cam replayed adrp: %#x", word_at(BENCH_CAM_STUB + 25 * 4));
+    CHECK(b_target(BENCH_CAM_STUB + 26 * 4) == BENCH_CAM_SITE + 4, "bench cam branch back: %#llx", (long long)b_target(BENCH_CAM_STUB + 26 * 4));
+    CHECK(empty(BENCH_CAM_STUB + BENCH_CAM_WORDS * 4, HEADLOOK_V1), "bench cam stub spills");
+    for (unsigned i = 0; i < 112; i++) if (runtime_bench_cam[i]) { CHECK(0, "bench cam block not zeroed at +%u", i); break; }
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "patch";
     m.name = "main";
@@ -593,6 +611,7 @@ int main(int argc, char **argv) {
     place_effect_words();
     place_prompt_words();
     place_headlook_words();
+    { uint32_t w = BENCH_CAM_WORD; memcpy(m.base + BENCH_CAM_SITE, &w, 4); }
     uint32_t odd = 0x1e201821;
     if (!strcmp(mode, "mismatch-step")) memcpy(m.base + 0x35845c, &odd, 4);
     if (!strcmp(mode, "mismatch-bounce")) memcpy(m.base + 0x44c518, &odd, 4);
@@ -613,6 +632,8 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "physics-tail-in-use")) m.base[PHYSICS_VENEER + 9] = 1;
     if (!strcmp(mode, "mismatch-headlook")) memcpy(m.base + CAM_SITE, &odd, 4);
     if (!strcmp(mode, "headlook-tail-in-use")) m.base[HEADLOOK_V2 + 4] = 1;
+    if (!strcmp(mode, "mismatch-bench-cam")) memcpy(m.base + BENCH_CAM_SITE, &odd, 4);
+    if (!strcmp(mode, "bench-cam-tail-in-use")) m.base[BENCH_CAM_STUB + 12] = 1;
     /* sites: every word of main's text the patches check (the verified words this harness places, which every patch
        compares before it writes) or write, one "0x<offset>" a line: games/totk/scripts/tk2_runtime_sites.txt, the sites
        a code mod may not change (scripts/patch_sites.py). The caller names the 5K heap overlay, so every patch is in. */
@@ -668,6 +689,9 @@ int main(int argc, char **argv) {
         check_aspect(21.0f / 9);
         CHECK(near(runtime_aspect_start(), 21.0 / 9) && near(runtime_aspect_ratio(), 21.0 / 9) && runtime_aspect_now() == 21.0f / 9,
               "TOTK_ASPECT=21:9: start %g, ratio %g, now %g", runtime_aspect_start(), runtime_aspect_ratio(), runtime_aspect_now());
+    } else if (!strcmp(mode, "bench-cam")) {
+        check_bench_cam();
+        check_headlook_words();
     } else {
         check_frame_step();
         check_bounce();
@@ -679,6 +703,7 @@ int main(int argc, char **argv) {
         check_aspect_ratios();
         check_effects();
         check_prompts();
+        CHECK(word_at(BENCH_CAM_SITE) == BENCH_CAM_WORD && !runtime_bench_cam, "bench cam must stay off without TOTK_SURVEY=1");
         if (!strcmp(mode, "mismatch-headlook") || !strcmp(mode, "headlook-tail-in-use") || !strcmp(mode, "no-headlook")) {
             /* switched off, the game's code as it was (the panel's row left out) */
             CHECK(word_at(CAM_SITE) == (!strcmp(mode, "mismatch-headlook") ? odd : HEADLOOK_WORDS[0].word) &&

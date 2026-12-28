@@ -873,11 +873,17 @@ static void survey_wait_debug(const NVNsync *s) {
     }
     guest_chain("survey wait");
 }
+#ifdef GAME_TOTK2
+extern uintptr_t runtime_survey_sync_address(void);
+#endif
 static void survey_after_wait(const NVNsync *s) {
     if (__builtin_expect(atomic_load_explicit(&runtime_survey_pending, memory_order_relaxed), 0)) {
         survey_wait_debug(s);
         uintptr_t at = g_game_sys ? *(const uintptr_t *)(uintptr_t)(g_game_sys + runtime_survey_sync[0]) : 0;
         if (at && runtime_survey_sync[1] >= 0) at = *(const uintptr_t *)(at + runtime_survey_sync[1]);
+#ifdef GAME_TOTK2
+        if (!at) at = runtime_survey_sync_address();
+#endif
         if (at && (uintptr_t)s == at) runtime_survey_tick(g_frame);
     }
 }
@@ -3158,6 +3164,10 @@ static void find_game_sys(void) {
     }
 }
 static void game_work_tick(uint64_t frame) {
+#ifdef GAME_NS2
+    (void)frame;
+    return;
+#else
     if (!g_game_sys) return;
     static double win[300]; static int n; static uint64_t over33;
     int64_t t = *(volatile int64_t *)(uintptr_t)(g_game_sys + 0x118); double ms = t / 19200.0;
@@ -3172,6 +3182,7 @@ static void game_work_tick(uint64_t frame) {
       LOG("[nvn] 帧结束方式 至帧 %llu：+0x222=%#x +0x223=%u（1 每帧等上一帧 GPU 做完）+0x224=%u +0x225=%#x +0xa6=%u +0x50=%d +0x88=%u", (unsigned long long)frame,
           b[0x222], b[0x223], b[0x224], b[0x225], b[0xa6], *(const int32_t *)(b + 0x50), *(const uint32_t *)(b + 0x88)); }
     n = 0;
+#endif
 }
 /* TOTK diagnostic "flag framewait 0|1": the game's frame-end mode request (system object +0x224: 2 = no per-frame wait for the
    GPU, 1 = wait), applied by the game at the start of its next frame (main+0x8f69e0). Measurement only. */
