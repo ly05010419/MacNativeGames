@@ -26,6 +26,7 @@
 #define EDITION_NAME "Breath of the Wild NS2"
 #include "ns2_edition_patches.h"   /* checked words, veneers, the measured frame step */
 #include "botw_fov.h"              /* field of view parsing, clamping and data-page slot offsets */
+#include "botw_shadow_res.h"       /* sun shadow cascade 2048 parsing, state and heap growth */
 
 enum {   /* the veneer block, in bytes from its start */
     BW2_BLEND = 0, BW2_BLEND_WORDS = 7,      /* patch_blend_first_step */
@@ -256,6 +257,62 @@ static void bw2_patch_emitters(Module *m, uint64_t page, uint64_t stub) {
     fprintf(stderr, "[totk] " EDITION_NAME ": particle emitters wait by real time (TOTK_EMIT_WAIT=0: as shipped)\n");
 }
 
+/* The sun shadow map at 2048 per cascade (botw_shadow_res.h; TOTK_SHADOW_RES=2048 or shadows.txt, off by default):
+   the cascade controller (main+0xf26550, 1.9.0's main+0x124ee70) fills its five-level 16-bit table at +0x44 with
+   {480, 1080, 1080, 1440, 2048} (level 4 at main+0xf265f8; levels 0-3 packed into x8 at main+0xf26600..0xf2660c).
+   Docked play uses level 3 (1440x1440, three Depth16Unorm layers + half-size copy = 15.55 MiB vs 30.00 MiB at 2048,
+   +14.45 MiB; the GPU heap grows by SHADOW_RES_HEAP_MIB = 48 MiB in bw2_canvas.h). */
+static struct shadow_res_state g_bw2_shadow;
+static _Atomic int g_bw2_shadow_saved;
+static pthread_once_t g_bw2_shadow_once = PTHREAD_ONCE_INIT;
+static void bw2_shadow_res_init(void) {
+    char word[32];
+    int have = runtime_setting_word("shadows.txt", word, sizeof word);
+    g_bw2_shadow = shadow_res_start(getenv("TOTK_SHADOW_RES"), have ? word : NULL);
+    atomic_store_explicit(&g_bw2_shadow_saved, g_bw2_shadow.saved, memory_order_release);
+}
+static void bw2_shadow_res_read(void) { pthread_once(&g_bw2_shadow_once, bw2_shadow_res_init); }
+static int bw2_shadow_res_wanted(void) { bw2_shadow_res_read(); return g_bw2_shadow.applied != 0; }
+static void bw2_patch_shadow_res(Module *m) {
+    const char *env = getenv("TOTK_SHADOW_RES");
+    bw2_shadow_res_read();
+    if (g_bw2_shadow.bad && g_bw2_shadow.from == SHADOW_FROM_ENV)
+        fprintf(stderr, "[totk] " EDITION_NAME " TOTK_SHADOW_RES=%s: not 0 or 2048; shadows as shipped\n", env);
+    if (g_bw2_shadow.bad && g_bw2_shadow.from == SHADOW_FROM_FILE)
+        fprintf(stderr, "[totk] " EDITION_NAME " shadows.txt: not off or 2048; shadows as shipped\n");
+    unsigned w = 0, h = 0;
+    if (g_bw2_shadow.applied && !runtime_output_res(&w, &h)) {
+        g_bw2_shadow.applied = 0;
+        fprintf(stderr, "[totk] " EDITION_NAME " sun shadow map as shipped: the 2048 one needs the larger heaps that TOTK_OUTPUT_RES=0 turns off\n");
+    }
+    if (!g_bw2_shadow.applied) {
+        fprintf(stderr, "[totk] " EDITION_NAME " sun shadow map as shipped (480/1080/1080/1440 per level; TOTK_SHADOW_RES=2048 or shadows.txt for 2048)\n");
+        return;
+    }
+    const EditionWord words[] = {
+        {0xf265f8, 0x52810008u /* mov w8, #2048 */, 0x52810008u},
+        {0xf265fc, 0x79009a68u /* strh w8, [x19, #0x4c] */, 0x79009a68u},
+        {0xf26600, 0xd2803c08u /* mov x8, #480 */, shadow_res_word(0)},
+        {0xf26604, 0xf2a08708u /* movk x8, #1080, lsl #16 */, shadow_res_word(1)},
+        {0xf26608, 0xf2c08708u /* movk x8, #1080, lsl #32 */, shadow_res_word(2)},
+        {0xf2660c, 0xf2e0b408u /* movk x8, #1440, lsl #48 */, shadow_res_word(3)},
+        {0xf26610, 0xf8044268u /* stur x8, [x19, #0x44] */, 0xf8044268u},
+    };
+    edition_check(m, words, BW2_COUNT(words), EDITION_NAME ": sun shadow cascade code differs from verified 1.9.0");
+    edition_write(m, words, BW2_COUNT(words));
+    fprintf(stderr, "[totk] " EDITION_NAME " sun shadow map 2048 per cascade (shipped 480/1080/1080/1440; from %s)\n",
+            g_bw2_shadow.from == SHADOW_FROM_ENV ? "TOTK_SHADOW_RES" : "shadows.txt");
+}
+int runtime_shadow_res_available(void) { return 1; }
+int runtime_shadow_res_locked(void) { return getenv("TOTK_SHADOW_RES") != NULL; }
+int runtime_shadow_res_saved(void) { bw2_shadow_res_read(); return atomic_load_explicit(&g_bw2_shadow_saved, memory_order_acquire); }
+void runtime_shadow_res_save(int size) {
+    bw2_shadow_res_read();
+    int saved = size > 0 ? (int)SHADOW_RES_SIZE : 0;
+    atomic_store_explicit(&g_bw2_shadow_saved, saved, memory_order_release);
+    runtime_setting_save("shadows.txt", saved ? "2048" : "off", "sun shadow size");
+}
+
 #include "../third_party/d2r_gfx/gfx/nvn/mfx_target.h"   /* mfx_target_pack: 4K + MetalFX's fixed 5K output */
 #include "bw2_canvas.h"   /* the settings panel's resolution (bw2_patch_canvas) */
 
@@ -421,6 +478,7 @@ static void bw2_patches(Module *m) {
     const uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL;
     if (page + 0x4000 != m->size) runtime_fail(EDITION_NAME ": data page layout");
     bw2_patch_canvas(m, page);
+    bw2_patch_shadow_res(m);
     botw_aspect_install(m);
     const uint64_t block = edition_veneer_block(m, BW2_VENEERS);
     bw2_patch_pouch(m, page, block + BW2_POUCH);

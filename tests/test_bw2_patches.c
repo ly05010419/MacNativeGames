@@ -17,17 +17,27 @@ void *runtime_symbol(const char *name) { (void)name; return NULL; }
 static int mfx_output_flag, mfx_target_flag;
 int mfxup_output_enabled(void) { return mfx_output_flag; }
 void dm_gfx_set_flag(const char *name, int v) { if (!strcmp(name, "mfx_output")) mfx_output_flag = v; if (!strcmp(name, "mfx_target")) mfx_target_flag = v; }
+static char last_saved_name[64], last_saved_word[64];
 int runtime_setting_word(const char *name, char *word, size_t size) {
-    const char *v = !strcmp(name, "graphics-fov.txt") ? getenv("TEST_FOV_FILE") : NULL;
+    const char *v = !strcmp(name, "graphics-fov.txt") ? getenv("TEST_FOV_FILE")
+                  : !strcmp(name, "shadows.txt") ? getenv("TEST_SHADOW_FILE") : NULL;
     if (!v) return 0;
     snprintf(word, size, "%s", v);
     return 1;
 }
-void runtime_setting_save(const char *name, const char *word, const char *what) { (void)name; (void)word; (void)what; }
+void runtime_setting_save(const char *name, const char *word, const char *what) {
+    (void)what;
+    snprintf(last_saved_name, sizeof last_saved_name, "%s", name);
+    snprintf(last_saved_word, sizeof last_saved_word, "%s", word);
+}
 extern int runtime_fov_available(void);
 extern int runtime_fov_scale_locked(void);
 extern double runtime_fov_scale(void);
 extern void runtime_fov_scale_set(double k);
+extern int runtime_shadow_res_available(void);
+extern int runtime_shadow_res_locked(void);
+extern int runtime_shadow_res_saved(void);
+extern void runtime_shadow_res_save(int size);
 
 static unsigned failures;
 #define CHECK(c, ...) do { if (!(c)) { failures++; printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -68,6 +78,9 @@ static const struct { uint32_t off, word; } SITES[] = {
     /* the pouch's Link's camera (the picture ratio) */
     {0x9e768c, 0x9406172e}, {0x9eac98, 0xa94a2269}, {0x9eac9c, 0xbd407920}, {0x9eaca0, 0xbd00b500}, {0x9eaca4, 0xbd407d20},
     {0x9eacac, 0x39002109}, {0x9eacb0, 0xbd00b900}, {0x9eacb4, 0xa94a0268}, {0x9eacbc, 0xbd407500}, {0x9eacc8, 0x1406095a},
+    /* the sun shadow cascade table (main+0xf26550) */
+    {0xf265f8, 0x52810008}, {0xf265fc, 0x79009a68}, {0xf26600, 0xd2803c08}, {0xf26604, 0xf2a08708},
+    {0xf26608, 0xf2c08708}, {0xf2660c, 0xf2e0b408}, {0xf26610, 0xf8044268},
     /* the size statics' initialisers and the heaps */
     {0x8f9974, 0xd2814009}, {0x8f9980, 0xf2c0b409}, {0x8f99a8, 0xd2814009}, {0x8f99b4, 0xf2c0b409}, {0xf39104, 0xd2814009}, {0xf39110, 0xf2c0b409},
     {0x8f990c, 0xd281e009}, {0x8f9918, 0xf2c10e09}, {0x8f9940, 0xd281e009}, {0x8f994c, 0xf2c10e09},
@@ -345,6 +358,27 @@ static void check_fov(void) {
     runtime_fov_scale_set(1.0);
     CHECK(fbits(fov_through(3.0f)) == fbits(3.0f), "FOV reset back to 1x skips cap");
 }
+static void shadow_table_run(uint16_t out[5]) {
+    uint8_t ctrl[0x60]; memset(ctrl, 0, sizeof ctrl);
+    Regs r; memset(&r, 0, sizeof r); r.x[19] = (uintptr_t)ctrl;
+    run(0xf265f8, 0xf26614, &r);
+    memcpy(out, ctrl + 0x44, 10);
+}
+static void check_shadow(int on, int five_k) {
+    uint16_t table[5]; shadow_table_run(table);
+    const uint16_t shipped[5] = {480, 1080, 1080, 1440, 2048};
+    const uint16_t patched[5] = {2048, 2048, 2048, 2048, 2048};
+    const uint16_t *want = on ? patched : shipped;
+    for (int i = 0; i < 5; i++) CHECK(table[i] == want[i], "shadow cascade[%d] = %u, want %u", i, table[i], want[i]);
+    CHECK(runtime_shadow_res_available() == 1, "shadow res available");
+    if (on) {
+        const unsigned gpu = five_k ? 1900 : 1084, swap = five_k ? 352 : 192, more = five_k ? 1600 : 640;
+        CHECK(movz_mib(0xf38f4c) == gpu && movz_mib(0x8f9530) == swap, "shadow GPU heap %u MiB, swap %u MiB", movz_mib(0xf38f4c), movz_mib(0x8f9530));
+        CHECK(size_mib(0x8f9194, 0x8f919c) == 8856 + more && size_mib(0x1220, 0x1224) == 8920 + more,
+              "shadow root %llu MiB, memory %llu MiB", size_mib(0x8f9194, 0x8f919c), size_mib(0x1220, 0x1224));
+        CHECK(runtime_output_res_extra_bytes() == (uint64_t)more << 20, "shadow extra bytes %llu", (unsigned long long)runtime_output_res_extra_bytes());
+    }
+}
 static float page_float(unsigned off) { float v; memcpy(&v, m.base + DATA_PAGE + off, 4); return v; }
 
 int main(int argc, char **argv) {
@@ -374,8 +408,28 @@ int main(int argc, char **argv) {
         runtime_frame_step_update(now += 300000000); runtime_frame_step_update(now += 8000000);
         CHECK(fabsf(page_float(4) - 0.008f) < 1e-6f, "after a gap %g", page_float(4));
         check_fov();
+        check_shadow(0, 0);
+        CHECK(!runtime_shadow_res_locked() && runtime_shadow_res_saved() == 0, "shadow default unlocked/off");
+        runtime_shadow_res_save(2048);
+        CHECK(runtime_shadow_res_saved() == 2048 && !strcmp(last_saved_name, "shadows.txt") && !strcmp(last_saved_word, "2048"), "shadow save 2048");
+        runtime_shadow_res_save(0);
+        CHECK(runtime_shadow_res_saved() == 0 && !strcmp(last_saved_word, "off"), "shadow save off");
         check_canvas(0);   /* last: it presents frames */
         check_aspect();
+    } else if (!strcmp(mode, "shadow-on")) {
+        CHECK(changed == 14 + 9 + 13 + 1 + 4, "shadow-on: %u words changed", changed);
+        check_shadow(1, 0);
+        printf("shadow-on locked=%d saved=%d\n", runtime_shadow_res_locked(), runtime_shadow_res_saved());
+        /* Toggling off saves next launch as off without altering this run's patched cascade table. */
+        runtime_shadow_res_save(0);
+        CHECK(runtime_shadow_res_saved() == 0 && !strcmp(last_saved_name, "shadows.txt") && !strcmp(last_saved_word, "off"), "shadow toggle off saves off");
+        check_shadow(1, 0);
+    } else if (!strcmp(mode, "shadow-on-5k")) {
+        CHECK(changed == 14 + 14 + 13 + 1 + 4, "shadow-on-5k: %u words changed", changed);
+        check_shadow(1, 1);
+    } else if (!strcmp(mode, "shadow-off")) {
+        check_shadow(0, 0);
+        printf("shadow-off changed=%u locked=%d saved=%d\n", changed, runtime_shadow_res_locked(), runtime_shadow_res_saved());
     } else if (!strcmp(mode, "fov-start")) {
         const float want = (float)runtime_fov_scale();
         CHECK(runtime_fov_available() == 1, "FOV available at start");

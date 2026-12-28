@@ -53,7 +53,8 @@ class Bw2Patches(unittest.TestCase):
 
     def run_mode(self, *arguments, cwd=None, **env):
         environment = {k: v for k, v in os.environ.items()
-                       if k not in SWITCHES and k not in ('TOTK_REALTIME', 'TOTK_FOV_SCALE', 'TEST_FOV_FILE')}
+                       if k not in SWITCHES and k not in ('TOTK_REALTIME', 'TOTK_FOV_SCALE', 'TEST_FOV_FILE',
+                                                          'TOTK_SHADOW_RES', 'TEST_SHADOW_FILE')}
         environment.update(env)
         return subprocess.run([str(self.executable), *arguments], capture_output=True, text=True, env=environment, timeout=60,
                               cwd=cwd or self.directory.name)
@@ -100,6 +101,34 @@ class Bw2Patches(unittest.TestCase):
         bad_res = self.run_mode('fov-start', TOTK_FOV_SCALE='9.0')
         self.assertEqual(bad_res.returncode, 0, bad_res.stdout + bad_res.stderr)
         self.assertIn('fov-start scale=1 locked=1', bad_res.stdout)
+
+    def test_shadow_res_2048_and_heaps(self):
+        env_res = self.run_mode('shadow-on', TOTK_SHADOW_RES='2048')
+        self.assertEqual(env_res.returncode, 0, env_res.stdout + env_res.stderr)
+        self.assertIn('shadow-on locked=1 saved=0', env_res.stdout)
+        file_res = self.run_mode('shadow-on', TEST_SHADOW_FILE='2048\n')
+        self.assertEqual(file_res.returncode, 0, file_res.stdout + file_res.stderr)
+        self.assertIn('shadow-on locked=0 saved=2048', file_res.stdout)
+        file_reset = self.run_mode('shadow-off', TEST_SHADOW_FILE='off\n')
+        self.assertEqual(file_reset.returncode, 0, file_reset.stdout + file_reset.stderr)
+        self.assertIn('shadow-off changed=42 locked=0 saved=0', file_reset.stdout)
+        override_off = self.run_mode('shadow-off', TOTK_SHADOW_RES='0', TEST_SHADOW_FILE='2048\n')
+        self.assertEqual(override_off.returncode, 0, override_off.stdout + override_off.stderr)
+        self.assertIn('shadow-off changed=37 locked=1 saved=2048', override_off.stdout)
+        no_heaps = self.run_mode('shadow-off', TOTK_SHADOW_RES='2048', TOTK_OUTPUT_RES='0')
+        self.assertEqual(no_heaps.returncode, 0, no_heaps.stdout + no_heaps.stderr)
+        self.assertIn('shadow-off changed=28 locked=1 saved=0', no_heaps.stdout)
+        with tempfile.TemporaryDirectory() as app:
+            mark = Path(app) / 'extracted/bw2/native-5k'
+            mark.parent.mkdir(parents=True)
+            mark.write_text('5120x2880\n')
+            res5k = self.run_mode('shadow-on-5k', cwd=app, TOTK_SHADOW_RES='2048')
+        self.assertEqual(res5k.returncode, 0, res5k.stdout + res5k.stderr)
+        for offset in ('f265f8', 'f2660c'):
+            with self.subTest(offset):
+                bad = self.run_mode('mismatch', offset, TOTK_SHADOW_RES='2048')
+                self.assertEqual(bad.returncode, 3, bad.stdout + bad.stderr)
+                self.assertIn('runtime_fail: Breath of the Wild NS2: sun shadow cascade code differs', bad.stdout)
 
     def test_other_code_is_refused(self):
         for offset, message in (('13cc988', 'frame-step'), ('f3690c', 'frame-step'), ('b69768', 'held-button'),
