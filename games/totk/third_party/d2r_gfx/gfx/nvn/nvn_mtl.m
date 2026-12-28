@@ -20340,7 +20340,7 @@ static void taa_queue_residency(void) {   // key 5's and the temporal upscale's 
     static int added; if (added) return;
     id<MTLResidencySet> r = taa_residency(); if (r) { [g_q4 addResidencySet:r]; added = 1; }
 }
-#ifndef GAME_BOTW
+#if !defined(GAME_BOTW) && !defined(GAME_BOTW2)
 /* TOTK_MFX_TEMPORAL (totk_taa.m tup_*, experimental): at the same draw, MetalFX temporal upscaling into the canvas, ahead of
    the spatial path. The input is this frame's compose output (0ac9a549 writes it; the game's FXAA 22a61cb1 reads it and
    writes the upscale's source): the picture before FXAA, on the pixel grid of the G-buffer depth. When that is not at
@@ -20454,7 +20454,7 @@ static int mfxup_draw(NvProg *pr) {
             }
         }
     }
-#ifndef GAME_BOTW
+#if !defined(GAME_BOTW) && !defined(GAME_BOTW2)
     if (tup_enabled() || tup_active()) {   // the latched state too: a frame jittered for the upscale is upscaled
         if (TAA_COMPOSE(fs) && R.rt.n && R.rt.color[0]) { g_tup_composed = tex_mtl(R.rt.color[0]); g_tup_composed_frame = atomic_load(&g_cur_frame); }   // tup_dock's input
         if (tup_dock(fs)) return 1;   // the temporal upscale wrote the canvas instead of this draw
@@ -27968,7 +27968,7 @@ void botw_ashot_poll(const void *tv, long cur) {
     } else i++;
 }
 #endif
-#if defined(GAME_BOTW) || defined(GAME_OOT)
+#if defined(GAME_BOTW) || defined(GAME_BOTW2) || defined(GAME_OOT)
 /* A frame with no UI draw (the idle camera hides the HUD) never reaches the scene copy: the first draw into a presented
    texture after the upscale (the canvas copied to the screen) copies the canvas, which holds the whole picture, as the
    scene and clears the UI layer, so the frame is interpolated like the others. A frame with UI has its copy already. */
@@ -28115,10 +28115,12 @@ void botw_dead_forget(const uint64_t *serials, size_t n) {
         if (kept) { BOTW_SERIAL_NOTE(k, "dead copy swept: texture released") serial_del(k); treg_drop_serial(k); }
     }
 }
+#endif
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* Key 2 (MetalFX frame interpolation): the scene copy is taken before the first UI draw into the canvas, and in this game
    the canvas is also drawn into early in the frame, before the scene (cleared, a few draws); only a draw after the upscale
-   draw bd7ffdd4 (or after MetalFX replaced it, mfxup_dock) counts as UI. Handheld composes directly into the canvas
-   instead: that compose is the scene, and only the following draws are UI. Reset every game frame (BOTW_MFX_FRAME_RESET). */
+   draw (1.9.0 bd7ffdd4, NS2 a2047493; or after MetalFX replaced it, mfxup_dock) counts as UI. Handheld composes directly
+   into the canvas instead: that compose is the scene, and only the following draws are UI. Reset every game frame (BOTW_MFX_FRAME_RESET). */
 static int g_botw_scene_ready;
 void botw_mfx_scene_ready(void) { g_botw_scene_ready = 1; }
 void botw_mfx_frame_reset(void) { g_botw_scene_ready = 0; }
@@ -28134,8 +28136,6 @@ void botw_mfx_no_ui_scene(void) {   /* mfx_scene_without_ui, above */
     if (!canvas || canvas->serial != g_mfx.canvas || !mfx_enabled()) return;
     mfx_scene_without_ui(canvas);
 }
-#endif
-#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* Key 4: the quad draws a picture of the scene (the menus' blurred game picture): its fragment texture 0 was rendered by
    the GPU at about 16:9 and is at least 320 pixels wide. It keeps the full width (UW_NOT_UI_DRAW, nvn_obj.h). */
 int botw_uw_scene_picture(void) {

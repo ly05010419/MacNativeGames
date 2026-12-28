@@ -104,6 +104,9 @@ class ComposeUpscale(unittest.TestCase):
              {'f7ee6fe10b925543e905dfc9437ce67dc21a118d465b03bb3c9eccafdf2e33c4-0'}, True),
             ('botw160_ios', ['-DGAME_BOTW=1', '-DGAME_BOTW160=1', '-UTARGET_OS_IPHONE', '-DTARGET_OS_IPHONE=1'],
              {'d14b1c38f70d2ed8355a18183099d088e798b831f919c8be4d1f797a3cdc2689-0'}, True),
+            ('botw2_mac', ['-DGAME_BOTW2=1', '-DGAME_NS2=1', '-UTARGET_OS_IPHONE', '-DTARGET_OS_IPHONE=0'],
+             {'8df2e4b9effddb1f1a874a09914c37bac8e348df06315925efb3cecc1bddd15c-0',
+              'e10312019a4e8c0ea507142e5e0bc42ae8cd3131c180d5cf769a6e890b4ca9c0-0'}, True),
             ('splr', ['-DGAME_SPLR=1', '-UTARGET_OS_IPHONE', '-DTARGET_OS_IPHONE=0'],
              {'497030cc168cca360ac7728b0fb1ca59ae18a4970dce2046b4065fbbac141c01-0'}, False),
             ('oot', ['-DGAME_OOT=1', '-UTARGET_OS_IPHONE', '-DTARGET_OS_IPHONE=0'],
@@ -117,6 +120,8 @@ class ComposeUpscale(unittest.TestCase):
         all_keys = [
             'f7ee6fe10b925543e905dfc9437ce67dc21a118d465b03bb3c9eccafdf2e33c4-0',
             'd14b1c38f70d2ed8355a18183099d088e798b831f919c8be4d1f797a3cdc2689-0',
+            '8df2e4b9effddb1f1a874a09914c37bac8e348df06315925efb3cecc1bddd15c-0',
+            'e10312019a4e8c0ea507142e5e0bc42ae8cd3131c180d5cf769a6e890b4ca9c0-0',
             '497030cc168cca360ac7728b0fb1ca59ae18a4970dce2046b4065fbbac141c01-0',
             '99d1ecbf2947464b-0',
             '6b1084b28602c5776ef1485251edf6a2cb695cfb6050fcf02bf4f30b5d0bc6fb-0',
