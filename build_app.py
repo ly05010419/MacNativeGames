@@ -232,7 +232,7 @@ def run(cmd, log, cwd=None, env=None, quiet=True):
     if p.returncode:
         if not log.exists():   # the site's report 1926 was the traceback of this read
             raise BuildError(f'{command_name(cmd)} failed: the work folder was moved or deleted while the app was being built ({log} is gone); start the build again')
-        tail = log.read_text(errors='replace').splitlines()[-25:]
+        tail = last_lines(log, 25)
         raise BuildError(f'{command_name(cmd)} failed (exit {p.returncode}){failure_reason(tail)}; full output: {log}\n' + '\n'.join(tail))
 
 
@@ -423,8 +423,8 @@ def developer_tools(args):
     mac = getattr(args, 'platform', 'macos') == 'macos'
     sdk, changes = macos_sdk.sdk(dict(os.environ), None if mac else ())
     if changes is None:
-        raise BuildError(f'the developer tools use the macOS {sdk or "?"} SDK, which has no Metal 4; the build needs the macOS 26 '
-                         'SDK or later. Update Xcode from the App Store, or use the command line tools: sudo xcode-select -s '
+        raise BuildError(f'the developer tools {macos_sdk.unusable(sdk)[0]}. '
+                         'Update Xcode from the App Store, or use the command line tools: sudo xcode-select -s '
                          '/Library/Developer/CommandLineTools (if they are old too: sudo rm -rf /Library/Developer/CommandLineTools '
                          '&& xcode-select --install). xcode-select -p and xcrun --show-sdk-version show what is used')
     for name, value in changes.items() if mac else ():
@@ -459,7 +459,7 @@ import tools.finder_marks as finder_marks  # noqa: E402   what Finder puts on an
 import tools.app_info as app_info  # noqa: E402   an app's Info.plist, whatever its paths hold
 import tools.first_start as first_start  # noqa: E402   macOS reading a new app, done before the player opens it
 import tools.folder_check as folder_check  # noqa: E402   the disks of the work folder and of the app can hold the build
-from tools.failure_reason import failure_reason, macos_refused  # noqa: E402  the last error of a failed step, on its ERROR line
+from tools.failure_reason import failure_reason, last_lines, macos_refused  # noqa: E402  the last error of a failed step, on its ERROR line
 import tools.mac_memory as mac_memory  # noqa: E402   a game whose largest block of memory this Mac's GPU can never hold
 
 

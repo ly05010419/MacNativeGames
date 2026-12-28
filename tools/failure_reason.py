@@ -7,6 +7,11 @@ import errno
 import re
 
 LONGEST = 300
+# a block of the game's files that is not what the file itself says it is (each game's merge_romfs.py / extract_romfs.py):
+# reports 2060 and 2061 named the block only
+_BAD_BLOCK = re.compile(r'IVFC level \d+ block \d+ failed')
+DAMAGED = ('. The game file or the update file is damaged or incomplete, or the update is not one of this game file: dump both '
+           'again. （本体或更新文件损坏、不完整，或两个不配套：请重新导出这两个文件。）')
 _REASON = re.compile(r'(?:[A-Za-z_][\w.]*\.)?([A-Z]\w*(?:Error|Exception)|SystemExit|ERROR): (\S.*)')
 _PLAIN = ('ValueError', 'RuntimeError', 'SystemExit', 'BuildError', 'ERROR')   # raised with a whole sentence: the type adds nothing
 _SAYS_NOTHING = ('CalledProcessError',)   # a command line and its exit code; what that command said is above it
@@ -19,8 +24,19 @@ def failure_reason(lines):
         if not found or found[1] in _SAYS_NOTHING or 'full output: ' in line:   # a step inside the step: its log is named below
             continue
         text = found[2] if found[1] in _PLAIN else f'{found[1]}: {found[2]}'
-        return ': ' + (text if len(text) <= LONGEST else text[:LONGEST - 1] + '…')
+        text = text if len(text) <= LONGEST else text[:LONGEST - 1] + '…'
+        return ': ' + (text + DAMAGED if _BAD_BLOCK.fullmatch(text) else text)
     return ''
+
+
+def last_lines(log, count):
+    """The last lines of a failed step's log. A log that cannot be read does not hide that the step failed: the update of
+    report 2050, on an external disk, ended in a traceback about its log."""
+    try:
+        return log.read_text(errors='replace').strip().splitlines()[-count:]
+    except OSError as error:
+        return [f'ERROR: its log cannot be read any more ({error.strerror}): was the disk of the work folder disconnected, '
+                'or the folder moved or deleted?']
 
 
 def macos_refused(error):

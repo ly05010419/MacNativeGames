@@ -921,6 +921,9 @@ def plan(app, work=None):
     if not all((data / name).is_file() for name in build_app.game_data_files(version)):
         if not (folder / f'totk/extracted/{version}').is_dir():
             return result('full', 'the app has no game data folder and its work folder holds no files of its build to make one', **shown)
+        if check_seed_chain(res, runtime_chain(), remake=True):   # such an app is an old one: reports 2048 and 2049 (2026-12-28)
+            return result('fast', 'the app has no game data folder yet and its startup shaders are of another translation chain: '
+                                  'both are made from the work folder', **shown)
         return result('express', 'the app has no game data folder yet: the express update makes it once from the work folder', **shown)
     try:
         check_game_data(data, res, version)

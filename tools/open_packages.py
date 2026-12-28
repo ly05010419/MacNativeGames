@@ -22,7 +22,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from tools.failure_reason import failure_reason  # noqa: E402  the last error of a failed step, on its ERROR line
+from tools.failure_reason import failure_reason, last_lines  # noqa: E402  the last error of a failed step, on its ERROR line
 
 COMPRESSED = {'.nsz': '.nsp', '.xcz': '.xci'}
 # What a build decompresses itself, kept as it is (its work folders know those files by their own records): 'update', or 'all'
@@ -86,7 +86,7 @@ def run(cmd, log, words):
     with log.open('w') as out:
         code = subprocess.run([str(c) for c in cmd], stdout=out, stderr=subprocess.STDOUT, cwd=REPO).returncode
     if code:
-        tail = '\n'.join(log.read_text(errors='replace').splitlines()[-6:])
+        tail = '\n'.join(last_lines(log, 6))
         raise ValueError(f'{words}{failure_reason(tail.splitlines())} (full output: {log})\n{tail}')
 
 
