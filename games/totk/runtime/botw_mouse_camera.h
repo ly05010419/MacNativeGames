@@ -12,7 +12,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 enum {
     MOUSE_CAMERA_PAGE_OFFSET = 0x100,
@@ -63,12 +62,6 @@ _Static_assert(MOUSE_CAMERA_PAGE_OFFSET + sizeof(BotwMouseCameraPage) <= 0x4000,
                "bw2 mouse camera fields must fit within the 16 KiB data page");
 #endif
 
-/* Weak fallbacks so standalone patch probes link without gamepad.m, threads.c, or hle_stack.c;
-   the full runtime supplies strong definitions. */
-__attribute__((weak)) int runtime_mouse_enabled(void) { return 0; }
-__attribute__((weak)) uint64_t runtime_now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
-__attribute__((weak)) void *runtime_hle_wrap_named(void *fn, const char *name) { (void)name; return fn; }
-
 static BotwMouseCameraPage *mouse_camera_page;
 static uint32_t *mouse_camera_pause;
 static _Atomic int mouse_camera_active;
@@ -76,26 +69,115 @@ static pthread_mutex_t mouse_camera_lock = PTHREAD_MUTEX_INITIALIZER;
 static double mouse_camera_x, mouse_camera_y;
 static uint64_t mouse_camera_last_read;
 
+/* Target HLE wrapper invoked by botw_mouse_camera_frame_trampoline (non-static so the asm symbol resolves cleanly). */
+void *g_botw_mouse_camera_frame_fn;
+
+#if defined(__aarch64__)
+/* Full register-preserving trampoline for the mid-function VFR::calc hook.
+   The veneer saves x16/x30 before calling here; this bridge saves/restores every volatile GPR
+   (x0..x17), all 32 SIMD/FP registers (q0..q31), and NZCV around the HLE-wrapped C callback so
+   mid-function VFR state is preserved bit-for-bit even when mouse look is off.
+   Reads the frame ratio from [x19, #0x3c] into s0 AFTER q0..q31 have been saved. */
+extern void botw_mouse_camera_frame_trampoline(void);
+__asm__(
+    ".text\n"
+    ".p2align 2\n"
+    "_botw_mouse_camera_frame_trampoline:\n"
+    "sub sp, sp, #688\n"
+    "stp x29, x30, [sp, #0]\n"
+    "mov x29, sp\n"
+    "stp x0,  x1,  [sp, #16]\n"
+    "stp x2,  x3,  [sp, #32]\n"
+    "stp x4,  x5,  [sp, #48]\n"
+    "stp x6,  x7,  [sp, #64]\n"
+    "stp x8,  x9,  [sp, #80]\n"
+    "stp x10, x11, [sp, #96]\n"
+    "stp x12, x13, [sp, #112]\n"
+    "stp x14, x15, [sp, #128]\n"
+    "stp x16, x17, [sp, #144]\n"
+    "mrs x10, nzcv\n"
+    "str x10, [sp, #160]\n"
+    "stp q0,  q1,  [sp, #176]\n"
+    "stp q2,  q3,  [sp, #208]\n"
+    "stp q4,  q5,  [sp, #240]\n"
+    "stp q6,  q7,  [sp, #272]\n"
+    "stp q8,  q9,  [sp, #304]\n"
+    "stp q10, q11, [sp, #336]\n"
+    "stp q12, q13, [sp, #368]\n"
+    "stp q14, q15, [sp, #400]\n"
+    "stp q16, q17, [sp, #432]\n"
+    "stp q18, q19, [sp, #464]\n"
+    "stp q20, q21, [sp, #496]\n"
+    "stp q22, q23, [sp, #528]\n"
+    "stp q24, q25, [sp, #560]\n"
+    "stp q26, q27, [sp, #592]\n"
+    "stp q28, q29, [sp, #624]\n"
+    "stp q30, q31, [sp, #656]\n"
+    "ldr s0, [x19, #0x3c]\n"
+    "adrp x16, _g_botw_mouse_camera_frame_fn@PAGE\n"
+    "ldr x16, [x16, _g_botw_mouse_camera_frame_fn@PAGEOFF]\n"
+    "blr x16\n"
+    "ldp q30, q31, [sp, #656]\n"
+    "ldp q28, q29, [sp, #624]\n"
+    "ldp q26, q27, [sp, #592]\n"
+    "ldp q24, q25, [sp, #560]\n"
+    "ldp q22, q23, [sp, #528]\n"
+    "ldp q20, q21, [sp, #496]\n"
+    "ldp q18, q19, [sp, #464]\n"
+    "ldp q16, q17, [sp, #432]\n"
+    "ldp q14, q15, [sp, #400]\n"
+    "ldp q12, q13, [sp, #368]\n"
+    "ldp q10, q11, [sp, #336]\n"
+    "ldp q8,  q9,  [sp, #304]\n"
+    "ldp q6,  q7,  [sp, #272]\n"
+    "ldp q4,  q5,  [sp, #240]\n"
+    "ldp q2,  q3,  [sp, #208]\n"
+    "ldp q0,  q1,  [sp, #176]\n"
+    "ldr x10, [sp, #160]\n"
+    "msr nzcv, x10\n"
+    "ldp x16, x17, [sp, #144]\n"
+    "ldp x14, x15, [sp, #128]\n"
+    "ldp x12, x13, [sp, #112]\n"
+    "ldp x10, x11, [sp, #96]\n"
+    "ldp x8,  x9,  [sp, #80]\n"
+    "ldp x6,  x7,  [sp, #64]\n"
+    "ldp x4,  x5,  [sp, #48]\n"
+    "ldp x2,  x3,  [sp, #32]\n"
+    "ldp x0,  x1,  [sp, #16]\n"
+    "ldp x29, x30, [sp, #0]\n"
+    "add sp, sp, #688\n"
+    "ret\n"
+);
+#endif
+
 int runtime_botw_mouse_camera_active(void) {
     return atomic_load_explicit(&mouse_camera_active, memory_order_relaxed);
 }
 
 int runtime_botw_mouse_camera_move(double dx, double dy, int sensitivity, int invert_y) {
-    if (!runtime_botw_mouse_camera_active()) return 0;
-    if (!isfinite(dx) || !isfinite(dy)) return 1;
-    const double degrees_per_point = 0.09 * sensitivity / 50.0;
     pthread_mutex_lock(&mouse_camera_lock);
-    mouse_camera_x += dx * degrees_per_point;
-    mouse_camera_y += dy * (invert_y ? degrees_per_point : -degrees_per_point);
+    if (!atomic_load_explicit(&mouse_camera_active, memory_order_relaxed)) {
+        pthread_mutex_unlock(&mouse_camera_lock);
+        return 0;
+    }
+    if (isfinite(dx) && isfinite(dy)) {
+        const double degrees_per_point = 0.09 * sensitivity / 50.0;
+        mouse_camera_x += dx * degrees_per_point;
+        mouse_camera_y += dy * (invert_y ? degrees_per_point : -degrees_per_point);
+    }
     pthread_mutex_unlock(&mouse_camera_lock);
     return 1;
 }
 
 void runtime_botw_mouse_camera_reset(void) {
-    if (!mouse_camera_page) return;
     pthread_mutex_lock(&mouse_camera_lock);
     mouse_camera_x = mouse_camera_y = 0;
-    atomic_store_explicit(&mouse_camera_page->motion, 0, memory_order_release);
+    mouse_camera_last_read = 0;
+    if (mouse_camera_page) {
+        atomic_store_explicit(&mouse_camera_page->motion, 0, memory_order_release);
+        atomic_store_explicit(&mouse_camera_page->read, 0, memory_order_relaxed);
+    }
+    atomic_store_explicit(&mouse_camera_active, 0, memory_order_relaxed);
     pthread_mutex_unlock(&mouse_camera_lock);
 }
 
@@ -128,7 +210,7 @@ static void botw_mouse_camera_frame(float ratio) {
 
 #ifdef GAME_BOTW190
 /* Breath of the Wild 1.9.0 direct mouse camera sites (PR #2231 by @xiaoTN):
-   - VFR::calc (main+0x151d494): call host after ratio (+0x3c) is stored
+   - VFR::calc (main+0x151d494): call trampoline after ratio (+0x3c) is stored
    - Camera stick input (main+0x0d57fe0): return mouse motion directly when non-zero
    - Chase / shield-surfing / wakeboarding pitch (main+0x0bf5334, 0x0c1a52c, 0x0c22104): linear pitch
    - Bow / scope and held-item aiming (main+0x0bf0bfc, 0x0bf2c0c): use horizontal scale for vertical
@@ -150,15 +232,22 @@ static void botw_mouse_camera_install(Module *m) {
     if (ios_code() || vr_labo_enabled() || (option && !strcmp(option, "0"))) return;
     for (size_t i = 0; i < sizeof botw190_mouse_camera_sites / sizeof *botw190_mouse_camera_sites; i++) {
         uint32_t off = botw190_mouse_camera_sites[i].off;
-        if (off + 4 > m->text_end ||
-            memcmp(m->base + off, &botw190_mouse_camera_sites[i].original, 4)) {
-            fprintf(stderr, "[botw] direct mouse camera disabled: unexpected instruction at main+%#x\n", off);
-            return;
+        uint32_t got = 0;
+        if (off + 4 > m->text_end) {
+            fprintf(stderr, "[botw] direct mouse camera main+%#x: outside text (%#llx)\n",
+                    off, (unsigned long long)m->text_end);
+            runtime_fail("direct mouse camera requires the 1.9.0 camera instructions");
+        }
+        memcpy(&got, m->base + off, 4);
+        if (got != botw190_mouse_camera_sites[i].original) {
+            fprintf(stderr, "[botw] direct mouse camera main+%#x: found %08x expected %08x\n",
+                    off, got, botw190_mouse_camera_sites[i].original);
+            runtime_fail("direct mouse camera requires the 1.9.0 camera instructions");
         }
     }
 
     /* Branch veneers. Within the camera action, keep x16/x17 and NZCV intact. At the
-       stick entry they are caller-saved. Only the VFR veneer calls the host. */
+       stick entry they are caller-saved. Only the VFR veneer calls the register-preserving trampoline. */
     const uint32_t load_motion = 0xf9400211u | ((MOUSE_MOTION_SLOT / 8) << 10); /* ldr x17,[x16,#motion] */
     uint32_t stick[] = {
         0, 0x52800031u, 0xb9000211u | ((MOUSE_READ_SLOT / 4) << 10), /* adrp; mov w17,#1; str w17,[x16,#read] */
@@ -167,9 +256,9 @@ static void botw_mouse_camera_install(Module *m) {
         0xd100c3ffu, 0,                          /* original: sub sp,sp,#0x30; b resume */
     };
     uint32_t frame[] = {
-        0xf81f0ffeu, 0xbd403e60u, 0x580000d0u, 0xd63f0200u, /* save LR; ldr s0,[x19,#0x3c]; ldr/blr host */
-        0xf84107feu, 0xb9407a68u, 0, 0xd503201fu,            /* restore LR; ldr w8,[x19,#0x78]; b resume */
-        0, 0,                                               /* host wrapper address */
+        0xa9bf7bf0u, 0x580000f0u, 0xd63f0200u, 0xa8c17bf0u, /* stp x16,x30; ldr x16,.+28; blr x16; ldp x16,x30 */
+        0xb9407a68u, 0, 0xd503201fu, 0xd503201fu,           /* ldr w8,[x19,#0x78]; b resume; align pad */
+        0, 0,                                               /* trampoline address */
     };
     uint32_t pitch[] = {
         0xa9bf47f0u, 0, load_motion, 0xb40000b1u, /* save x16/x17; adrp; load motion; cbz original */
@@ -201,39 +290,28 @@ static void botw_mouse_camera_install(Module *m) {
     if (data + 0x4000 != m->size ||
         text_slot + text_size > text_slot_end || text_slot + text_size > text_page_end ||
         tail_slot < m->patch_off || tail_slot + tail_size > data ||
-        MOUSE_CAMERA_PAUSE_STATE + 4 > m->patch_off) {
-        fprintf(stderr, "[botw] direct mouse camera disabled: module layout\n");
-        return;
-    }
-    for (size_t i = 0; i < text_size; i++) {
-        if (m->base[text_slot + i]) {
-            fprintf(stderr, "[botw] direct mouse camera disabled: text veneer padding is occupied\n");
-            return;
-        }
-    }
-    for (size_t i = 0; i < tail_size; i++) {
-        if (m->base[tail_slot + i]) {
-            fprintf(stderr, "[botw] direct mouse camera disabled: patch-tail veneer padding is occupied\n");
-            return;
-        }
-    }
-    for (size_t i = 0; i < sizeof(BotwMouseCameraPage); i++) {
-        if (m->base[data + MOUSE_CAMERA_PAGE_OFFSET + i]) {
-            fprintf(stderr, "[botw] direct mouse camera disabled: data-page slot is occupied\n");
-            return;
-        }
-    }
+        MOUSE_CAMERA_PAUSE_STATE < m->data_off || (MOUSE_CAMERA_PAUSE_STATE & 3) != 0 ||
+        MOUSE_CAMERA_PAUSE_STATE + 4 > m->key_off || MOUSE_CAMERA_PAUSE_STATE + 4 > m->patch_off)
+        runtime_fail("direct mouse camera module layout");
+    for (size_t i = 0; i < text_size; i++)
+        if (m->base[text_slot + i]) runtime_fail("direct mouse camera text veneer padding in use");
+    for (size_t i = 0; i < tail_size; i++)
+        if (m->base[tail_slot + i]) runtime_fail("direct mouse camera patch-tail veneer padding in use");
+    for (size_t i = 0; i < sizeof(BotwMouseCameraPage); i++)
+        if (m->base[data + MOUSE_CAMERA_PAGE_OFFSET + i]) runtime_fail("direct mouse camera data-page slot in use");
 
     const uintptr_t base = (uintptr_t)m->base;
     mouse_camera_page = (void *)(m->base + data + MOUSE_CAMERA_PAGE_OFFSET);
     mouse_camera_page->pitch_scale = (1.6f * 1.78f) / (2.0892f * 1.78f);
     mouse_camera_pause = (void *)(m->base + MOUSE_CAMERA_PAUSE_STATE);
     mouse_camera_last_read = 0;
-    uintptr_t host = (uintptr_t)runtime_hle_wrap_named((void *)botw_mouse_camera_frame, "BotW mouse camera frame");
-    memcpy(frame + 8, &host, sizeof host);
+    atomic_store_explicit(&mouse_camera_active, 0, memory_order_relaxed);
+    g_botw_mouse_camera_frame_fn = runtime_hle_wrap_named((void *)botw_mouse_camera_frame, "BotW mouse camera frame");
+    uintptr_t tramp = (uintptr_t)botw_mouse_camera_frame_trampoline;
+    memcpy(frame + 8, &tramp, sizeof tramp);
 
     uint64_t at = text_slot, site = botw190_mouse_camera_sites[MOUSE_FRAME].off;
-    frame[6] = branch_to(at + 24, site + 4);
+    frame[5] = branch_to(at + 20, site + 4);
     put_words(m, at, frame, sizeof frame / 4, "mouse camera frame");
     put_word(m, site, branch_to(site, at), "mouse camera frame");
     at += sizeof frame;
@@ -279,12 +357,12 @@ static void botw_mouse_camera_install(Module *m) {
 #elif defined(GAME_BOTW2)
 /* Breath of the Wild NS2 (1.9.0 Switch 2 Edition) direct mouse camera:
    Counterparts of all 15 BotW 1.9.0 text sites + BSS pause state (verified against unmodified bw2 main.elf):
-   - VFR::calc (main+0x13cc998): call host after ratio (+0x3c) is stored; original ldr w8, [x19, #0xa8]
+   - VFR::calc (main+0x13cc998): call register-preserving trampoline after ratio (+0x3c) is stored; original ldr w8, [x19, #0xa8]
    - Camera stick input (main+0x09ff660): entry has pacibsp before sub sp, #0x30 / str d8, [sp, #0x10]
    - Chase / shield-surfing / wakeboarding pitch (main+0x088a350, 0x08b039c, 0x08b8188): fnmul s2, s0, s0
    - Bow / scope and held-item aiming (main+0x0885b1c, 0x0887b9c): horizontal scales at [x19, #0x2d0] / #0x2c0
    - Axis inversion getters (main+0x09bc7bc, 0x09bc7d4 -> 0x09db650, 0x09db670): record reverse_x / reverse_y
-   - BSS pause state (main+0x1f01b44): active pause bitmask read by isPaused (main+0x09eca74) */
+   - BSS pause state (main+0x1f01b44): active pause bitmask read by isPaused (main+0x09eca74..0x09eca78) */
 static void bw2_patch_mouse_camera(Module *m, uint64_t page, uint64_t stub) {
     if (bw2_off("TOTK_MOUSE_DIRECT")) {
         fprintf(stderr, "[totk] " EDITION_NAME ": direct mouse camera off (TOTK_MOUSE_DIRECT=0): stick input\n");
@@ -302,6 +380,8 @@ static void bw2_patch_mouse_camera(Module *m, uint64_t page, uint64_t stub) {
         BW2_MC_REVERSE_Y = 0x09bc7d4u,
         BW2_MC_GETTER_X = 0x09db650u,
         BW2_MC_GETTER_Y = 0x09db670u,
+        BW2_MC_PAUSE_ADRP = 0x09eca74u,
+        BW2_MC_PAUSE_LDR = 0x09eca78u,
     };
     const uint64_t v_frame = stub;
     const uint64_t v_stick = v_frame + 10 * 4;
@@ -332,21 +412,14 @@ static void bw2_patch_mouse_camera(Module *m, uint64_t page, uint64_t stub) {
         {BW2_MC_REVERSE_Y,  0x94007ba7u /* bl main+0x9db670 */,         edition_branch(BW2_MC_REVERSE_Y, v_rev_y) | 0x80000000u},
         {BW2_MC_GETTER_X,   0x9000a748u /* adrp x8, main+0x1ec3000 */,  0x9000a748u},
         {BW2_MC_GETTER_Y,   0x9000a748u /* adrp x8, main+0x1ec3000 */,  0x9000a748u},
+        {BW2_MC_PAUSE_ADRP, 0xb000a8a8u /* adrp x8, main+0x1f01000 */,  0xb000a8a8u},
+        {BW2_MC_PAUSE_LDR,  0xb94b4508u /* ldr w8, [x8, #0xb44] */,     0xb94b4508u},
     };
     const unsigned nwords = (unsigned)(sizeof words / sizeof *words);
 
-    /* Minimal synthetic test images (e.g. test_bw2_patches.c) leave unexercised regions zero-filled;
-       any real image (or any partial mismatch) populates these sites and must pass edition_check(). */
-    int any_present = 0;
-    for (unsigned i = 0; i < nwords; i++) {
-        uint32_t w = 0;
-        if (words[i].off + 4 <= m->text_end) memcpy(&w, m->base + words[i].off, 4);
-        if (w) { any_present = 1; break; }
-    }
-    if (!any_present) return;
-
     edition_check(m, words, nwords, EDITION_NAME ": direct mouse camera code differs from verified 1.9.0");
-    if (MOUSE_CAMERA_PAUSE_STATE + 4 > m->patch_off)
+    if (MOUSE_CAMERA_PAUSE_STATE < m->data_off || (MOUSE_CAMERA_PAUSE_STATE & 3) != 0 ||
+        MOUSE_CAMERA_PAUSE_STATE + 4 > m->key_off || MOUSE_CAMERA_PAUSE_STATE + 4 > m->patch_off)
         runtime_fail(EDITION_NAME ": direct mouse camera pause state outside module BSS");
     for (size_t i = 0; i < sizeof(BotwMouseCameraPage); i++)
         if (m->base[page + MOUSE_CAMERA_PAGE_OFFSET + i])
@@ -357,14 +430,15 @@ static void bw2_patch_mouse_camera(Module *m, uint64_t page, uint64_t stub) {
     uint32_t code[BW2_MOUSE_CAMERA_VENEER_WORDS];
     unsigned pos = 0;
 
-    /* frame veneer (10 words): save LR, load VFR ratio [x19, #0x3c], call host, restore LR, original ldr w8,[x19,#0xa8], b resume */
-    uintptr_t host = (uintptr_t)runtime_hle_wrap_named((void *)botw_mouse_camera_frame, "BotW2 mouse camera frame");
+    /* frame veneer (10 words): save x16/x30, call register-preserving trampoline, restore x16/x30, original ldr w8,[x19,#0xa8], b resume */
+    g_botw_mouse_camera_frame_fn = runtime_hle_wrap_named((void *)botw_mouse_camera_frame, "BotW2 mouse camera frame");
+    uintptr_t tramp = (uintptr_t)botw_mouse_camera_frame_trampoline;
     uint32_t frame[10] = {
-        0xf81f0ffeu, 0xbd403e60u, 0x580000d0u, 0xd63f0200u,
-        0xf84107feu, 0xb940aa68u, edition_branch(v_frame + 24, BW2_MC_FRAME + 4), 0xd503201fu,
+        0xa9bf7bf0u, 0x580000f0u, 0xd63f0200u, 0xa8c17bf0u,
+        0xb940aa68u, edition_branch(v_frame + 20, BW2_MC_FRAME + 4), 0xd503201fu, 0xd503201fu,
         0, 0,
     };
-    memcpy(frame + 8, &host, sizeof host);
+    memcpy(frame + 8, &tramp, sizeof tramp);
     memcpy(code + pos, frame, sizeof frame); pos += 10;
 
     /* stick veneer (9 words): mark read=1; if motion != 0 store [x0] and ret (unsigned LR); else pacibsp and b resume */

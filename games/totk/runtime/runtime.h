@@ -261,9 +261,9 @@ void runtime_mouse_move(double dx, double dy);      /* points, AppKit's deltaX /
 void runtime_mouse_button(int button, int down);    /* main thread; 0 left, 1 right, 2 middle, 3 and 4 the side buttons */
 void runtime_mouse_release(void);                   /* main thread: buttons up, stick centred */
 #if (defined(GAME_BOTW190) || defined(GAME_BOTW2)) && TARGET_OS_OSX
-int runtime_botw_mouse_camera_active(void);         /* botw_mouse_camera.h: direct camera input active */
-int runtime_botw_mouse_camera_move(double dx, double dy, int sensitivity, int invert_y);
-void runtime_botw_mouse_camera_reset(void);
+int runtime_botw_mouse_camera_active(void) __attribute__((weak_import));         /* botw_mouse_camera.h: direct camera input active */
+int runtime_botw_mouse_camera_move(double dx, double dy, int sensitivity, int invert_y) __attribute__((weak_import));
+void runtime_botw_mouse_camera_reset(void) __attribute__((weak_import));
 #endif
 /* The controller's capture button (runtime/gamepad.m): the Share button of a controller GameController reports, or bit 5 of
    a Switch controller's 0x30 HID report (a Pro Controller's square button below the D-pad). The hook is called once per

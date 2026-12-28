@@ -28,17 +28,18 @@ static int mouseTicksByHand;                   /* tests/mouse/probe.m drives mou
 static void (*mouseHook)(void);                /* the window: mouse mode changed */
 
 #if (defined(GAME_BOTW190) || defined(GAME_BOTW2)) && TARGET_OS_OSX
-/* Direct mouse camera hook (PR #2231 by @xiaoTN): optional; falls back to stick input when inactive. */
-int runtime_botw_mouse_camera_active(void);
-int runtime_botw_mouse_camera_move(double dx, double dy, int sensitivity, int invert_y);
-void runtime_botw_mouse_camera_reset(void);
+/* Direct mouse camera hook (PR #2231 by @xiaoTN): optional; falls back to stick input when inactive or unlinked. */
+int runtime_botw_mouse_camera_active(void) __attribute__((weak_import));
+int runtime_botw_mouse_camera_move(double dx, double dy, int sensitivity, int invert_y) __attribute__((weak_import));
+void runtime_botw_mouse_camera_reset(void) __attribute__((weak_import));
 #endif
 
 static void mouse_tick(void) {
     double gyro[3], acc[3]; int32_t rx, ry;
     pthread_mutex_lock(&gamepadLock);
 #if (defined(GAME_BOTW190) || defined(GAME_BOTW2)) && TARGET_OS_OSX
-    if (runtime_botw_mouse_camera_active()) mouse_look_reset(&mouseLook);
+    if (&runtime_botw_mouse_camera_active != NULL && runtime_botw_mouse_camera_active())
+        mouse_look_reset(&mouseLook);
 #endif
     mouse_look_point(&mouseLook, gamepad_game_mouse_points());   /* the game's pointing (gamepad_game.h), mouse_look.h */
     mouse_look_tick(&mouseLook, &mouseSettings, &rx, &ry, gyro, acc);
@@ -139,7 +140,8 @@ void runtime_mouse_move(double dx, double dy) {   /* the window, while it holds 
     if (fabs(dx) + fabs(dy) >= 1) gamepad_game_mouse_moved();
     pthread_mutex_lock(&gamepadLock);
 #if (defined(GAME_BOTW190) || defined(GAME_BOTW2)) && TARGET_OS_OSX
-    if (!runtime_botw_mouse_camera_move(dx, dy, mouseSettings.sensitivity, mouseSettings.invert_y))
+    if (&runtime_botw_mouse_camera_move == NULL ||
+        !runtime_botw_mouse_camera_move(dx, dy, mouseSettings.sensitivity, mouseSettings.invert_y))
 #endif
     mouse_look_move(&mouseLook, dx, dy, &mouseSettings);
     pthread_mutex_unlock(&gamepadLock);
@@ -158,7 +160,8 @@ void runtime_mouse_release(void) {   /* main thread: the window let the pointer 
     pthread_mutex_lock(&gamepadLock);
     mouse_look_reset(&mouseLook); mouseRX = mouseRY = 0;
 #if (defined(GAME_BOTW190) || defined(GAME_BOTW2)) && TARGET_OS_OSX
-    runtime_botw_mouse_camera_reset();
+    if (&runtime_botw_mouse_camera_reset != NULL)
+        runtime_botw_mouse_camera_reset();
 #endif
     pthread_mutex_unlock(&gamepadLock);
     if (mouseButtons) {
@@ -172,7 +175,7 @@ static uint64_t mouse_physical(void) { return (uint64_t)mouseButtons << CONTROLL
 static void mouse_reset_locked(void) { mouse_look_reset(&mouseLook); mouseRX = mouseRY = 0; }      /* gamepadLock */
 static void mouse_stick_merge_locked(RuntimeGamepadState *out) {                                    /* gamepadLock */
 #if (defined(GAME_BOTW190) || defined(GAME_BOTW2)) && TARGET_OS_OSX
-    if (runtime_botw_mouse_camera_active()) return;
+    if (&runtime_botw_mouse_camera_active != NULL && runtime_botw_mouse_camera_active()) return;
 #endif
     out->rx = stronger_axis(out->rx, mouseRX); out->ry = stronger_axis(out->ry, mouseRY);
 }
