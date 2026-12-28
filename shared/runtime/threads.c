@@ -87,6 +87,14 @@ static int triage_on(void) { static int v = -1; if (v < 0) { const char *e = get
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #include <TargetConditionals.h>
+#include <Availability.h>
+#if (defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 140400) || \
+    (defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && __IPHONE_OS_VERSION_MIN_REQUIRED >= 170400) || \
+    (defined(__TV_OS_VERSION_MIN_REQUIRED) && __TV_OS_VERSION_MIN_REQUIRED >= 170400) || \
+    (defined(__WATCH_OS_VERSION_MIN_REQUIRED) && __WATCH_OS_VERSION_MIN_REQUIRED >= 100400)
+#include <os/os_sync_wait_on_address.h>
+#define SCHED_OPT_SUPPORTED 1
+#endif
 #endif
 #endif
 #endif
@@ -250,10 +258,18 @@ typedef struct thr {
     volatile uintptr_t *hle_slot;   // this thread's host-stack TSD slot (0 while it runs a host function), read by core waiters (totk_kick, BotW's core_kick)
     volatile uint16_t *tlr16;       // TOTK: its ThreadLocalRegion (+0x100 disable_count, +0x102 interrupt_flag)
     uint64_t ap_sig_ns;             // TOTK: when a core waiter last signalled it; BotW: when the signal not yet handled was sent (0 once handled)
+    int cqueued;                    // in g_core_wait: queued by core_take, wake_queue, or wait-to-core morphing
+    uint32_t park_seq;              // odd = parked via os_sync_wait_on_address, even = ready (accessed atomically)
+    int park_mode;                  // 0 = condvar/awake, 1 = block_and_unlock, 2 = core_take/morphed, 3 = WaitSynchronization
+    int wake_refs;                  // lifetime guard for out-of-lock os_sync_wake_by_address_any (accessed atomically)
+    int heap_owned;                 // 1 for CreateThread / svc_thread_main_init heap thr_t (0 for static test thr_t)
+    uint32_t yrun_cnt;              // consecutive yields in the current run
+    struct thr *wprev;              // doubly-linked g_wait for O(1) wait_unlink
+    struct thr *bprev, *bnext;      // doubly-linked g_wbucket[b] for O(1) pick / lock_handoff
+    int wbucket_p1;                 // 0 = not in a wait bucket, else bucket index + 1
 #ifdef GAME_BOTW
     uint64_t cwait_ns;            // when it last queued for a virtual core (starvation rule, core_beats)
     uint64_t protect_until;       // given a core by the starvation rule: no priority preemption before this
-    int cqueued;                  // in g_core_wait: queued by core_take, or by wake_queue the moment it was woken
 #endif
 #endif
 #endif
@@ -466,6 +482,171 @@ static thr_t *cur(void) {
 
 // ---------- 等待原语（持 G 调用）----------
 // ---------- Wait primitives (called holding G) ----------
+#ifdef SCHED_OPT_SUPPORTED
+#define WAIT_BUCKETS 64
+static thr_t *g_wbucket[WAIT_BUCKETS];
+static int g_lock_waiters;
+static inline unsigned wait_hash(uint64_t a) { return (unsigned)((a >> 2) ^ (a >> 8) ^ (a >> 15)) & (WAIT_BUCKETS - 1); }
+static void wait_bucket_link(thr_t *t, int kind) {   // holding G
+    if (kind >= 1 && kind <= 3) {
+        unsigned h = wait_hash(kind == 2 ? t->wkey : t->waddr);
+        t->bprev = NULL; t->bnext = g_wbucket[h];
+        if (g_wbucket[h]) g_wbucket[h]->bprev = t;
+        g_wbucket[h] = t;
+        t->wbucket_p1 = (int)h + 1;
+    }
+    if (kind == 1) g_lock_waiters++;
+}
+static void wait_bucket_unlink(thr_t *t) {   // holding G
+    if (t->wbucket_p1) {
+        unsigned h = (unsigned)(t->wbucket_p1 - 1);
+        if (t->bprev) t->bprev->bnext = t->bnext; else g_wbucket[h] = t->bnext;
+        if (t->bnext) t->bnext->bprev = t->bprev;
+        t->bprev = t->bnext = NULL; t->wbucket_p1 = 0;
+    }
+    if (t->wkind == 1) g_lock_waiters--;
+}
+static uint64_t g_wseq;
+static void wait_link(thr_t *t, int kind) {   // holding G
+    t->wkind = kind; t->woke = 0; t->wseq = ++g_wseq;
+    t->wprev = NULL; t->next = g_wait;
+    if (g_wait) g_wait->wprev = t;
+    g_wait = t;
+    wait_bucket_link(t, kind);
+}
+static void wait_unlink(thr_t *t) {   // holding G
+    wait_bucket_unlink(t);
+    if (t->wprev) t->wprev->next = t->next;
+    else if (g_wait == t) g_wait = t->next;
+    if (t->next) t->next->wprev = t->wprev;
+    t->wprev = t->next = NULL;
+}
+static thr_t *pick(int kind, uint64_t a) {
+    thr_t *b = NULL;
+    for (thr_t *t = g_wbucket[wait_hash(a)]; t; t = t->bnext) {
+        if (t->wkind != kind || (kind == 2 ? t->wkey : t->waddr) != a) continue;
+        if (!b || t->prio < b->prio || (t->prio == b->prio && t->wseq < b->wseq)) b = t;
+    }
+    return b;
+}
+
+/* Out-of-lock futex wake + wait-to-core morphing (TOTK_SCHED_OPT=0 reverts to legacy pthread_cond path for A/B). */
+static _Atomic int g_sched_opt = -1;
+static int sched_opt_on(void) {
+    int v = atomic_load_explicit(&g_sched_opt, memory_order_relaxed);
+    if (v < 0) {
+        const char *e = getenv("TOTK_SCHED_OPT");
+        v = !(e && !strcmp(e, "0"));
+        if (!v) fprintf(stderr, "[threads] TOTK_SCHED_OPT=0: legacy condvar/lock scheduler path (A/B)\n");
+        int unset = -1;
+        atomic_compare_exchange_strong(&g_sched_opt, &unset, v);
+        v = atomic_load_explicit(&g_sched_opt, memory_order_relaxed);
+    }
+    return v;
+}
+enum { WAKE_BATCH_CAP = 64 };
+typedef struct { thr_t *t[WAKE_BATCH_CAP]; int n; } wake_batch_t;
+static __thread wake_batch_t *g_wb_cur;
+static void thr_release_ref(thr_t *t) {
+    if (__atomic_sub_fetch(&t->wake_refs, 1, __ATOMIC_ACQ_REL) == 0 && t->heap_owned) {
+        pthread_cond_destroy(&t->cv);
+        free(t);
+    }
+}
+static void wake_addr_one(thr_t *t) {
+    int last_err = 0;
+    for (int attempt = 0; attempt < 64; attempt++) {
+        errno = 0;
+        int rc = os_sync_wake_by_address_any(&t->park_seq, sizeof(uint32_t), OS_SYNC_WAKE_BY_ADDRESS_NONE);
+        if (rc >= 0 || errno == ENOENT) return;
+        last_err = errno;
+        if (last_err == EINTR || last_err == EAGAIN) {
+            if (attempt >= 8) sched_yield();
+            continue;
+        }
+        die("os_sync_wake_by_address_any failed (errno=%d)", last_err);
+    }
+    die("os_sync_wake_by_address_any exhausted retries (errno=%d)", last_err);
+}
+static void wb_flush(wake_batch_t *wb) {
+    for (int i = 0; i < wb->n; i++) {
+        thr_t *t = wb->t[i];
+        wake_addr_one(t);
+        thr_release_ref(t);
+    }
+    wb->n = 0;
+}
+/* Flush any buffered out-of-lock futex wakes before entering a blocking pthread_cond_wait or
+   dropping G for diagnostics, so no woken thread can ever stay trapped in wb across a sleep. Holding G. */
+static void wb_flush_in_lock(void) {
+    wake_batch_t *wb = g_wb_cur;
+    if (!wb || !wb->n) return;
+    wb_flush(wb);
+}
+static inline void sched_unpark(thr_t *t) {   // holding G; caller cleared t->park_mode = 0
+    __atomic_fetch_add(&t->park_seq, 1, __ATOMIC_RELEASE);   // odd -> even
+    wake_batch_t *wb = g_wb_cur;
+    if (wb && wb->n < WAKE_BATCH_CAP) {
+        __atomic_fetch_add(&t->wake_refs, 1, __ATOMIC_RELAXED);
+        wb->t[wb->n++] = t;
+    } else {
+        wake_addr_one(t);
+    }
+}
+static int park_wait(thr_t *t, uint32_t seq, int64_t timeout_ns) {
+    if (timeout_ns < 0) {
+        while (__atomic_load_n(&t->park_seq, __ATOMIC_ACQUIRE) == seq) {
+            errno = 0;
+            int rc = os_sync_wait_on_address(&t->park_seq, seq, sizeof(uint32_t), OS_SYNC_WAIT_ON_ADDRESS_NONE);
+            if (rc < 0 && errno != EINTR && errno != EFAULT && errno != ENOMEM) {
+                int err = errno;
+                static _Atomic uint64_t inf_errs;
+                if (atomic_fetch_add_explicit(&inf_errs, 1, memory_order_relaxed) < 8)
+                    LOG("os_sync_wait_on_address failed (errno=%d)", err);
+                return err ? err : EIO;
+            }
+        }
+        return 0;
+    }
+    /* Finite wait in bounded chunks (<= 1 hour per syscall): preserves finite semantics up to INT64_MAX
+       without deadline overflow and without turning large finite waits into infinite waits. */
+    const uint64_t MAX_CHUNK = 3600000000000ULL;
+    uint64_t remaining = (uint64_t)timeout_ns;
+    while (__atomic_load_n(&t->park_seq, __ATOMIC_ACQUIRE) == seq) {
+        if (remaining == 0) return ETIMEDOUT;
+        uint64_t chunk = remaining > MAX_CHUNK ? MAX_CHUNK : remaining;
+        uint64_t t0 = now_ns();
+        errno = 0;
+        int rc = os_sync_wait_on_address_with_timeout(&t->park_seq, seq, sizeof(uint32_t),
+                                                      OS_SYNC_WAIT_ON_ADDRESS_NONE,
+                                                      OS_CLOCK_MACH_ABSOLUTE_TIME, chunk);
+        if (rc >= 0) {
+            if (__atomic_load_n(&t->park_seq, __ATOMIC_ACQUIRE) != seq) return 0;
+            uint64_t dt = now_ns() - t0;
+            remaining = dt >= remaining ? 0 : remaining - dt;
+            continue;
+        }
+        int err = errno;
+        if (err == ETIMEDOUT) {
+            uint64_t dt = now_ns() - t0;
+            if (dt < chunk) dt = chunk;
+            remaining = dt >= remaining ? 0 : remaining - dt;
+            if (remaining == 0) return ETIMEDOUT;
+            continue;
+        }
+        if (err == EINTR || err == EFAULT || err == ENOMEM) {
+            uint64_t dt = now_ns() - t0;
+            remaining = dt >= remaining ? 0 : remaining - dt;
+            continue;
+        }
+        static _Atomic uint64_t to_errs;
+        if (atomic_fetch_add_explicit(&to_errs, 1, memory_order_relaxed) < 8)
+            LOG("os_sync_wait_on_address_with_timeout failed (errno=%d)", err);
+        return err ? err : EIO;
+    }
+    return 0;
+}
+#else
 static void wait_unlink(thr_t *t) {
     for (thr_t **p = &g_wait; *p; p = &(*p)->next) if (*p == t) { *p = t->next; break; }
     t->next = NULL;
@@ -481,6 +662,7 @@ static thr_t *pick(int kind, uint64_t a) {
     }
     return b;
 }
+#endif
 #if defined(GAME_MVDK)
 #ifdef GAME_BOTW
 static void wake_queue(thr_t *t);   /* below, with the virtual cores */
@@ -540,6 +722,9 @@ static void wake(thr_t *t, int64_t res) { wait_unlink(t); t->wkind = 0; t->woke 
 #ifdef GAME_BOTW
 static void wake_queue(thr_t *t);   /* below, with the virtual cores */
 #endif
+#ifdef SCHED_OPT_SUPPORTED
+static void wake_morph_or_signal(thr_t *t);   /* below, with the virtual cores */
+#endif
 /* TOTK_TIMELINE (diagnostics, off by default): guest waits, wakes and core waits in the gfx timeline (totk_timeline.c,
    whose definitions replace these weak ones; the thread probes and tests link threads.c without it). */
 __attribute__((weak)) int totk_tl_on(void) { return 0; }
@@ -548,9 +733,28 @@ enum { TLK_GW_IN = 19, TLK_GW_OUT, TLK_GWAKE, TLK_CW_IN, TLK_CW_OUT };   /* totk
 static int tl_on(void) { return totk_tl_on(); }
 static void wake(thr_t *t, int64_t res) {
     if (tl_on()) { uint64_t id = 0; pthread_threadid_np(t->pt, &id); totk_tl(TLK_GWAKE, id, (uint64_t)t->wkind); }
-    wait_unlink(t); t->wkind = 0; t->woke = 1; t->wres = res; pthread_cond_signal(&t->cv);
+    wait_unlink(t); t->wkind = 0; t->wres = res;
+    __atomic_store_n(&t->woke, 1, __ATOMIC_RELEASE);
+#ifdef SCHED_OPT_SUPPORTED
+    if (t->park_mode == 1) {
+        wake_morph_or_signal(t);
+    } else if (t->park_mode == 3) {
+        t->park_mode = 0;
+        sched_unpark(t);
+#ifdef GAME_BOTW
+        wake_queue(t);
+#endif
+    } else {
+        pthread_cond_signal(&t->cv);
+#ifdef GAME_BOTW
+        wake_queue(t);
+#endif
+    }
+#else
+    pthread_cond_signal(&t->cv);
 #ifdef GAME_BOTW
     wake_queue(t);
+#endif
 #endif
 }
 #endif
@@ -781,6 +985,60 @@ static void core_unreserve(const thr_t *t) {
    hardware threads kept a priority-45 job worker off its only core while the main thread waited for its job. */
 #define CORE_STARVE_NS 30000000
 #else
+static thr_t *me_or_null(void);
+static int eff_prio(const thr_t *o);
+/* Packed minimum effective waiter priority per virtual core (byte c = best eff_prio(w) allowed on core c, 127 = none).
+   Lets SleepThread(0) yields skip G when the only core waiters have worse effective priority or disjoint masks. */
+static uint64_t g_core_wait_prio = 0x7f7f7f7f7f7f7f7full;
+static void core_wait_prio_refresh(void) {   // holding G
+    uint8_t best[8] = {127, 127, 127, 127, 127, 127, 127, 127};
+    for (const thr_t *w = g_core_wait; w; w = w->cnext) {
+        int ep = eff_prio(w);
+        uint8_t p = (uint8_t)(ep < 0 ? 0 : ep > 126 ? 126 : ep);
+        uint64_t m = w->mask & ALL_CORES;
+        while (m) {
+            int c = __builtin_ctzll(m);
+            if (p < best[c]) best[c] = p;
+            m &= m - 1;
+        }
+    }
+    uint64_t packed = 0;
+    for (int c = 0; c < NCORE; c++) packed |= (uint64_t)best[c] << (c * 8);
+    __atomic_store_n(&g_core_wait_prio, packed, __ATOMIC_RELEASE);
+}
+#ifdef SCHED_OPT_SUPPORTED
+static inline int yield_waiter_eligible(const thr_t *me) {
+    if (__atomic_load_n(&g_yield_lock, __ATOMIC_RELAXED) == 1) return 1;
+    if (!me) return 0;
+    int c = __atomic_load_n(&me->cur_core, __ATOMIC_RELAXED);
+    if (c < 0 || c >= NCORE) return 0;
+    uint64_t packed = __atomic_load_n(&g_core_wait_prio, __ATOMIC_RELAXED);
+    return (int)((packed >> (c * 8)) & 0xffu) <= __atomic_load_n(&me->prio, __ATOMIC_RELAXED);
+}
+#endif
+static void core_enqueue(thr_t *t) {   // holding G
+    if (t->cqueued) return;
+    t->cseq = ++g_wseq; t->cnext = g_core_wait; g_core_wait = t; t->cqueued = 1;
+    core_wait_prio_refresh();
+}
+static void core_unqueue(thr_t *t) {   // holding G: out of the core wait queue, if it is in it
+    if (!t->cqueued) return;
+    for (thr_t **p = &g_core_wait; *p; p = &(*p)->cnext) if (*p == t) { *p = t->cnext; break; }
+    t->cnext = NULL; t->cqueued = 0;
+    core_wait_prio_refresh();
+}
+#ifdef SCHED_OPT_SUPPORTED
+/* Remove a thread from g_core_wait and clear its core-wait bookkeeping before it re-enters a guest wait
+   (e.g. BotW WaitSynchronization >4-handle spurious wake followed by 1->0 toggle into legacy block). Holding G. */
+static inline void core_cancel_wait(thr_t *t) {
+    if (!t->cqueued) return;
+    core_unqueue(t);
+#ifdef GAME_BOTW
+    t->cwait_ns = 0;
+#endif
+    t->core_stats_since = 0;
+}
+#endif
 #ifdef GAME_BOTW
 /* Priority inheritance (Breath of the Wild, botw.md): a thread that owns a guest mutex runs, for the virtual cores, at
    the priority of the best thread blocked on that mutex, as Horizon raises a mutex owner. The owner is read from the
@@ -799,6 +1057,9 @@ static void sched_knobs(void) {
 static int eff_prio(const thr_t *o) {
     sched_knobs();
     int p = o->prio;
+#ifdef SCHED_OPT_SUPPORTED
+    if (!g_lock_waiters) return p;
+#endif
     for (const thr_t *w = g_wait; w; w = w->next)
         if (w->wkind == 1 && w->waddr && (__atomic_load_n((const uint32_t *)(uintptr_t)w->waddr, __ATOMIC_RELAXED) & ~WAITERS_BIT) == o->handle && w->prio - g_pi_step < p) p = w->prio - g_pi_step;
     return p;
@@ -818,6 +1079,9 @@ static int starved(const thr_t *w, uint64_t now) { sched_knobs(); return g_starv
    owner of a mutex it then waited for). With the preemption off the scheduling is exactly as before. Holding G. */
 static int eff_prio(const thr_t *o) {
     int p = o->prio;
+#ifdef SCHED_OPT_SUPPORTED
+    if (!g_lock_waiters) return p;
+#endif
     for (const thr_t *w = g_wait; w; w = w->next)
         if (w->wkind == 1 && w->waddr && (__atomic_load_n((const uint32_t *)(uintptr_t)w->waddr, __ATOMIC_RELAXED) & ~WAITERS_BIT) == o->handle && w->prio < p) p = w->prio;
     return p;
@@ -847,14 +1111,18 @@ static int core_migrate(thr_t *w) {
         if (!o || o == w || !core_allowed(w, c)) continue;
         for (int f = 0; f < NCORE; f++) {
             if (f == c || g_core_owner[f] || !core_allowed(o, f)) continue;
-            o->cur_core = f; g_core_owner[f] = o;
-            for (thr_t **p = &g_core_wait; *p; p = &(*p)->cnext) if (*p == w) { *p = w->cnext; break; }
-            w->cnext = NULL;
+            __atomic_store_n(&o->cur_core, f, __ATOMIC_RELEASE); g_core_owner[f] = o;
+            core_unqueue(w);
 #ifdef GAME_BOTW
-            w->cqueued = 0;
+            w->cwait_ns = 0;
 #endif
-            w->cur_core = c; w->core_since = now_ns(); core_wait_complete(w, w->core_since); g_core_owner[c] = w;
-            pthread_cond_signal(&w->cv);
+            __atomic_store_n(&w->cur_core, c, __ATOMIC_RELEASE); w->core_since = now_ns(); core_wait_complete(w, w->core_since); g_core_owner[c] = w;
+#ifdef SCHED_OPT_SUPPORTED
+            if (w->park_mode == 2) { w->park_mode = 0; sched_unpark(w); }
+            else if (w != me_or_null()) pthread_cond_signal(&w->cv);
+#else
+            if (w != me_or_null()) pthread_cond_signal(&w->cv);
+#endif
             if (g_core_migrations++ < 8) fprintf(stderr, "[threads] thread %#x moved from core %d to idle core %d for thread %#x (priority %d, mask %#llx)\n",
                                                   o->handle, c, f, w->handle, w->prio, (unsigned long long)w->mask);
             return 1;
@@ -982,7 +1250,18 @@ static void core_grant(int c) {   // holding G: give free core c to the best wai
         if (core_allowed(*p, c) && (!b || (*p)->prio < b->prio || ((*p)->prio == b->prio && (*p)->cseq < b->cseq))) { b = *p; bp = p; }
 #endif
     if (!b) { for (thr_t *w = g_core_wait; w; w = w->cnext) if (core_migrate(w)) break; return; }   // no waiter may use c: perhaps an owner may
-    *bp = b->cnext; b->cnext = NULL; b->cur_core = c; b->core_since = now_ns(); core_wait_complete(b, b->core_since); g_core_owner[c] = b; pthread_cond_signal(&b->cv);
+    *bp = b->cnext; b->cnext = NULL; b->cqueued = 0;
+    core_wait_prio_refresh();
+#ifdef GAME_BOTW
+    b->cwait_ns = 0;
+#endif
+    __atomic_store_n(&b->cur_core, c, __ATOMIC_RELEASE); b->core_since = now_ns(); core_wait_complete(b, b->core_since); g_core_owner[c] = b;
+#ifdef SCHED_OPT_SUPPORTED
+    if (b->park_mode == 2) { b->park_mode = 0; sched_unpark(b); }
+    else pthread_cond_signal(&b->cv);
+#else
+    pthread_cond_signal(&b->cv);
+#endif
 #endif
 #endif
 #endif
@@ -1010,7 +1289,7 @@ static void core_put(thr_t *t) {   // holding G
     int c = t->cur_core; t->cur_core = -1; t->preempt = 0; t->kicked = 0; g_core_owner[c] = NULL; core_grant(c);
 #else
     if (dm_core_diag_enabled() && t->core_since) t->core_held_ns += now_ns() - t->core_since;   // core_table
-    int c = t->cur_core; t->cur_core = -1; t->preempt = 0; g_core_owner[c] = NULL; core_grant(c);
+    int c = t->cur_core; __atomic_store_n(&t->cur_core, -1, __ATOMIC_RELEASE); __atomic_store_n(&t->preempt, 0, __ATOMIC_RELEASE); g_core_owner[c] = NULL; core_grant(c);
 #endif
 #endif
 #endif
@@ -1934,11 +2213,6 @@ static int core_kick(thr_t *t) {   // holding G, t waiting: mark (and signal) th
     }
     return n;
 }
-static void core_unqueue(thr_t *t) {   // holding G: out of the core wait queue, if it is in it
-    if (!t->cqueued) return;
-    for (thr_t **p = &g_core_wait; *p; p = &(*p)->cnext) if (*p == t) { *p = t->cnext; break; }
-    t->cnext = NULL; t->cqueued = 0;
-}
 /* A woken thread competes for a core from the moment it is woken, as in Horizon, where it is ready at once: Horizon
    switches to it before the SVC that woke it returns when it beats the thread that woke it on that thread's core, and
    interrupts the owner of another core it beats. Here the woken host thread still has to be scheduled and reach
@@ -1951,7 +2225,7 @@ static void wake_queue(thr_t *t) {
     if (g_wake_queue_on < 0) { const char *e = getenv("TOTK_WAKE_QUEUE"); g_wake_queue_on = !(e && !strcmp(e, "0")); fprintf(stderr, "[threads] woken threads compete for a core at once: %s\n", g_wake_queue_on ? "on" : "off (TOTK_WAKE_QUEUE=0)"); }
     if (!g_wake_queue_on || !cores_enabled() || t->cur_core >= 0 || t->cqueued || !t->started || t->exited) return;
     for (int i = 0; i < NCORE; i++) if (core_allowed(t, i) && !g_core_owner[i]) return;   /* a free core: core_take takes it */
-    t->cseq = ++g_wseq; t->cnext = g_core_wait; g_core_wait = t; t->cqueued = 1; t->cwait_ns = now_ns();
+    core_enqueue(t); t->cwait_ns = now_ns();
     if (dm_wait_stats_enabled()) t->core_stats_since = t->cwait_ns;
     core_kick(t);
 }
@@ -2077,10 +2351,13 @@ static int totk_kick(thr_t *t) {   // holding G, t waiting: mark (and signal) th
     }
     return n;
 }
+#ifdef SCHED_OPT_SUPPORTED
+static void core_take_and_unlock(thr_t *t, wake_batch_t *wb, wake_batch_t *prev_wb);
+#endif
 static void totk_preempt_signal(int sig, siginfo_t *si, void *context) {
     (void)sig; (void)si;
     thr_t *t = me_or_null();
-    if (!t || !__atomic_load_n(&t->preempt, __ATOMIC_ACQUIRE) || t->cur_core < 0) return;
+    if (!t || !__atomic_load_n(&t->preempt, __ATOMIC_ACQUIRE) || __atomic_load_n(&t->cur_core, __ATOMIC_ACQUIRE) < 0) return;
     uint64_t pc = (uint64_t)((ucontext_t *)context)->uc_mcontext->__ss.__pc;
     uintptr_t tp; __asm__ volatile("mrs %0, tpidrro_el0" : "=r"(tp));
     if (!runtime_hle_tsd_off || !*(volatile uintptr_t *)(tp + runtime_hle_tsd_off) || !runtime_guest_code_pc(pc)) {
@@ -2094,11 +2371,125 @@ static void totk_preempt_signal(int sig, siginfo_t *si, void *context) {
     { volatile uint16_t *tlr = *(uint16_t *volatile *)(tp + (uintptr_t)runtime_keys[2] * 8);
       if (tlr && tlr[0x100 / 2]) { tlr[0x102 / 2] = 1; __atomic_fetch_add(&g_ap_deferred, 1, __ATOMIC_RELAXED); return; } }
     int saved = errno;
+#ifdef SCHED_OPT_SUPPORTED
+    wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+    pthread_mutex_lock(&G);
+    g_wb_cur = &wb;
+    if (t->cur_core >= 0 && totk_should_yield(t)) {
+        g_ap_taken++;
+        core_put(t);
+        core_take_and_unlock(t, &wb, prev_wb);
+    } else {
+        t->preempt = 0;
+        g_wb_cur = prev_wb;
+        pthread_mutex_unlock(&G);
+        if (wb.n) wb_flush(&wb);
+    }
+#else
     pthread_mutex_lock(&G);
     if (t->cur_core >= 0 && totk_should_yield(t)) { core_put(t); core_take(t); g_ap_taken++; }
     else t->preempt = 0;
     pthread_mutex_unlock(&G);
+#endif
     errno = saved;
+}
+#endif
+#ifdef SCHED_OPT_SUPPORTED
+/* Re-evaluate a thread already queued in g_core_wait after its priority, effective priority (PI), or
+   core mask changed: refresh g_core_wait_prio, immediately grant a free/migrated core if now eligible,
+   or kick beaten owners and wake an infinitely parked waiter so its kick timer runs. Holding G. */
+static void core_waiter_recheck(thr_t *t) {
+    core_wait_prio_refresh();
+    if (!cores_enabled() || t->cur_core >= 0 || !t->cqueued) return;
+    int c = t->core >= 0 && t->core < NCORE && core_allowed(t, t->core) && !g_core_owner[t->core] ? t->core : -1;
+    for (int i = 0; c < 0 && i < NCORE; i++) if (core_allowed(t, i) && !g_core_owner[i]) c = i;
+    if (c >= 0) {
+        core_unqueue(t);
+#ifdef GAME_BOTW
+        t->cwait_ns = 0;
+#endif
+        __atomic_store_n(&t->cur_core, c, __ATOMIC_RELEASE);
+        t->core_since = now_ns();
+        core_wait_complete(t, t->core_since);
+        g_core_owner[c] = t;
+        if (t->park_mode == 2) { t->park_mode = 0; sched_unpark(t); }
+        else pthread_cond_signal(&t->cv);
+        return;
+    }
+    if (core_migrate(t)) return;
+#ifdef GAME_BOTW
+    int kick = core_kick(t);
+#else
+    int kick = totk_kick(t) && totk_ap_on();
+#endif
+    if (kick) {
+        if (t->park_mode == 2) { t->park_mode = 0; sched_unpark(t); }
+        else pthread_cond_signal(&t->cv);
+    }
+}
+/* Re-evaluate the owner of guest mutex `addr` after a lock waiter attaches (0x1A or lock_acquire_for)
+   or changes priority (0x0D): refreshes g_core_wait_prio with eff_prio, grants a free/migrated core if
+   the owner is queued, or kicks running owners it now outranks. Holding G. */
+static void pi_recheck_owner(uint64_t addr) {
+    if (!addr || !cores_enabled()) return;
+    uint32_t owner_h = __atomic_load_n((const uint32_t *)(uintptr_t)addr, __ATOMIC_RELAXED) & ~WAITERS_BIT;
+    if (!owner_h) return;
+    for (thr_t *o = g_core_wait; o; o = o->cnext) {
+        if (o->handle == owner_h) { core_waiter_recheck(o); return; }
+    }
+    if (g_core_wait) core_wait_prio_refresh();
+}
+/* Called under G from wake() when t->park_mode == 1 (parked in block_and_unlock):
+   hands t a free virtual core directly (or via migration), or morphs t into g_core_wait without waking its pthread
+   until core_grant hands it a core (unless a higher-priority preemption/diag timer is needed). */
+static void wake_morph_or_signal(thr_t *t) {
+    if (!cores_enabled() || t->cur_core >= 0) {
+        t->park_mode = 0;
+        sched_unpark(t);
+        return;
+    }
+#ifdef GAME_BOTW
+    if (g_wake_queue_on < 0) { const char *e = getenv("TOTK_WAKE_QUEUE"); g_wake_queue_on = !(e && !strcmp(e, "0")); fprintf(stderr, "[threads] woken threads compete for a core at once: %s\n", g_wake_queue_on ? "on" : "off (TOTK_WAKE_QUEUE=0)"); }
+    if (!g_wake_queue_on) {
+        t->park_mode = 0;
+        sched_unpark(t);
+        return;
+    }
+#endif
+    int c = t->core >= 0 && t->core < NCORE && core_allowed(t, t->core) && !g_core_owner[t->core] ? t->core : -1;
+    for (int i = 0; c < 0 && i < NCORE; i++) if (core_allowed(t, i) && !g_core_owner[i]) c = i;
+    if (c >= 0) {
+        core_unqueue(t);
+#ifdef GAME_BOTW
+        t->cwait_ns = 0;
+#endif
+        __atomic_store_n(&t->cur_core, c, __ATOMIC_RELEASE);
+        t->core_since = now_ns();
+        core_wait_complete(t, t->core_since);
+        g_core_owner[c] = t;
+        t->park_mode = 0;
+        sched_unpark(t);
+        return;
+    }
+    t->park_mode = 2;
+    core_enqueue(t);
+    if (core_migrate(t)) return;
+#ifdef GAME_BOTW
+    t->cwait_ns = now_ns();
+    if (dm_wait_stats_enabled() && !t->core_stats_since) t->core_stats_since = t->cwait_ns;
+    (void)core_kick(t);
+    /* BotW keeps a 20 ms periodic re-check in core_take_and_unlock (priority-59 rotation, starvation, user-mode
+       lock-word PI updates), so never leave a BotW waiter in an infinite morphed park when all cores are busy. */
+    int need_timer = 1;
+#else
+    if (dm_wait_stats_enabled() && !t->core_stats_since) t->core_stats_since = now_ns();
+    int kick = totk_kick(t) && totk_ap_on();
+    int need_timer = kick || (core_diag_on() && g_core_reports < 400);
+#endif
+    if (need_timer) {
+        t->park_mode = 0;
+        sched_unpark(t);
+    }
 }
 #endif
 #endif
@@ -2161,35 +2552,188 @@ static void core_reserve_for(thr_t *w) {   // holding G
 #else
     uint64_t w0 = c < 0 && dm_wait_stats_enabled() ? now_ns() : 0;
     if (w0 && !t->core_stats_since) t->core_stats_since = w0;
+#ifdef SCHED_OPT_SUPPORTED
+    t->park_mode = 0;
+#endif
 #ifdef GAME_BOTW
-    if (c >= 0) { core_unqueue(t); t->cur_core = c; t->core_since = now_ns(); core_wait_complete(t, t->core_since); g_core_owner[c] = t; return; }
-    if (!t->cqueued) { t->cseq = ++g_wseq; t->cnext = g_core_wait; g_core_wait = t; t->cqueued = 1; t->cwait_ns = now_ns(); }
+    if (c >= 0) { core_unqueue(t); __atomic_store_n(&t->cur_core, c, __ATOMIC_RELEASE); t->core_since = now_ns(); core_wait_complete(t, t->core_since); g_core_owner[c] = t; return; }
+    if (!t->cqueued) { core_enqueue(t); t->cwait_ns = now_ns(); }
     if (core_migrate(t)) { t->cwait_ns = 0; return; }
     int reported = 0, tlc = tl_on();
     if (tlc) totk_tl(TLK_CW_IN, 0, 0);
     while (t->cur_core < 0) {   // kicked owners are signalled again every millisecond; otherwise look again every 20 ms (starvation, inheritance)
         struct timespec again = {0, core_kick(t) ? 1000000 : 20000000};
+#ifdef SCHED_OPT_SUPPORTED
+        wb_flush_in_lock();
+#endif
         pthread_cond_timedwait_relative_np(&t->cv, &G, &again);
-        if (!reported && t->cur_core < 0 && t->cwait_ns && now_ns() - t->cwait_ns >= STARVE_NS) { if (core_diag_on()) core_wait_report(t, t->cwait_ns); reported = 1; }
+        if (!reported && t->cur_core < 0 && t->cwait_ns && now_ns() - t->cwait_ns >= STARVE_NS) {
+#ifdef SCHED_OPT_SUPPORTED
+            wb_flush_in_lock();
+#endif
+            if (core_diag_on()) core_wait_report(t, t->cwait_ns);
+            reported = 1;
+        }
     }
     t->cwait_ns = 0;
     if (tlc) totk_tl(TLK_CW_OUT, (uint64_t)t->cur_core, 0);
 #else
-    if (c >= 0) { t->cur_core = c; t->core_since = now_ns(); g_core_owner[c] = t; return; }
-    t->cseq = ++g_wseq; t->cnext = g_core_wait; g_core_wait = t;
+    if (c >= 0) { core_unqueue(t); __atomic_store_n(&t->cur_core, c, __ATOMIC_RELEASE); t->core_since = now_ns(); core_wait_complete(t, t->core_since); g_core_owner[c] = t; return; }
+    core_enqueue(t);
     if (core_migrate(t)) return;
     int reported = 0;
     while (t->cur_core < 0) {   // the owners it beats are marked (and, with the asynchronous preemption, signalled again every millisecond)
         int kick = totk_kick(t) && totk_ap_on();
+#ifdef SCHED_OPT_SUPPORTED
+        wb_flush_in_lock();
+#endif
         if (!kick && (reported || !core_diag_on())) { pthread_cond_wait(&t->cv, &G); continue; }
         struct timespec again = {0, kick ? 1000000 : CORE_DIAG_NS};   // TOTK_CORE_DIAG: one look at the owners once a wait gets long
         pthread_cond_timedwait_relative_np(&t->cv, &G, &again);
-        if (!reported && core_diag_on() && t->cur_core < 0 && now_ns() - w0 >= CORE_DIAG_NS) { core_wait_report(t, w0); reported = 1; }
+        if (!reported && core_diag_on() && t->cur_core < 0 && now_ns() - w0 >= CORE_DIAG_NS) {
+#ifdef SCHED_OPT_SUPPORTED
+            wb_flush_in_lock();
+#endif
+            core_wait_report(t, w0);
+            reported = 1;
+        }
     }
 #endif
 #endif
 #endif
 }
+#ifdef SCHED_OPT_SUPPORTED
+static void core_take_and_unlock(thr_t *t, wake_batch_t *wb, wake_batch_t *prev_wb) {
+    /* Reset park_mode under G before branching so a live 1->0 sched_opt toggle or legacy fallback
+       never enters pthread_cond_wait while park_mode != 0. */
+    t->park_mode = 0;
+    if (!sched_opt_on()) {
+        wb_flush_in_lock();
+        g_wb_cur = NULL;
+        core_take(t);
+        g_wb_cur = prev_wb;
+        pthread_mutex_unlock(&G);
+        return;
+    }
+    if (!cores_enabled() || t->cur_core >= 0) {
+        g_wb_cur = prev_wb;
+        pthread_mutex_unlock(&G);
+        if (wb->n) wb_flush(wb);
+        return;
+    }
+    if (!(t->mask & ((1u << NCORE) - 1))) die("thread %#x core mask %#llx has no application core", t->handle, (unsigned long long)t->mask);
+    int c = t->core >= 0 && t->core < NCORE && core_allowed(t, t->core) && !g_core_owner[t->core] ? t->core : -1;
+    for (int i = 0; c < 0 && i < NCORE; i++) if (core_allowed(t, i) && !g_core_owner[i]) c = i;
+    uint64_t w0 = t->core_stats_since ? t->core_stats_since : (c < 0 && dm_wait_stats_enabled() ? now_ns() : 0);
+    if (w0 && !t->core_stats_since) t->core_stats_since = w0;
+    if (c >= 0) {
+        core_unqueue(t);
+#ifdef GAME_BOTW
+        t->cwait_ns = 0;
+#endif
+        __atomic_store_n(&t->cur_core, c, __ATOMIC_RELEASE);
+        t->core_since = now_ns();
+        core_wait_complete(t, t->core_since);
+        g_core_owner[c] = t;
+        g_wb_cur = prev_wb;
+        pthread_mutex_unlock(&G);
+        if (wb->n) wb_flush(wb);
+        return;
+    }
+#ifdef GAME_BOTW
+    if (!t->cqueued) { core_enqueue(t); t->cwait_ns = now_ns(); }
+    if (core_migrate(t)) {
+        t->cwait_ns = 0;
+        g_wb_cur = prev_wb;
+        pthread_mutex_unlock(&G);
+        if (wb->n) wb_flush(wb);
+        return;
+    }
+    int reported = 0, tlc = tl_on();
+    if (tlc) totk_tl(TLK_CW_IN, 0, 0);
+    for (;;) {
+        if (t->cur_core >= 0) {
+            g_wb_cur = prev_wb;
+            pthread_mutex_unlock(&G);
+            if (wb->n) wb_flush(wb);
+            if (tlc) totk_tl(TLK_CW_OUT, (uint64_t)t->cur_core, 0);
+            return;
+        }
+        int kick = core_kick(t);
+        int64_t wait_ns = kick ? 1000000LL : 20000000LL;
+        uint32_t seq = (__atomic_load_n(&t->park_seq, __ATOMIC_RELAXED) + 1) | 1u;
+        __atomic_store_n(&t->park_seq, seq, __ATOMIC_RELEASE);
+        t->park_mode = 2;
+        g_wb_cur = prev_wb;
+        pthread_mutex_unlock(&G);
+        if (wb->n) wb_flush(wb);
+        int prc = park_wait(t, seq, wait_ns);
+        if (__atomic_load_n(&t->cur_core, __ATOMIC_ACQUIRE) >= 0) {
+            if (tlc) totk_tl(TLK_CW_OUT, (uint64_t)__atomic_load_n(&t->cur_core, __ATOMIC_RELAXED), 0);
+            return;
+        }
+        pthread_mutex_lock(&G);
+        g_wb_cur = wb;
+        t->park_mode = 0;
+        if (t->cur_core >= 0) continue;
+        if (!sched_opt_on() || (prc != 0 && prc != ETIMEDOUT)) {
+            wb_flush_in_lock(); g_wb_cur = NULL; core_take(t); g_wb_cur = prev_wb; pthread_mutex_unlock(&G);
+            if (tlc) totk_tl(TLK_CW_OUT, (uint64_t)__atomic_load_n(&t->cur_core, __ATOMIC_RELAXED), 0);
+            return;
+        }
+        if (!reported && t->cwait_ns && now_ns() - t->cwait_ns >= STARVE_NS) {
+            wb_flush_in_lock();
+            g_wb_cur = prev_wb;
+            if (core_diag_on()) core_wait_report(t, t->cwait_ns);
+            g_wb_cur = wb;
+            reported = 1;
+        }
+    }
+#else
+    core_enqueue(t);
+    if (core_migrate(t)) {
+        g_wb_cur = prev_wb;
+        pthread_mutex_unlock(&G);
+        if (wb->n) wb_flush(wb);
+        return;
+    }
+    int reported = 0;
+    for (;;) {
+        if (t->cur_core >= 0) {
+            g_wb_cur = prev_wb;
+            pthread_mutex_unlock(&G);
+            if (wb->n) wb_flush(wb);
+            return;
+        }
+        int kick = totk_kick(t) && totk_ap_on();
+        int64_t wait_ns = kick ? 1000000LL : (!reported && core_diag_on() && g_core_reports < 400) ? CORE_DIAG_NS : -1LL;
+        uint32_t seq = (__atomic_load_n(&t->park_seq, __ATOMIC_RELAXED) + 1) | 1u;
+        __atomic_store_n(&t->park_seq, seq, __ATOMIC_RELEASE);
+        t->park_mode = 2;
+        g_wb_cur = prev_wb;
+        pthread_mutex_unlock(&G);
+        if (wb->n) wb_flush(wb);
+        int prc = park_wait(t, seq, wait_ns);
+        if (__atomic_load_n(&t->cur_core, __ATOMIC_ACQUIRE) >= 0) return;
+        pthread_mutex_lock(&G);
+        g_wb_cur = wb;
+        t->park_mode = 0;
+        if (t->cur_core >= 0) continue;
+        if (!sched_opt_on() || (prc != 0 && prc != ETIMEDOUT)) {
+            wb_flush_in_lock(); g_wb_cur = NULL; core_take(t); g_wb_cur = prev_wb; pthread_mutex_unlock(&G);
+            return;
+        }
+        if (!reported && core_diag_on() && w0 && now_ns() - w0 >= CORE_DIAG_NS) {
+            wb_flush_in_lock();
+            g_wb_cur = prev_wb;
+            core_wait_report(t, w0);
+            g_wb_cur = wb;
+            reported = 1;
+        }
+    }
+#endif
+}
+#endif
 static thr_t *me_or_null(void) { return g_keythr ? pthread_getspecific(g_keythr) : NULL; }
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
 #else
@@ -2266,10 +2810,26 @@ static void preempt_signal(int sig, siginfo_t *si, void *context) {
     if (!runtime_hle_tsd_off || !*(volatile uintptr_t *)(tp + runtime_hle_tsd_off) || !runtime_guest_code_pc(pc)) {
         atomic_fetch_add_explicit(&g_preempt_refused, 1, memory_order_relaxed); return; }
     int saved = errno;
+#ifdef SCHED_OPT_SUPPORTED
+    wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+    pthread_mutex_lock(&G);
+    g_wb_cur = &wb;
+    if (t->cur_core >= 0 && core_should_yield(t)) {
+        g_preempt_async++;
+        core_put(t);
+        core_take_and_unlock(t, &wb, prev_wb);
+    } else {
+        t->preempt = 0;
+        g_wb_cur = prev_wb;
+        pthread_mutex_unlock(&G);
+        if (wb.n) wb_flush(&wb);
+    }
+#else
     pthread_mutex_lock(&G);
     if (t->cur_core >= 0 && core_should_yield(t)) { core_put(t); core_take(t); g_preempt_async++; }
     else t->preempt = 0;
     pthread_mutex_unlock(&G);
+#endif
     errno = saved;
 }
 #endif
@@ -2291,6 +2851,14 @@ int runtime_thread_flag(const char *name, int v) {
                 v ? "every time" : "only when a thread waits for a core");
         return 1;
     }
+#ifdef SCHED_OPT_SUPPORTED
+    if (!strcmp(name, "sched_opt")) {   /* 1: out-of-lock futex wake + core morphing + fast paths; 0: legacy condvar path */
+        atomic_store_explicit(&g_sched_opt, v != 0, memory_order_relaxed);
+        fprintf(stderr, "[threads] [flag] sched_opt = %d (out-of-lock futex wake and core morphing: %s)\n",
+                v != 0, v ? "on" : "off");
+        return 1;
+    }
+#endif
 #ifdef GAME_BOTW
     if (!strcmp(name, "kick_filter")) {
         atomic_store(&g_kick_filter, v != 0);
@@ -2323,18 +2891,36 @@ uint32_t runtime_thread_current_handle(void) { thr_t *t = me_or_null(); return t
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
 #else
 #if defined(GAME_DREAD)
-int runtime_thread_current_priority(void) { thr_t *t = me_or_null(); return t ? t->prio : -1; }   /* crash report */
+int runtime_thread_current_priority(void) { thr_t *t = me_or_null(); return t ? __atomic_load_n(&t->prio, __ATOMIC_RELAXED) : -1; }   /* crash report */
 #endif
 #endif
 #endif
 // Host services that wait for other threads or the GPU give the core up around the wait (no host locks held).
 int runtime_core_away(void) {
     thr_t *t = me_or_null(); if (!t || t->cur_core < 0) return 0;
+#ifdef SCHED_OPT_SUPPORTED
+    wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+    pthread_mutex_lock(&G);
+    g_wb_cur = &wb;
+    core_put(t);
+    g_wb_cur = prev_wb;
+    pthread_mutex_unlock(&G);
+    if (wb.n) wb_flush(&wb);
+    return 1;
+#else
     pthread_mutex_lock(&G); core_put(t); pthread_mutex_unlock(&G); return 1;
+#endif
 }
 void runtime_core_back(int *away) {
     thr_t *t = me_or_null(); if (!*away || !t) return;
+#ifdef SCHED_OPT_SUPPORTED
+    wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+    pthread_mutex_lock(&G);
+    g_wb_cur = &wb;
+    core_take_and_unlock(t, &wb, prev_wb);
+#else
     pthread_mutex_lock(&G); core_take(t); pthread_mutex_unlock(&G);
+#endif
 }
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
 /* A pass of a gated spin wait (patch_nso.py "Spin waits", registered builds only): a guest loop that polls memory until
@@ -2464,17 +3050,49 @@ void runtime_core_checkpoint(void) {
        change while it waits; so at every SVC a core owner also looks at the queue itself (core_should_yield: Horizon's
        rule, see core_beats). */
     if (t && !t->hle_slot) note_host_slot(t);   // once, at its first SVC (its slots are set by then): for core_kick
-    if (!t || t->cur_core < 0 || (!t->preempt && !__atomic_load_n(&g_core_wait, __ATOMIC_RELAXED))) return;
+    if (!t || __atomic_load_n(&t->cur_core, __ATOMIC_RELAXED) < 0 || (!__atomic_load_n(&t->preempt, __ATOMIC_ACQUIRE) && !__atomic_load_n(&g_core_wait, __ATOMIC_RELAXED))) return;
+#ifdef SCHED_OPT_SUPPORTED
+    wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+    pthread_mutex_lock(&G);
+    g_wb_cur = &wb;
+    if (t->cur_core >= 0 && core_should_yield(t)) {
+        core_put(t);
+        core_take_and_unlock(t, &wb, prev_wb);
+        return;
+    }
+    t->preempt = 0;
+    g_wb_cur = prev_wb;
+    pthread_mutex_unlock(&G);
+    if (wb.n) wb_flush(&wb);
+#else
     pthread_mutex_lock(&G);
     if (t->cur_core >= 0 && core_should_yield(t)) { core_put(t); core_take(t); }
     else t->preempt = 0;
     pthread_mutex_unlock(&G);
+#endif
     return;
 #else
     if (t && !t->hle_slot) totk_note_self(t);   // once, at its first SVC (its slots are set by then)
-#endif
-    if (!t || !t->preempt) return;
+    if (!t || !__atomic_load_n(&t->preempt, __ATOMIC_ACQUIRE)) return;
+#ifdef SCHED_OPT_SUPPORTED
+    if (sched_opt_on() && t->tlr16 && t->tlr16[0x100 / 2]) { t->tlr16[0x102 / 2] = 1; return; }   // preemption disabled: SVC 0x36 switches
+    wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+    pthread_mutex_lock(&G);
+    g_wb_cur = &wb;
+    if (t->cur_core >= 0 && (!sched_opt_on() || !totk_ap_on() || totk_should_yield(t))) {
+        t->preempt = 0;
+        core_put(t);
+        core_take_and_unlock(t, &wb, prev_wb);
+        return;
+    }
+    t->preempt = 0;
+    g_wb_cur = prev_wb;
+    pthread_mutex_unlock(&G);
+    if (wb.n) wb_flush(&wb);
+#else
     pthread_mutex_lock(&G); t->preempt = 0; core_put(t); core_take(t); pthread_mutex_unlock(&G);
+#endif
+#endif
 #endif
 #endif
 #endif
@@ -2512,6 +3130,133 @@ static int64_t block(thr_t *t,int kind,int64_t ns) {
 #endif
 #endif
 }
+#ifdef SCHED_OPT_SUPPORTED
+/* Fused core_put + wait + core_take: parks outside G on t->park_seq (os_sync_wait_on_address) and returns with G
+   unlocked and t holding a virtual core. When wake() assigns a core directly or morphs t into g_core_wait and
+   core_grant() hands t a core later, t returns straight to guest code without ever re-acquiring G. */
+static int64_t block_and_unlock(thr_t *t, int kind, int64_t ns, wake_batch_t *wb, wake_batch_t *prev_wb) {
+    t->park_mode = 0;
+    if (!sched_opt_on() || ns == 0 || (ns > 0 && dm_detclock_enabled())) {
+        wb_flush_in_lock();
+        g_wb_cur = NULL;
+        core_cancel_wait(t);
+        int64_t r = block(t, kind, ns);
+        g_wb_cur = prev_wb;
+        pthread_mutex_unlock(&G);
+        return r;
+    }
+    int tl = tl_on();
+    if (tl) { uint64_t k = kind == 2 ? t->wkey : kind == 4 ? t->wh[0] : t->waddr; totk_tl(TLK_GW_IN, (uint64_t)kind << 56 | (k & 0x00ffffffffffffffull), t->last_lr); }
+    wait_link(t, kind);
+    if (kind == 1 && t->waddr) pi_recheck_owner(t->waddr);
+    core_cancel_wait(t);
+    core_put(t);
+    uint32_t seq = (__atomic_load_n(&t->park_seq, __ATOMIC_RELAXED) + 1) | 1u;
+    __atomic_store_n(&t->park_seq, seq, __ATOMIC_RELEASE);
+    t->park_mode = 1;
+    uint64_t t_start = ns > 0 ? now_ns() : 0;
+    g_wb_cur = prev_wb;
+    pthread_mutex_unlock(&G);
+    if (wb->n) wb_flush(wb);
+
+    int rc = park_wait(t, seq, ns);
+    if (__atomic_load_n(&t->woke, __ATOMIC_ACQUIRE)) {
+        int64_t r = t->wres;
+        if (tl) totk_tl(TLK_GW_OUT, (uint64_t)kind, (uint64_t)r);
+        if (!cores_enabled() || __atomic_load_n(&t->cur_core, __ATOMIC_ACQUIRE) >= 0) return r;
+        pthread_mutex_lock(&G);
+        g_wb_cur = wb;
+        core_take_and_unlock(t, wb, prev_wb);
+        return r;
+    }
+    pthread_mutex_lock(&G);
+    g_wb_cur = wb;
+    if (t->woke) {
+        int64_t r = t->wres;
+        if (tl) totk_tl(TLK_GW_OUT, (uint64_t)kind, (uint64_t)r);
+        core_take_and_unlock(t, wb, prev_wb);
+        return r;
+    }
+    int cur_kind = t->wkind ? t->wkind : kind;
+    wait_unlink(t);
+    t->wkind = 0;
+    t->park_mode = 0;
+    if (rc != ETIMEDOUT) {
+        /* Unexpected futex wait error (not ETIMEDOUT): preserve current wait kind/address (which may have
+           transitioned condvar -> mutex via lock_acquire_for) and remaining timeout budget on legacy fallback. */
+        int64_t rem_ns = ns;
+        if (ns > 0) {
+            uint64_t elapsed = now_ns() - t_start;
+            rem_ns = elapsed >= (uint64_t)ns ? 0 : (int64_t)((uint64_t)ns - elapsed);
+        }
+        if (ns > 0 && rem_ns == 0) {
+            if (tl) totk_tl(TLK_GW_OUT, (uint64_t)cur_kind, (uint64_t)R_TIMEOUT);
+            core_take_and_unlock(t, wb, prev_wb);
+            return R_TIMEOUT;
+        }
+        wb_flush_in_lock();
+        g_wb_cur = NULL;
+        core_cancel_wait(t);
+        int64_t r = block_inner(t, cur_kind, rem_ns);
+        if (tl) totk_tl(TLK_GW_OUT, (uint64_t)cur_kind, (uint64_t)r);
+        core_take(t);
+        g_wb_cur = prev_wb;
+        pthread_mutex_unlock(&G);
+        return r;
+    }
+    if (tl) totk_tl(TLK_GW_OUT, (uint64_t)cur_kind, (uint64_t)R_TIMEOUT);
+    core_take_and_unlock(t, wb, prev_wb);
+    return R_TIMEOUT;
+}
+/* WaitSynchronization inner park: releases virtual core once, parks outside G until signaled or timed out, then
+   re-locks G (still without a virtual core) so WaitSynchronization can re-check sig_obj before taking a core once. */
+static int64_t block_sync_wait_relock(thr_t *t, int64_t ns, wake_batch_t *wb, wake_batch_t *prev_wb) {
+    int tl = tl_on();
+    if (tl) totk_tl(TLK_GW_IN, (uint64_t)4 << 56 | (t->wh[0] & 0x00ffffffffffffffull), t->last_lr);
+    wait_link(t, 4);
+    core_cancel_wait(t);
+    core_put(t);
+    uint32_t seq = (__atomic_load_n(&t->park_seq, __ATOMIC_RELAXED) + 1) | 1u;
+    __atomic_store_n(&t->park_seq, seq, __ATOMIC_RELEASE);
+    t->park_mode = 3;
+    uint64_t t_start = ns > 0 ? now_ns() : 0;
+    g_wb_cur = prev_wb;
+    pthread_mutex_unlock(&G);
+    if (wb->n) wb_flush(wb);
+
+    int rc = park_wait(t, seq, ns);
+    pthread_mutex_lock(&G);
+    g_wb_cur = wb;
+    if (t->woke) {
+        int64_t r = t->wres;
+        if (tl) totk_tl(TLK_GW_OUT, 4, (uint64_t)r);
+        return r;
+    }
+    wait_unlink(t);
+    t->wkind = 0;
+    t->park_mode = 0;
+    if (rc != ETIMEDOUT) {
+        int64_t rem_ns = ns;
+        if (ns > 0) {
+            uint64_t elapsed = now_ns() - t_start;
+            rem_ns = elapsed >= (uint64_t)ns ? 0 : (int64_t)((uint64_t)ns - elapsed);
+        }
+        if (ns > 0 && rem_ns == 0) {
+            if (tl) totk_tl(TLK_GW_OUT, 4, (uint64_t)R_TIMEOUT);
+            return R_TIMEOUT;
+        }
+        wb_flush_in_lock();
+        g_wb_cur = NULL;
+        core_cancel_wait(t);
+        int64_t r = block_inner(t, 4, rem_ns);
+        g_wb_cur = wb;
+        if (tl) totk_tl(TLK_GW_OUT, 4, (uint64_t)r);
+        return r;
+    }
+    if (tl) totk_tl(TLK_GW_OUT, 4, (uint64_t)R_TIMEOUT);
+    return R_TIMEOUT;
+}
+#endif
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
 #else
 #if defined(GAME_PLA)
@@ -2537,7 +3282,12 @@ static int64_t block_inner(thr_t *t, int kind, int64_t ns) {
         if (triage_on()) fprintf(stderr, "[totk] blk h=%#x kind=%d addr=%#llx key=%#llx holds_lock=%d\n", t->handle, kind, (unsigned long long)t->waddr, (unsigned long long)t->wkey, t->lock_acq ? 1 : 0); }
     if (ns == 0) { wait_unlink(t); t->wkind = 0; if (t->handle == 0x1001) atomic_fetch_add(&g_main_to_n, 1); return R_TIMEOUT; }
 #else
+#ifdef SCHED_OPT_SUPPORTED
+    wait_link(t, kind);
+    if (kind == 1 && t->waddr) pi_recheck_owner(t->waddr);
+#else
     t->wkind = kind; t->woke = 0; t->next = g_wait; g_wait = t; t->wseq = ++g_wseq;
+#endif
     if (ns == 0) { wait_unlink(t); t->wkind = 0; return R_TIMEOUT; }
 #endif
 #endif
@@ -2554,6 +3304,9 @@ static int64_t block_inner(thr_t *t, int kind, int64_t ns) {
 #endif
     while (!t->woke) {
         int rc;
+#ifdef SCHED_OPT_SUPPORTED
+        wb_flush_in_lock();
+#endif
         if (det_wait) {
             uint64_t now = guest_ns();
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
@@ -2728,11 +3481,23 @@ static _Atomic uint64_t g_lk_ns[8], g_lk_n[8]; static uint64_t g_lk_addr[8];
 #endif
 #endif
 static void lock_handoff(uint64_t addr) {
+#ifdef SCHED_OPT_SUPPORTED
+    thr_t *w = NULL; int cnt = 0;
+    for (thr_t *t = g_wbucket[wait_hash(addr)]; t; t = t->bnext) {
+        if (t->wkind != 1 || t->waddr != addr) continue;
+        cnt++;
+        if (!w || t->prio < w->prio || (t->prio == w->prio && t->wseq < w->wseq)) w = t;
+    }
+    if (!w) { st32(addr, 0); return; }
+    st32(addr, w->wtag | (cnt > 1 ? WAITERS_BIT : 0));
+    wake(w, 0);
+#else
     thr_t *w = pick(1, addr); int more = 0;
     if (!w) { st32(addr, 0); return; }
     for (thr_t *t = g_wait; t; t = t->next) if (t != w && t->wkind == 1 && t->waddr == addr) { more = 1; break; }
     st32(addr, w->wtag | (more ? WAITERS_BIT : 0));
     wake(w, 0);
+#endif
 }
 // 让 t 去拿 addr 处的锁：空闲就直接拿到并唤醒，否则置等待者位并转为锁等待（持 G）
 // Make t take the lock at addr: if free, it gets it directly and is woken, otherwise set the waiters bit and turn into a lock wait (holding G)
@@ -2742,8 +3507,16 @@ static void lock_acquire_for(thr_t *t, uint64_t addr, uint32_t tag) {
         if (v == 0) { if (cas32(addr, &v, tag)) { wake(t, 0); return; } continue; }
         if (cas32(addr, &v, v | WAITERS_BIT)) break;
     }
+#ifdef SCHED_OPT_SUPPORTED
+    wait_bucket_unlink(t);
     t->wkind = 1; t->waddr = addr; t->wtag = tag;      // 仍在 g_wait 里，改为锁等待 | Still in g_wait, changed to a lock wait
     t->wseq = ++g_wseq;                                  // 内核把它新插进锁持有者的等待队列：同优先级排在已有锁等待者之后 | The kernel inserts it anew into the lock owner's wait queue: at equal priority it goes after the existing lock waiters
+    wait_bucket_link(t, 1);
+    pi_recheck_owner(addr);
+#else
+    t->wkind = 1; t->waddr = addr; t->wtag = tag;      // 仍在 g_wait 里，改为锁等待 | Still in g_wait, changed to a lock wait
+    t->wseq = ++g_wseq;                                  // 内核把它新插进锁持有者的等待队列：同优先级排在已有锁等待者之后 | The kernel inserts it anew into the lock owner's wait queue: at equal priority it goes after the existing lock waiters
+#endif
 }
 
 // ---------- 线程 ----------
@@ -2784,11 +3557,25 @@ static void *thread_main(void *p) {
     core_take(t); pthread_mutex_unlock(&G);
     { volatile char marker = 0; runtime_hle_stack_set((uintptr_t)&marker - 1024); }   // host services of this thread run below this frame
 #else
+#ifdef SCHED_OPT_SUPPORTED
+    {
+        wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+        pthread_mutex_lock(&G);
+        g_wb_cur = &wb;
+        while (!t->started || g_guest_start_blocked) {
+            wb_flush_in_lock();
+            pthread_cond_wait(t->started ? &g_guest_start_cv : &t->cv, &G);
+        }
+        t->mport = pthread_mach_thread_np(pthread_self());
+        core_take_and_unlock(t, &wb, prev_wb);
+    }
+#else
     pthread_mutex_lock(&G);
     while (!t->started || g_guest_start_blocked)
         pthread_cond_wait(t->started ? &g_guest_start_cv : &t->cv, &G);
     t->mport = pthread_mach_thread_np(pthread_self());
     core_take(t); pthread_mutex_unlock(&G);
+#endif
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
     { volatile char marker = 0; runtime_hle_stack_set((uintptr_t)&marker - 1024); }   // host services of this thread run below this frame
 #else
@@ -2846,7 +3633,11 @@ void runtime_guest_freeze_end(const unsigned *ports, int nports) {
 }
 static void thr_free(thr_t *t) {   // 持 G；从全部线程链摘下并释放 | Holding G; unlink from the all-threads chain and free
     for (thr_t **p = &g_all; *p; p = &(*p)->all) if (*p == t) { *p = t->all; break; }
+#ifdef SCHED_OPT_SUPPORTED
+    thr_release_ref(t);
+#else
     pthread_cond_destroy(&t->cv); free(t);
+#endif
 }
 
 static _Noreturn void thread_exit_on_host(void *argument) {
@@ -2860,6 +3651,19 @@ static _Noreturn void thread_exit_on_host(void *argument) {
     t->exit_ns = now_ns(); t->exit_tick = dm_thread_tick_fn ? dm_thread_tick_fn() : 0;
     // 这里不打日志：退出发生在客体线程自己的栈上（有的只有十几 KiB），带浮点的 printf 会把栈撑爆（真机冒烟：LibcurlResolver 退出时 SIGBUS，回溯 fprintf → __dtoa）。时刻只记下来，现场导出时再打
     // No logging here: the exit happens on the guest thread's own stack (some are only a dozen or so KiB), and a printf with floating point would blow the stack (real-device smoke test: SIGBUS when LibcurlResolver exits, backtrace fprintf → __dtoa). Only the time is recorded, and it is printed later in the state dump
+#ifdef SCHED_OPT_SUPPORTED
+    wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+    pthread_mutex_lock(&G);
+    g_wb_cur = &wb;
+    core_put(t);
+    t->exited = 1;
+    for (thr_t *w = g_wait; w; ) { thr_t *n = w->next; if (w->wkind == 4) wake(w, -1); w = n; }   // 同步等待者重查 | Synchronization waiters re-check
+    pthread_setspecific(g_keythr, NULL);
+    if (t->closed) thr_free(t);
+    g_wb_cur = prev_wb;
+    pthread_mutex_unlock(&G);
+    if (wb.n) wb_flush(&wb);
+#else
     pthread_mutex_lock(&G);
     core_put(t);
     t->exited = 1;
@@ -2867,6 +3671,7 @@ static _Noreturn void thread_exit_on_host(void *argument) {
     pthread_setspecific(g_keythr, NULL);
     if (t->closed) thr_free(t);
     pthread_mutex_unlock(&G);
+#endif
     pthread_exit(NULL);
 }
 static _Noreturn void thread_exit(thr_t *t) {
@@ -2920,6 +3725,10 @@ uint32_t svc_thread_main_init(void) {
 #endif
 #endif
     t->cur_core = -1;
+#ifdef SCHED_OPT_SUPPORTED
+    t->heap_owned = 1;
+    __atomic_store_n(&t->wake_refs, 1, __ATOMIC_RELAXED);
+#endif
     pthread_mutex_lock(&G); t->handle = h_new(O_THREAD, t); t->id = g_next_id++; t->all = g_all; g_all = t; core_take(t); pthread_mutex_unlock(&G);
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
 #ifdef GAME_BOTW
@@ -3277,18 +4086,36 @@ void hle_bind_system_event(void *ev, int autoclear) {      // 必须在客体线
 static uint64_t g_se_skipped;
 void hle_signal_system_event(void *ev) {
     for (int bound = 0; ; bound = 1) {
+#ifdef SCHED_OPT_SUPPORTED
+        wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
         pthread_mutex_lock(&G);
+        g_wb_cur = &wb;
+#else
+        pthread_mutex_lock(&G);
+#endif
         pthread_mutex_lock(&g_se_lock); uint32_t wh = se_find(ev); pthread_mutex_unlock(&g_se_lock);
         if (wh) {
             event_t *e = h_get(wh, O_EVENT_W);
             if (!e) die("SystemEvent 写端句柄失效 %#x", wh);
             e->signaled = 1; wake_sync_waiters();
+#ifdef SCHED_OPT_SUPPORTED
+            g_wb_cur = prev_wb;
             pthread_mutex_unlock(&G);
+            if (wb.n) wb_flush(&wb);
+#else
+            pthread_mutex_unlock(&G);
+#endif
             return;
         }
         int guest = (g_keythr ? pthread_getspecific(g_keythr) : NULL) != NULL;
         if (!guest && g_se_skipped++ < 8) LOG("SystemEvent %p 未绑定（游戏已销毁），宿主线程的触发跳过 | not bound (destroyed by the game): signal from a host thread skipped", ev);
+#ifdef SCHED_OPT_SUPPORTED
+        g_wb_cur = prev_wb;
         pthread_mutex_unlock(&G);
+        if (wb.n) wb_flush(&wb);
+#else
+        pthread_mutex_unlock(&G);
+#endif
         if (!guest) return;
         if (bound) die("SystemEvent %p 绑定后仍查不到 | still not bound after binding", ev);
         hle_bind_system_event(ev, 0);   // 执行客体代码（其 SVC 要取 G）：不能持 G | runs guest code (its SVCs take G): not under G
@@ -7604,6 +8431,14 @@ static uint64_t yield_backoff_ns(uint64_t run_ns) {
     return s < (uint64_t)cap ? s : (uint64_t)cap;
 }
 
+#ifdef SCHED_OPT_SUPPORTED
+static int yield_backoff_active(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("TOTK_YIELD_BACKOFF"); on = e && *e && (strcmp(e, "on") == 0 || atoll(e) > 0); }
+    return on;
+}
+#endif
+
 int svc_thread(int num, uint64_t *regs) {
     { thr_t *me = (g_keythr ? pthread_getspecific(g_keythr) : NULL); if (me) { me->last_svc = num; me->last_lr = regs[30]; me->last_fp = regs[29]; me->nsvc++; } }
 
@@ -7617,6 +8452,10 @@ int svc_thread(int num, uint64_t *regs) {
         thr_t *t = calloc(1, sizeof *t);
         if(!t)die("thread allocation");
         t->cur_core = -1;
+#ifdef SCHED_OPT_SUPPORTED
+        t->heap_owned = 1;
+        __atomic_store_n(&t->wake_refs, 1, __ATOMIC_RELAXED);
+#endif
         pthread_cond_init(&t->cv, NULL);
         t->entry = regs[1]; t->arg = regs[2]; t->stack_top = regs[3] & ~0xFull;
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_EOW) || defined(GAME_XCX)
@@ -7668,29 +8507,96 @@ int svc_thread(int num, uint64_t *regs) {
         int64_t ns = (int64_t)regs[0];
 
         thr_t *self = cur();
-        if (ns > 0) { pthread_mutex_lock(&G); core_put(self); pthread_mutex_unlock(&G); }
+        if (ns > 0) {
+#ifdef SCHED_OPT_SUPPORTED
+            wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+            pthread_mutex_lock(&G);
+            g_wb_cur = &wb;
+            core_put(self);
+            g_wb_cur = prev_wb;
+            pthread_mutex_unlock(&G);
+            if (wb.n) wb_flush(&wb);
+#else
+            pthread_mutex_lock(&G); core_put(self); pthread_mutex_unlock(&G);
+#endif
+        }
         if (ns > 0 && dm_detclock_enabled()) {
             uint64_t deadline = guest_ns() + (uint64_t)ns;
             while (guest_ns() < deadline) { struct timespec ts = {0, 1000000}; nanosleep(&ts, 0); }
         } else if (ns > 0) { struct timespec ts = {ns / 1000000000, ns % 1000000000}; nanosleep(&ts, 0); }
         else {   // 让出（0 / -1 / -2）。主线程的让出次数与耗时记账：游戏渲染任务图「等全部做完」是纯轮询 + 让出（main+0x15ee898），量它占一帧多少 | Yield (0 / -1 / -2). Count and time of the main thread's yields are recorded: the game's render task graph "wait for everything to finish" is pure polling + yield (main+0x15ee898); measure how much of a frame it takes
             thr_t *me = (g_keythr ? pthread_getspecific(g_keythr) : NULL);
+#ifdef SCHED_OPT_SUPPORTED
+#ifdef GAME_BOTW
+            int is_main_yield = me && me->handle == g_main_handle;
+#else
+            int is_main_yield = me && me->handle == 0x1001;
+#endif
+            int need_y0 = is_main_yield || yield_backoff_active();
+            uint64_t y0 = need_y0 ? now_ns() : 0;
+#else
             uint64_t y0 = now_ns();
-            if (me && me->nsvc != me->yrun_svc + 1) me->yrun_ns = y0;   // another SVC since the last yield: a new run
-            if (me) me->yrun_svc = me->nsvc;
+#endif
+            if (me && me->nsvc != me->yrun_svc + 1) {
+                me->yrun_ns = y0;   // another SVC since the last yield: a new run
+#ifdef SCHED_OPT_SUPPORTED
+                me->yrun_cnt = 0;
+#endif
+            }
+            if (me) {
+                me->yrun_svc = me->nsvc;
+#ifdef SCHED_OPT_SUPPORTED
+                me->yrun_cnt++;
+#endif
+            }
             int give = 0;   // Horizon yield: hand the core to a waiting thread of equal or higher priority
             if (yield_takes_lock()) {   // only when a thread waits for a core
+#ifdef SCHED_OPT_SUPPORTED
+                if (!sched_opt_on() || yield_waiter_eligible(me)) {
+                    wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+                    pthread_mutex_lock(&G);
+                    g_wb_cur = &wb;
+                    for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && eff_prio(w) <= eff_prio(me);
+                    if (give) {
+                        core_put(me);
+                        core_take_and_unlock(me, &wb, prev_wb);
+                    } else {
+                        g_wb_cur = prev_wb;
+                        pthread_mutex_unlock(&G);
+                        if (wb.n) wb_flush(&wb);
+                    }
+                }
+#else
                 pthread_mutex_lock(&G);
                 for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
                 if (give) { core_put(me); core_take(me); }
                 pthread_mutex_unlock(&G);
+#endif
             }
+#ifdef SCHED_OPT_SUPPORTED
+            uint64_t backoff = !give && me && yield_backoff_active() ? yield_backoff_ns(y0 - me->yrun_ns) : 0;
+#else
             uint64_t backoff = !give && me ? yield_backoff_ns(y0 - me->yrun_ns) : 0;
+#endif
             if (backoff) {   // a long poll: sleep with the core given up, as SleepThread(ns) does
+#ifdef SCHED_OPT_SUPPORTED
+                wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+                pthread_mutex_lock(&G); g_wb_cur = &wb; core_put(me); g_wb_cur = prev_wb; pthread_mutex_unlock(&G); if (wb.n) wb_flush(&wb);
+                struct timespec ts = {0, (long)backoff}; nanosleep(&ts, 0);
+                pthread_mutex_lock(&G); g_wb_cur = &wb; core_take_and_unlock(me, &wb, prev_wb);
+#else
                 pthread_mutex_lock(&G); core_put(me); pthread_mutex_unlock(&G);
                 struct timespec ts = {0, (long)backoff}; nanosleep(&ts, 0);
                 pthread_mutex_lock(&G); core_take(me); pthread_mutex_unlock(&G);
-            } else if (!give) sched_yield();
+#endif
+            } else if (!give) {
+#ifdef SCHED_OPT_SUPPORTED
+                if (sched_opt_on() && cores_enabled() && me && (me->yrun_cnt & 31u)) __asm__ volatile("yield");
+                else sched_yield();
+#else
+                sched_yield();
+#endif
+            }
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
             if (me && me->handle == 0x1001) { g_main_yield_ns += now_ns() - y0; g_main_yield_n++; }
 #else
@@ -7705,12 +8611,50 @@ int svc_thread(int num, uint64_t *regs) {
 #endif
 #endif
         }
-        if (ns > 0) { pthread_mutex_lock(&G); core_take(self); pthread_mutex_unlock(&G); }
+        if (ns > 0) {
+#ifdef SCHED_OPT_SUPPORTED
+            wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+            pthread_mutex_lock(&G);
+            g_wb_cur = &wb;
+            core_take_and_unlock(self, &wb, prev_wb);
+#else
+            pthread_mutex_lock(&G); core_take(self); pthread_mutex_unlock(&G);
+#endif
+        }
 
         return 1;
     }
-    case 0x0C: { pthread_mutex_lock(&G);thr_t *t = h_get((uint32_t)regs[1], O_THREAD); regs[0] = t ? 0 : R_BAD_HANDLE; regs[1] = t ? (uint64_t)t->prio : 0; pthread_mutex_unlock(&G);return 1; }
-    case 0x0D: { if(regs[1]<28||regs[1]>59){regs[0]=R_BAD_STATE;return 1;}pthread_mutex_lock(&G);thr_t *t = h_get((uint32_t)regs[0], O_THREAD); if (t) t->prio = (int)regs[1]; regs[0] = t ? 0 : R_BAD_HANDLE;pthread_mutex_unlock(&G); return 1; }
+    case 0x0C: {
+#ifdef SCHED_OPT_SUPPORTED
+        if (sched_opt_on() && (uint32_t)regs[1] == H_CUR_THREAD) {
+            thr_t *t = me_or_null();
+            if (t) { regs[0] = 0; regs[1] = (uint64_t)__atomic_load_n(&t->prio, __ATOMIC_RELAXED); return 1; }
+        }
+#endif
+        pthread_mutex_lock(&G);thr_t *t = h_get((uint32_t)regs[1], O_THREAD); regs[0] = t ? 0 : R_BAD_HANDLE; regs[1] = t ? (uint64_t)t->prio : 0; pthread_mutex_unlock(&G);return 1;
+    }
+    case 0x0D: {
+        if(regs[1]<28||regs[1]>59){regs[0]=R_BAD_STATE;return 1;}
+#ifdef SCHED_OPT_SUPPORTED
+        wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+        pthread_mutex_lock(&G); g_wb_cur = &wb;
+        thr_t *t = h_get((uint32_t)regs[0], O_THREAD);
+        if (t) {
+            __atomic_store_n(&t->prio, (int)regs[1], __ATOMIC_RELAXED);
+            if (t->cqueued) core_waiter_recheck(t);
+            if (t->wkind == 1 && t->waddr) pi_recheck_owner(t->waddr);
+        }
+        regs[0] = t ? 0 : R_BAD_HANDLE;
+        g_wb_cur = prev_wb;
+        pthread_mutex_unlock(&G);
+        if (wb.n) wb_flush(&wb);
+        return 1;
+#else
+        pthread_mutex_lock(&G);thr_t *t = h_get((uint32_t)regs[0], O_THREAD);
+        if (t) __atomic_store_n(&t->prio, (int)regs[1], __ATOMIC_RELAXED);
+        regs[0] = t ? 0 : R_BAD_HANDLE;pthread_mutex_unlock(&G); return 1;
+#endif
+    }
     case 0x0E: { pthread_mutex_lock(&G);thr_t *t = h_get((uint32_t)regs[2], O_THREAD);
                  regs[0] = t ? 0 : R_BAD_HANDLE; regs[1] = t ? (uint64_t)(uint32_t)t->core : 0; regs[2] = t ? t->mask : 0;pthread_mutex_unlock(&G); return 1; }
 #if defined(GAME_DREAD)
@@ -7718,7 +8662,13 @@ int svc_thread(int num, uint64_t *regs) {
 #else
     case 0x0F: {  // SetThreadCoreMask(w0, w1 理想核, x2 掩码)：-1 = 用进程缺省、-2/-3 = 不改理想核；宿主只记账 | SetThreadCoreMask(w0, w1 ideal core, x2 mask): -1 = use the process default, -2/-3 = leave the ideal core unchanged; the host only keeps the bookkeeping
 #endif
-        pthread_mutex_lock(&G);thr_t *t = h_get((uint32_t)regs[0], O_THREAD);
+#ifdef SCHED_OPT_SUPPORTED
+        wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+        pthread_mutex_lock(&G); g_wb_cur = &wb;
+#else
+        pthread_mutex_lock(&G);
+#endif
+        thr_t *t = h_get((uint32_t)regs[0], O_THREAD);
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_EOW) || defined(GAME_XCX)
         if (t) { int c = (int)regs[1]; if (c >= 0) t->core = c; else if (c == -1) t->core = 0; if (regs[2]) t->mask = regs[2];
                  if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); core_take(t); } }   // migrate off a core no longer allowed
@@ -7739,15 +8689,39 @@ int svc_thread(int num, uint64_t *regs) {
                  else if (c == -3) { c = t->core; if (c >= 0 && !((m >> c) & 1)) r = R_BAD_COMBO; }
                  else if (c != -1) r = R_BAD_CORE;
                  if (!r) { t->core = c; t->mask = m;
-                           if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); core_take(t); } }   // migrate off a core no longer allowed
-                 regs[0] = r; pthread_mutex_unlock(&G); return 1; }
+#ifdef SCHED_OPT_SUPPORTED
+                           if (t->cqueued) core_waiter_recheck(t);
+                           if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); regs[0] = 0; core_take_and_unlock(t, &wb, prev_wb); return 1; }
+#else
+                           if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); core_take(t); }
+#endif
+                 }   // migrate off a core no longer allowed
+                 regs[0] = r;
+#ifdef SCHED_OPT_SUPPORTED
+                 g_wb_cur = prev_wb; pthread_mutex_unlock(&G); if (wb.n) wb_flush(&wb);
+#else
+                 pthread_mutex_unlock(&G);
+#endif
+                 return 1; }
 #else
         if (t) { int c = (int)regs[1]; if (c >= 0) t->core = c; else if (c == -1) t->core = 0; if (regs[2]) t->mask = regs[2];
-                 if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); core_take(t); } }   // migrate off a core no longer allowed
+#ifdef SCHED_OPT_SUPPORTED
+                 if (t->cqueued) core_waiter_recheck(t);
+                 if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); regs[0] = 0; core_take_and_unlock(t, &wb, prev_wb); return 1; }
+#else
+                 if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); core_take(t); }
+#endif
+        }   // migrate off a core no longer allowed
 #endif
 #endif
 #endif
-        regs[0] = t ? 0 : R_BAD_HANDLE;pthread_mutex_unlock(&G); return 1;
+        regs[0] = t ? 0 : R_BAD_HANDLE;
+#ifdef SCHED_OPT_SUPPORTED
+        g_wb_cur = prev_wb; pthread_mutex_unlock(&G); if (wb.n) wb_flush(&wb);
+#else
+        pthread_mutex_unlock(&G);
+#endif
+        return 1;
     }
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
     case 0x10: { thr_t *t = cur(); regs[0] = (uint64_t)(uint32_t)(t->cur_core >= 0 ? t->cur_core : t->core); return 1; }   // GetCurrentProcessorNumber
@@ -7758,41 +8732,75 @@ int svc_thread(int num, uint64_t *regs) {
     case 0x10: { thr_t *t = cur(); regs[0] = (uint64_t)(uint32_t)(t->cur_core >= 0 ? t->cur_core : t->core); return 1; }   // GetCurrentProcessorNumber
 #endif
 #endif
-    case 0x25: { pthread_mutex_lock(&G);thr_t *t = h_get((uint32_t)regs[1], O_THREAD); regs[0] = t ? 0 : R_BAD_HANDLE; regs[1] = t ? t->id : 0;pthread_mutex_unlock(&G); return 1; }
+    case 0x25: {
+#ifdef SCHED_OPT_SUPPORTED
+        if (sched_opt_on() && (uint32_t)regs[1] == H_CUR_THREAD) {
+            thr_t *t = me_or_null();
+            if (t) { regs[0] = 0; regs[1] = t->id; return 1; }
+        }
+#endif
+        pthread_mutex_lock(&G);thr_t *t = h_get((uint32_t)regs[1], O_THREAD); regs[0] = t ? 0 : R_BAD_HANDLE; regs[1] = t ? t->id : 0;pthread_mutex_unlock(&G); return 1;
+    }
 
     case 0x1A: {  // ArbitrateLock(w0 持有者句柄, x1 地址, w2 本线程标签) | ArbitrateLock(w0 owner handle, x1 address, w2 this thread's tag)
         thr_t *t = cur(); uint64_t addr = regs[1];
+#ifdef SCHED_OPT_SUPPORTED
+#ifndef GAME_BOTW
+        if (sched_opt_on() && ld32(addr) != ((uint32_t)regs[0] | WAITERS_BIT)) { regs[0] = 0; return 1; }
+#endif
+        wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
         pthread_mutex_lock(&G);
-#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
-#else
-#if defined(GAME_ACNH) || defined(GAME_KIRBY)
-#else
+        g_wb_cur = &wb;
 #ifdef GAME_BOTW
         tag_check(t, (uint32_t)regs[2], "ArbitrateLock", addr);
 #endif
-#endif
-#endif
         int64_t r = 0;
-#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
-        if (ld32(addr) == ((uint32_t)regs[0] | WAITERS_BIT)) { t->waddr = addr; t->wtag = (uint32_t)regs[2]; r = block(t, 1, -1); }
-#else
-#if defined(GAME_ACNH) || defined(GAME_KIRBY)
-        if (ld32(addr) == ((uint32_t)regs[0] | WAITERS_BIT)) { t->waddr = addr; t->wtag = (uint32_t)regs[2]; r = block(t, 1, -1); }
-#else
-        if (ld32(addr) == ((uint32_t)regs[0] | WAITERS_BIT)) { t->waddr = addr; t->wtag = (uint32_t)regs[2];
+        if (ld32(addr) == ((uint32_t)regs[0] | WAITERS_BIT)) {
+            t->waddr = addr; t->wtag = (uint32_t)regs[2];
 #ifdef GAME_BOTW
-            for (thr_t *o = g_core_wait; o; o = o->cnext) if (o->handle == (uint32_t)regs[0]) { pthread_cond_signal(&o->cv); break; }   // an owner waiting for a core looks again (eff_prio)
+            for (thr_t *o = g_core_wait; o; o = o->cnext) if (o->handle == (uint32_t)regs[0]) {
+                if (o->park_mode == 2) { o->park_mode = 0; sched_unpark(o); }
+                else pthread_cond_signal(&o->cv);
+                break;
+            }   // an owner waiting for a core looks again (eff_prio)
 #endif
-            r = block(t, 1, -1); }
-#endif
-#endif
+            r = block_and_unlock(t, 1, -1, &wb, prev_wb);
+            regs[0] = (uint64_t)r; return 1;
+        }
+        g_wb_cur = prev_wb;
+        pthread_mutex_unlock(&G);
+        if (wb.n) wb_flush(&wb);
+        regs[0] = (uint64_t)r; return 1;
+#else
+        pthread_mutex_lock(&G);
+        int64_t r = 0;
+        if (ld32(addr) == ((uint32_t)regs[0] | WAITERS_BIT)) { t->waddr = addr; t->wtag = (uint32_t)regs[2]; r = block(t, 1, -1); }
         pthread_mutex_unlock(&G);
         regs[0] = (uint64_t)r; return 1;
+#endif
     }
-    case 0x1B: pthread_mutex_lock(&G); lock_handoff(regs[0]); pthread_mutex_unlock(&G); regs[0] = 0; return 1;
+    case 0x1B: {
+#ifdef SCHED_OPT_SUPPORTED
+        wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+        pthread_mutex_lock(&G); g_wb_cur = &wb;
+        lock_handoff(regs[0]);
+        g_wb_cur = prev_wb;
+        pthread_mutex_unlock(&G);
+        if (wb.n) wb_flush(&wb);
+#else
+        pthread_mutex_lock(&G); lock_handoff(regs[0]); pthread_mutex_unlock(&G);
+#endif
+        regs[0] = 0; return 1;
+    }
     case 0x1C: {  // WaitProcessWideKeyAtomic(x0 锁地址, x1 条件键, w2 标签, x3 超时) | WaitProcessWideKeyAtomic(x0 lock address, x1 condition key, w2 tag, x3 timeout)
         thr_t *t = cur(); uint64_t addr = regs[0], key = regs[1];
+#ifdef SCHED_OPT_SUPPORTED
+        wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
         pthread_mutex_lock(&G);
+        g_wb_cur = &wb;
+#else
+        pthread_mutex_lock(&G);
+#endif
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
 #else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
@@ -7824,22 +8832,61 @@ int svc_thread(int num, uint64_t *regs) {
         st32(key, 1);
         t->wkey = key; t->waddr = addr; t->wtag = (uint32_t)regs[2];
 #endif
+#ifdef SCHED_OPT_SUPPORTED
+        int64_t r = block_and_unlock(t, 2, (int64_t)regs[3], &wb, prev_wb);   // 超时：不重新拿锁（用户态自己拿） | Timeout: the lock is not re-acquired (user mode takes it itself)
+#else
         int64_t r = block(t, 2, (int64_t)regs[3]);   // 超时：不重新拿锁（用户态自己拿） | Timeout: the lock is not re-acquired (user mode takes it itself)
         pthread_mutex_unlock(&G);
+#endif
         regs[0] = (uint64_t)r; return 1;
     }
     case 0x1D: {  // SignalProcessWideKey(x0 条件键, w1 个数，<=0 全部) | SignalProcessWideKey(x0 condition key, w1 count, <=0 all)
         uint64_t key = regs[0]; int cnt = (int)regs[1], n = 0;
+#ifdef SCHED_OPT_SUPPORTED
+        wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+        pthread_mutex_lock(&G);
+        g_wb_cur = &wb;
+        for (thr_t *w; (cnt <= 0 || n < cnt) && (w = pick(2, key)); n++) lock_acquire_for(w, w->waddr, w->wtag);   // 按内核顺序；转为锁等待或被唤醒后不再是 kind 2 | In kernel order; once turned into a lock wait or woken it is no longer kind 2
+        int left = 0; for (thr_t *w = g_wbucket[wait_hash(key)]; w; w = w->bnext) if (w->wkind == 2 && w->wkey == key) { left = 1; break; }
+        if (!left) st32(key, 0);
+        g_wb_cur = prev_wb;
+        pthread_mutex_unlock(&G);
+        if (wb.n) wb_flush(&wb);
+#else
         pthread_mutex_lock(&G);
         for (thr_t *w; (cnt <= 0 || n < cnt) && (w = pick(2, key)); n++) lock_acquire_for(w, w->waddr, w->wtag);   // 按内核顺序；转为锁等待或被唤醒后不再是 kind 2 | In kernel order; once turned into a lock wait or woken it is no longer kind 2
         int left = 0; for (thr_t *w = g_wait; w; w = w->next) if (w->wkind == 2 && w->wkey == key) { left = 1; break; }
         if (!left) st32(key, 0);
         pthread_mutex_unlock(&G);
+#endif
         regs[0] = 0; return 1;
     }
 
     case 0x34: {  // WaitForAddress(x0 地址, w1 类型, w2 值, x3 超时)：0 小于则等、1 小于则减一再等、2 相等则等 | WaitForAddress(x0 address, w1 type, w2 value, x3 timeout): 0 wait if less than, 1 decrement if less than then wait, 2 wait if equal
         thr_t *t = cur(); uint64_t addr = regs[0]; int type = (int)regs[1]; int32_t val = (int32_t)regs[2];
+#ifdef SCHED_OPT_SUPPORTED
+        if (sched_opt_on()) {
+            uint32_t v0 = ld32(addr);
+            int ok0 = type == 2 ? (int32_t)v0 == val : (int32_t)v0 < val;
+            if (!ok0) { regs[0] = R_BAD_STATE; return 1; }
+        }
+        wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+        pthread_mutex_lock(&G);
+        g_wb_cur = &wb;
+        int64_t r; uint32_t v = ld32(addr);
+        int ok = type == 2 ? (int32_t)v == val : (int32_t)v < val;
+        if (ok && type == 1) { while (!cas32(addr, &v, v - 1)) if (!((int32_t)v < val)) { ok = 0; break; } }
+        if (!ok) {
+            r = R_BAD_STATE;
+            g_wb_cur = prev_wb;
+            pthread_mutex_unlock(&G);
+            if (wb.n) wb_flush(&wb);
+        } else {
+            t->waddr = addr;
+            r = block_and_unlock(t, 3, (int64_t)regs[3], &wb, prev_wb);
+        }
+        regs[0] = (uint64_t)r; return 1;
+#else
         pthread_mutex_lock(&G);
         int64_t r; uint32_t v = ld32(addr);
         int ok = type == 2 ? (int32_t)v == val : (int32_t)v < val;
@@ -7848,20 +8895,36 @@ int svc_thread(int num, uint64_t *regs) {
         else { t->waddr = addr; r = block(t, 3, (int64_t)regs[3]); }
         pthread_mutex_unlock(&G);
         regs[0] = (uint64_t)r; return 1;
+#endif
     }
     case 0x35: {  // SignalToAddress(x0 地址, w1 类型, w2 值, w3 个数)：0 唤醒、1 相等则加一并唤醒、2 相等则按等待数改值并唤醒 | SignalToAddress(x0 address, w1 type, w2 value, w3 count): 0 wake, 1 increment if equal and wake, 2 if equal modify the value by waiter count and wake
         uint64_t addr = regs[0]; int type = (int)regs[1]; int32_t val = (int32_t)regs[2]; int cnt = (int)regs[3];
+        int64_t r = 0;
+#ifdef SCHED_OPT_SUPPORTED
+        if (sched_opt_on() && type != 0 && ld32(addr) != (uint32_t)val) { r = R_BAD_STATE; goto sig_addr_done; }
+        wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+        pthread_mutex_lock(&G);
+        g_wb_cur = &wb;
+        int nw = 0; for (thr_t *w = g_wbucket[wait_hash(addr)]; w; w = w->bnext) if (w->wkind == 3 && w->waddr == addr) nw++;
+#else
         pthread_mutex_lock(&G);
         int nw = 0; for (thr_t *w = g_wait; w; w = w->next) if (w->wkind == 3 && w->waddr == addr) nw++;
-        int64_t r = 0;
+#endif
         if (type != 0) {
             int32_t nv = signal_value(type, val, cnt, nw);
             uint32_t e = (uint32_t)val;
             if (!cas32(addr, &e, (uint32_t)nv)) r = R_BAD_STATE;
         }
-        if (!r) { int n = 0;
+        if (!r && nw) { int n = 0;
             for (thr_t *w; (cnt <= 0 || n < cnt) && (w = pick(3, addr)); n++) wake(w, 0); }
+#ifdef SCHED_OPT_SUPPORTED
+        g_wb_cur = prev_wb;
         pthread_mutex_unlock(&G);
+        if (wb.n) wb_flush(&wb);
+    sig_addr_done:
+#else
+        pthread_mutex_unlock(&G);
+#endif
         regs[0] = (uint64_t)r; return 1;
     }
 
@@ -7871,7 +8934,12 @@ int svc_thread(int num, uint64_t *regs) {
         regs[0] = 0; regs[1] = hw; regs[2] = hr; return 1;
     }
     case 0x11: case 0x12: case 0x17: {  // SignalEvent(写端) / ClearEvent(任一端) / ResetSignal(读端，未触发报错) | SignalEvent(write end) / ClearEvent(either end) / ResetSignal(read end, error if not signaled)
+#ifdef SCHED_OPT_SUPPORTED
+        wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+        pthread_mutex_lock(&G); g_wb_cur = &wb;
+#else
         pthread_mutex_lock(&G);
+#endif
         // SignalEvent 只认写端；ClearEvent 两端都认；ResetSignal 只认读端
         // SignalEvent accepts only the write end; ClearEvent accepts both ends; ResetSignal accepts only the read end
         uint32_t h = (uint32_t)regs[0];
@@ -7883,14 +8951,27 @@ int svc_thread(int num, uint64_t *regs) {
         else if (num == 0x11) { e->signaled = 1; wake_sync_waiters(); }
         else if (num == 0x17 && !e->signaled) r = R_BAD_STATE;
         else e->signaled = 0;
+#ifdef SCHED_OPT_SUPPORTED
+        g_wb_cur = prev_wb;
         pthread_mutex_unlock(&G);
+        if (wb.n) wb_flush(&wb);
+#else
+        pthread_mutex_unlock(&G);
+#endif
         regs[0] = (uint64_t)r; return 1;
     }
     case 0x18: {  // WaitSynchronization(→w1 下标; x1 句柄数组, w2 个数, x3 超时) | WaitSynchronization(→w1 index; x1 handle array, w2 count, x3 timeout)
         thr_t *t = cur(); const uint32_t *hs = (const uint32_t *)regs[1]; int n = (int)regs[2]; int64_t ns = (int64_t)regs[3];
         if(n<0||n>64||(!hs&&n)){regs[0]=R_BAD_STATE;return 1;}
-        int64_t deadline = ns > 0 ? (dm_detclock_enabled() ? (int64_t)guest_ns() : now_mono_ns()) + ns : 0;
+        uint64_t now0 = ns > 0 ? (dm_detclock_enabled() ? guest_ns() : (uint64_t)now_mono_ns()) : 0;
+        uint64_t deadline = ns > 0 ? ((uint64_t)ns > UINT64_MAX - now0 ? UINT64_MAX : now0 + (uint64_t)ns) : 0;
+#ifdef SCHED_OPT_SUPPORTED
+        wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
         pthread_mutex_lock(&G);
+        g_wb_cur = &wb;
+#else
+        pthread_mutex_lock(&G);
+#endif
         t->nwh = n; for (int i = 0; i < n && i < 4; i++) t->wh[i] = hs[i];
         int64_t r; int idx = -1;
         for (;;) {
@@ -7899,18 +8980,52 @@ int svc_thread(int num, uint64_t *regs) {
             for (int i = 0; i < n && idx < 0; i++) if (sig_obj(hs[i], &bad)) idx = i;
             if (bad) { r = R_BAD_HANDLE; break; }
             if (idx >= 0) { r = 0; break; }
-            int64_t left = ns < 0 ? -1 : ns == 0 ? 0 : deadline - (dm_detclock_enabled() ? (int64_t)guest_ns() : now_mono_ns());
-            if (ns > 0 && left <= 0) { r = R_TIMEOUT; break; }
+            uint64_t now_cur = ns > 0 ? (dm_detclock_enabled() ? guest_ns() : (uint64_t)now_mono_ns()) : 0;
+            if (ns == 0 || (ns > 0 && now_cur >= deadline)) { r = R_TIMEOUT; break; }
+            int64_t left = ns < 0 ? -1 : (deadline - now_cur > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)(deadline - now_cur));
+#ifdef SCHED_OPT_SUPPORTED
+            if (sched_opt_on() && !(left > 0 && dm_detclock_enabled())) {
+                if (block_sync_wait_relock(t, left, &wb, prev_wb) == R_TIMEOUT) { r = R_TIMEOUT; break; }
+                continue;
+            }
+            wb_flush_in_lock();
+            g_wb_cur = NULL;
+            core_cancel_wait(t);
+            int64_t br = block(t, 4, left);
+            g_wb_cur = &wb;
+            if (br == R_TIMEOUT) { r = R_TIMEOUT; break; }
+#else
             if (block(t, 4, left) == R_TIMEOUT) { r = R_TIMEOUT; break; }
+#endif
         }
+#ifdef SCHED_OPT_SUPPORTED
+        if (cores_enabled() && t->cur_core < 0) {
+            core_take_and_unlock(t, &wb, prev_wb);
+        } else {
+            g_wb_cur = prev_wb;
+            pthread_mutex_unlock(&G);
+            if (wb.n) wb_flush(&wb);
+        }
+#else
         pthread_mutex_unlock(&G);
+#endif
         regs[0] = (uint64_t)r; regs[1] = idx >= 0 ? (uint64_t)idx : 0; return 1;
     }
     case 0x19: {  // CancelSynchronization(w0 线程) | CancelSynchronization(w0 thread)
+#ifdef SCHED_OPT_SUPPORTED
+        wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+        pthread_mutex_lock(&G); g_wb_cur = &wb;
+        thr_t *t = h_get((uint32_t)regs[0], O_THREAD);
+        if (t) { t->cancel = 1; if (t->wkind == 4) wake(t, -1); }
+        g_wb_cur = prev_wb;
+        pthread_mutex_unlock(&G);
+        if (wb.n) wb_flush(&wb);
+#else
         pthread_mutex_lock(&G);
         thr_t *t = h_get((uint32_t)regs[0], O_THREAD);
         if (t) { t->cancel = 1; if (t->wkind == 4) wake(t, -1); }
         pthread_mutex_unlock(&G);
+#endif
         regs[0] = t ? 0 : R_BAD_HANDLE; return 1;
     }
     case 0x16: {  // CloseHandle(w0)：事件两端都关才释放；线程句柄关闭后槽位回收，对象在线程也退出后释放 | CloseHandle(w0): an event is freed only when both ends are closed; after a thread handle is closed the slot is recycled, and the object is freed once the thread has also exited
@@ -7998,8 +9113,18 @@ uint32_t runtime_event_readable(uint32_t hw) {
     e->refs++; uint32_t hr = h_new(O_EVENT_R, e); pthread_mutex_unlock(&G); return hr;
 }
 void runtime_event_signal(uint32_t hw) {
+#ifdef SCHED_OPT_SUPPORTED
+    wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
+    pthread_mutex_lock(&G); g_wb_cur = &wb;
+    event_t *e = h_get(hw, O_EVENT_W); if (!e) die("service event handle %#x", hw);
+    e->signaled = 1; wake_sync_waiters();
+    g_wb_cur = prev_wb;
+    pthread_mutex_unlock(&G);
+    if (wb.n) wb_flush(&wb);
+#else
     pthread_mutex_lock(&G); event_t *e = h_get(hw, O_EVENT_W); if (!e) die("service event handle %#x", hw);
     e->signaled = 1; wake_sync_waiters(); pthread_mutex_unlock(&G);
+#endif
 }
 
 // ---------- Diagnostics: TOTK_DUMP_AFTER=<seconds> prints every guest thread's wait state and guest return chain ----------
