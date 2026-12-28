@@ -157,7 +157,7 @@ int vr_snap_ms(void) { return 0; }
 void vr_set_snap_ms(int ms) { (void)ms; }
 void vr_set_mirror_mode(int on) { (void)on; }
 void vr_set_offset_cm(int axis, int cm) { (void)axis; (void)cm; }
-#if !defined(TOTK_GAME_V143) && !defined(GAME_BOTW)   /* 1.2.1 has no camera hook (1.4.3's and Breath of the Wild's are their own) */
+#if !defined(TOTK_GAME_V143) && !defined(GAME_BOTW) && !defined(GAME_TOTK2)   /* 1.2.1 has no camera hook (1.4.3's and Breath of the Wild's are their own) */
 int runtime_camera_distance_available(void) { return 0; }
 #endif
 void runtime_mouse_set_hook(void (*hook)(void)) { (void)hook; }
@@ -256,6 +256,11 @@ static int fakeTriggers = 1, fakeTriggersLocked;
 #ifndef GAME_BOTW160
 static int fakeTriggersAvailable = 1;
 #endif
+static int fakeAutoAvailable, fakeAutoChoice, fakeAutoLocked;
+int runtime_auto_attach_available(void){return fakeAutoAvailable;}
+int runtime_auto_attach_choice(void){return fakeAutoChoice;}
+int runtime_auto_attach_locked(void){return fakeAutoLocked;}
+void runtime_auto_attach_choose(int on){assert(!fakeAutoLocked);fakeAutoChoice=!!on;}
 int runtime_triggers_available(void) {
 #ifdef GAME_BOTW160
     return 0;   /* This game version has no bow-state reader. */
@@ -1670,6 +1675,38 @@ int main(int argc, const char **argv) { @autoreleasepool {
     setenv("TOTK_SHOT_URL", "http://127.0.0.1:9/v1/shots", 1);    /* nor the 截图分享 page real pictures */
     setenv("TOTK_NAME_URL", "http://127.0.0.1:9/v1/name", 1);     /* nor a real nickname */
     setenv("TOTK_STATS_URL", "http://127.0.0.1:9", 1);            /* nor the 着色器贡献 page the real contributors */
+    if (argc==2 && !strcmp(argv[1],"auto-attach-rows")) {
+        setenv("TOTK_UI_LANG","en",1);
+#ifdef GAME_BOTW2
+        const int modes=1;   /* the real bw2 runtime never offers auto-attach */
+#else
+        const int modes=3;
+#endif
+#ifdef GAME_TOTK2
+        const NSUInteger inputBase=16;   /* includes the Edition's button-prompt row */
+#else
+        const NSUInteger inputBase=15;
+#endif
+        NSUInteger baseline[SETTINGS_PAGES]={0};
+        for(int mode=0;mode<modes;mode++){
+            fakeAutoAvailable=mode!=0;fakeAutoLocked=mode==2;fakeAutoChoice=0;
+            NSArray<TOTKSettingRow *> *rows=settings_rows();
+            TOTKSettingRow *found=nil;NSUInteger counts[SETTINGS_PAGES]={0};
+            for(TOTKSettingRow *r in rows){
+                assert(r.page>=0 && r.page<SETTINGS_PAGES);counts[r.page]++;
+                if([r.title isEqualToString:@"Auto-attach last item to arrow"])found=r;
+            }
+            assert(counts[SETTINGS_PAGE_INPUT]==inputBase+(mode!=0));
+            if(!mode)memcpy(baseline,counts,sizeof baseline);
+            for(int page=0;page<SETTINGS_PAGES;page++)
+                assert(counts[page]==baseline[page]+(page==SETTINGS_PAGE_INPUT && mode!=0));
+            if(!mode)assert(!found);
+            else if(mode==1){assert(found.get && found.set && !found.get());found.set(1);assert(fakeAutoChoice && found.get());found.set(0);assert(!fakeAutoChoice);}
+            else assert(found && !found.set && [found.choices isEqualToArray:@[@"Off"]]);
+            printf("auto-attach rows mode=%d input=%lu total=%lu\n",mode,(unsigned long)counts[SETTINGS_PAGE_INPUT],(unsigned long)rows.count);
+        }
+        puts("PASS: auto-attach rows unavailable, off/on toggle and environment lock");return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"vr-rows")) {
         /* Exercise production row construction without NSApplication, a game,
            a window, or GPU work. Unsupported settings must not be offered. */

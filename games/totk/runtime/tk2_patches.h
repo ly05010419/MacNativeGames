@@ -50,7 +50,8 @@ enum {
     TK2_EFFECTS = 992,                      /* the effects page's stubs (effects_patch.h, EFFECTS_STUB_BYTES) */
     TK2_PROMPT = 1408,                      /* the button prompts' veneer (prompt_cache.h, 16 bytes) */
     TK2_STEPS = 1424,                       /* at least one physics step a frame (patch_physics_steps, 16 bytes) */
-    TK2_VENEERS = 1440,                     /* the block */
+    TK2_AUTO_ATTACH = 1440, TK2_AUTO_ATTACH_BYTES = 288, /* PR #1632: poll + manual material request */
+    TK2_VENEERS = 1728,                     /* the block */
 };
 _Static_assert(TK2_BOUNCE + TK2_BOUNCE_WORDS * 4 <= TK2_FADE, "tk2 veneers: the bounce veneer overlaps the fade veneer");
 _Static_assert(TK2_FADE + TK2_FADE_WORDS * 4 <= TK2_CANVAS_OWN, "tk2 veneers: the fade veneer overlaps the canvas veneers");
@@ -316,12 +317,17 @@ static void patch_physics_steps(Module *m, uint64_t block) {
             (unsigned long long)stub);
 }
 
+_Static_assert(TK2_AUTO_ATTACH % 16 == 0 && TK2_AUTO_ATTACH_BYTES % 16 == 0 &&
+               TK2_STEPS + sizeof physics_steps_code <= TK2_AUTO_ATTACH &&
+               TK2_AUTO_ATTACH + TK2_AUTO_ATTACH_BYTES <= TK2_VENEERS, "tk2 veneers: auto-attach overlaps");
+
 static void tk2_patches(Module *m) {
     patch_realtime(m);
     const uint64_t block = edition_veneer_block(m, TK2_VENEERS);
     patch_bounce(m, block);
     patch_fade(m, block);
     patch_physics_steps(m, block);
+    runtime_auto_attach_install(m, block + TK2_AUTO_ATTACH);
     patch_canvas(m, block);
     patch_aspect(m, block);
     /* after patch_aspect: Vert+ may hold the FOV load */

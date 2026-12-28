@@ -57,6 +57,7 @@ void runtime_dsu_settings(RuntimeDSUSettings *out){*out=(RuntimeDSUSettings){.en
 void runtime_dsu_status(RuntimeDSUStatus *out){*out=(RuntimeDSUStatus){0};}
 int runtime_dsu_apply(const RuntimeDSUSettings *settings){(void)settings;return 0;}
 void runtime_gamepad_focus(int on){(void)on;}
+int runtime_gamepad_game_input(void){return 1;}
 int runtime_gamepad_background_enabled(void){return 0;}
 void runtime_gamepad_background_set(int on){(void)on;}
 #endif
@@ -225,6 +226,10 @@ int runtime_moves_available(void){return 0;}
 int runtime_moves_locked(void){return 0;}
 int runtime_moves_choice(void){return 0;}
 void runtime_moves_choose(int on){(void)on;}
+int runtime_auto_attach_available(void){return 0;}
+int runtime_auto_attach_choice(void){return 0;}
+int runtime_auto_attach_locked(void){return 0;}
+void runtime_auto_attach_choose(int on){(void)on;}
 int runtime_triggers_available(void){return 0;}
 int runtime_triggers_locked(void){return 0;}
 int runtime_triggers_choice(void){return 0;}

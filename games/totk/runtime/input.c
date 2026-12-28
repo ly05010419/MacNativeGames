@@ -7,7 +7,8 @@
 #include "keyboard_map.h"
 #include "input_prompts.h"
 #include "input_tape.h"   /* the user's route recorded and replayed (TOTK_INPUT_RECORD / TOTK_INPUT_REPLAY, shared with Ocarina of Time) */
-/* Input-only probes do not link the platform renderer. */
+/* Input-only probes do not link optional gameplay features or the platform renderer. */
+extern uint64_t runtime_auto_attach_input(uint64_t) __attribute__((weak_import));
 extern void runtime_prompt_keyboard(const KeyMap *) __attribute__((weak_import));
 extern void runtime_prompt_note_input(PromptDevice) __attribute__((weak_import));
 #include "../zeldaVR/gfx/vr_labo.h"
@@ -186,6 +187,7 @@ static int pad_states(NpadState *out,int max,const uint32_t *id,uint32_t want_st
  if(abs(pad.rx)>abs(state.rx))state.rx=pad.rx;if(abs(pad.ry)>abs(state.ry))state.ry=pad.ry;
  if(runtime_vr_stick_pitch_locked())state.ry=0;   /* zeldaVR: up / down is the headset's (game_patches_v143.c) */
  input_tape(&state.buttons,&state.lx,&state.ly,&state.rx,&state.ry);   /* TOTK_INPUT_RECORD / TOTK_INPUT_REPLAY (input_tape.h): the pad in use only, so a read of another id in the same frame neither adds a line of zeros to the recording nor takes the route in a replay */
+ if(runtime_auto_attach_input)state.buttons=runtime_auto_attach_input(state.buttons);
  __atomic_store_n(&cheatButtons,state.buttons,__ATOMIC_RELAXED);   /* the cheats' key masks (cheats.c) */
  }*out=state;pthread_mutex_unlock(&inputLock);return 1;}
 static int disconnected_states(NpadState *out,int max,const uint32_t *id){if(id)input_log("joy-con state",*id);if(max<=0)return 0;if(!out)runtime_fail("controller output pointer");pthread_mutex_lock(&inputLock);*out=(NpadState){.sampling=++sample};pthread_mutex_unlock(&inputLock);return 1;}

@@ -238,6 +238,7 @@ static void front_playtime_start(void) {
 static CVDisplayLinkRef displayLink;
 static CVReturn vsync_callback(CVDisplayLinkRef,const CVTimeStamp *,const CVTimeStamp *,CVOptionFlags,CVOptionFlags *,void *);
 static _Atomic int focused;
+int runtime_front_game_input(void){return atomic_load(&focused)&&runtime_gamepad_game_input();}
 static pthread_mutex_t vsyncLock=PTHREAD_MUTEX_INITIALIZER;
 static void *vsyncEvents[16];
 static unsigned vsyncCount;
