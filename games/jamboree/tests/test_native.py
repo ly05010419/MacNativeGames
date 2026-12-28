@@ -34,7 +34,7 @@ class Native(unittest.TestCase):
             self.skipTest('no Metal device available for the draw')
         self.assertEqual(rc, 0)
 
-    def test_hdr_mips_and_srgb_subrectangle(self):
+    def test_hdr_mips_packed_float_and_srgb_subrectangle(self):
         program = self.compile('-fobjc-arc', '-I' + NVN, 'tests/downsample.m',
                                '-framework', 'Foundation', '-framework', 'Metal')
         rc = subprocess.run([program]).returncode

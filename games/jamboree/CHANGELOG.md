@@ -1,5 +1,32 @@
 # Jamboree port notes
 
+## 2026-12-28 · 2.3.0 · macOS
+
+### Packed HDR copies in 选择砖块之路
+
+- On Mega Wiggler's Tree Party, the 5c11acec app skipped a 1600 × 900 to
+  800 × 450 linear copy between two packed HDR textures. The existing filter
+  now accepts a pair of `RG11B10Float` textures. The Metal test downsamples
+  sparse red, green and blue inputs and checks all four packed output pixels.
+- To reproduce, open Minigame Bay, choose Free Play, then pick the seventh
+  tile in the first row of All. Play through the results. The skipped-copy
+  warning was absent in three Mac replays through the results screen.
+- The board run had a 2,997.6 ms frame, including 2,535.1 ms to build 52
+  pipelines and 67 libraries. In Free Play the frame with the same 88 initial
+  texture uploads took 36.5 ms, 80.8 ms and 50.6 ms. None of those three
+  frames built a pipeline or a library. Routes, opponents and system caches
+  varied, so these single frames do not establish an average frame rate.
+- Added 107 shader variants and 103 render pipelines for the minigame route,
+  then three variants and 17 render pipelines found while retesting the
+  balloon trip and Free Play. Only keys, bind states and pipeline descriptors
+  are recorded. The last run started with an empty translation cache and
+  logged no live shader translations from the opening through the results.
+
+修复「选择砖块之路」缩小 HDR 贴图时漏掉的一次复制。在小游戏港进入自选模式，
+选择「全部」第一行第七格。三次 Mac 复测均进入结算，未再出现该复制警告。
+补入这段路线及热气球地图实测的 110 个着色器变体和 120 条渲染管线。
+最后一次从空的翻译缓存启动，到结算为止未记录到运行时着色器翻译。
+
 ## 2026-12-23 · 2.3.0 · macOS
 
 - The 2.3.0 update's RomFS is behind a compression layer
