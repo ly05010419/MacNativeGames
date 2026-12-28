@@ -24,6 +24,8 @@
 #pragma once
 #include "game_patches.h"
 #include "runtime.h"
+#include <errno.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -50,13 +52,15 @@ enum {
     TK2_EFFECTS = 992,                      /* the effects page's stubs (effects_patch.h, EFFECTS_STUB_BYTES) */
     TK2_PROMPT = 1408,                      /* the button prompts' veneer (prompt_cache.h, 16 bytes) */
     TK2_STEPS = 1424,                       /* at least one physics step a frame (patch_physics_steps, 16 bytes) */
-    TK2_VENEERS = 1440,                     /* the block */
+    TK2_RENDER_RES = 1440, TK2_RENDER_RES_WORDS = 16, /* manual render-resolution canvas sync (patch_render_res, 64 bytes) */
+    TK2_VENEERS = 1504,                     /* the block */
 };
 _Static_assert(TK2_BOUNCE + TK2_BOUNCE_WORDS * 4 <= TK2_FADE, "tk2 veneers: the bounce veneer overlaps the fade veneer");
 _Static_assert(TK2_FADE + TK2_FADE_WORDS * 4 <= TK2_CANVAS_OWN, "tk2 veneers: the fade veneer overlaps the canvas veneers");
-_Static_assert(TK2_PROMPT + 16 <= TK2_STEPS && TK2_STEPS + sizeof physics_steps_code <= TK2_VENEERS, "tk2 veneers: the physics-step veneer");
+_Static_assert(TK2_PROMPT + 16 <= TK2_STEPS && TK2_STEPS + sizeof physics_steps_code <= TK2_RENDER_RES &&
+               TK2_RENDER_RES + TK2_RENDER_RES_WORDS * 4 <= TK2_VENEERS, "tk2 veneers: the physics-step / render-res veneers");
 _Static_assert(TK2_FADE % 16 == 0 && TK2_CANVAS_OWN % 16 == 0 && TK2_CANVAS_CHECK % 16 == 0 && TK2_CANVAS_PUBLISH % 16 == 0 &&
-               TK2_ASPECT % 16 == 0 && TK2_ASPECT_VERT % 16 == 0 && TK2_VENEERS % 16 == 0, "tk2 veneers: 16-byte aligned");
+               TK2_ASPECT % 16 == 0 && TK2_ASPECT_VERT % 16 == 0 && TK2_RENDER_RES % 16 == 0 && TK2_VENEERS % 16 == 0, "tk2 veneers: 16-byte aligned");
 
 /* Real-time frame step, as TotK 1.4.3's (game_patches_v143.c patch_realtime). FrameRateMgr's producer
    (main+0x35842c..0x358468) turns the nominal interval 60 / FPS (its system object's integer FPS now at +0x2a0, was
@@ -182,6 +186,141 @@ static void patch_fade(Module *m, uint64_t block) {
 #include "../third_party/d2r_gfx/gfx/nvn/mfx_target.h"   /* mfx_target_pack: 4K + MetalFX's fixed 5K output */
 #include "tk2_canvas.h"   /* the settings panel's resolution (patch_canvas) */
 #include "aspect_patch.h"   /* the settings panel's aspect ratio (patch_aspect) */
+
+enum { TK2_PAGE_RENDER_RES = 16 };   /* two floats {render_w, render_h} on main's data page (as 1.4.3's +16) */
+_Static_assert(TK2_PAGE_RENDER_RES >= 12 && TK2_PAGE_RENDER_RES + 8 <= TK2_PAGE_REQUEST, "tk2 data page: render resolution overlaps frame step or canvas");
+
+/* No dynamic resolution by default, as on 1.4.3 (game_patches_v143.c patch_fixed_res; TOTK_FIXED_RES=0 lets the game
+   step again). The DRS controller main+0x6b8580 (1.4.3 0x584300, called once from the renderer's per-frame update at
+   main+0x6b7140) returns (status << 32) | scale_bits in x0; the caller writes (+0xe14 * scale) / (+0xe10) to +0xe1c
+   (1.4.3 +0xcc4 / +0xcc0 -> +0xccc, shifted +0x150). Every path leaves through the single epilogue at
+   main+0x6b8b8c..0x6b8ba0 (no other return or tail call in [0x6b8580, 0x6b90c0), no branch into 0x6b8b84..0x6b8ba0),
+   where mov w9, w23 (0x2a1703e9, identical to 1.4.3 0x5848a8) moves the tier's scale into x0's low word. Replacing it
+   with mov w9, #0x3f800000 (1.0f) holds every tier at 100 % while keeping the status bits in x8. */
+static void patch_fixed_res(Module *m) {
+    const char *e = getenv("TOTK_FIXED_RES");
+    if (e && !strcmp(e, "0")) return;
+    const EditionWord words[] = {
+        {0x6b8b8c, 0x2a1703e9 /* mov w9, w23 */, 0x52a7f009 /* mov w9, #0x3f800000 (1.0f) */},
+        {0x6b8b94, 0xaa090100 /* orr x0, x8, x9: kept */, 0xaa090100},
+        {0x6b8ba0, 0xd65f0fff /* retab: kept */, 0xd65f0fff},
+    };
+    edition_check(m, words, sizeof words / sizeof *words, "Tears of the Kingdom NS2: fixed resolution code differs from verified 1.4.3");
+    edition_write(m, words, 1);
+    fprintf(stderr, "[totk] Tears of the Kingdom NS2 fixed resolution (TOTK_FIXED_RES): dynamic resolution held at 100 %% (1 instruction at main+0x6b8b8c)\n");
+}
+
+/* Strict decimal "<width>x<height>" (no whitespace, no signs, no 32-bit wrap such as 4294968576x720), 16:9 and
+   multiples of 8 (the game scales both axes uniformly by (+0xe14 * drs_scale) / (+0xe10) and quantizes render targets
+   to 8-pixel multiples at main+0x868304 / main+0x1f71bcc). */
+static int tk2_parse_render_res(const char *e, unsigned *w, unsigned *h) {
+    if (!e || !*e || !strcmp(e, "0")) return 0;
+    if (e[0] < '0' || e[0] > '9') runtime_fail("TOTK_RENDER_RES must be <width>x<height>");
+    char *mid = NULL, *end = NULL;
+    errno = 0;
+    unsigned long long pw = strtoull(e, &mid, 10);
+    if (errno || !mid || mid == e || *mid != 'x' || mid[1] < '0' || mid[1] > '9')
+        runtime_fail("TOTK_RENDER_RES must be <width>x<height>");
+    errno = 0;
+    unsigned long long ph = strtoull(mid + 1, &end, 10);
+    if (errno || !end || end == mid + 1 || *end != '\0')
+        runtime_fail("TOTK_RENDER_RES must be <width>x<height>");
+    if (pw < 64 || ph < 64 || pw > 5120 || ph > 4096)
+        runtime_fail("TOTK_RENDER_RES must be <width>x<height>");
+    if (pw * 9ULL != ph * 16ULL || (pw & 7ULL) || (ph & 7ULL))
+        runtime_fail("TOTK_RENDER_RES must be a 16:9 <width>x<height> with multiples of 8");
+    *w = (unsigned)pw;
+    *h = (unsigned)ph;
+    return 1;
+}
+
+/* Manual 3D internal render resolution (TOTK_RENDER_RES=<w>x<h>, e.g. 1280x720 or 1920x1080), as 1.4.3's
+   game_patches_v143.c patch_render_res. Unlike Switch 1 1.4.3 (whose docked BaseResolution 1600x900 is smaller than
+   its 1920x1080 canvas), NS2's Console_Main_Ounce BaseResolution is 2560x1440 (>= its 2048x1152 canvas), so unpatched
+   the game already renders at 100 % of the canvas; unset or "0" therefore leaves the code untouched.
+   When TOTK_RENDER_RES=<w>x<h> is set (ignored while VR owns the non-16:9 eye targets):
+   - The requested size must fit this start's heap capacity (edition_canvas_capacity, or the game's own 2560x1440 heaps
+     when TOTK_OUTPUT_RES=0 disables the 4K/5K heap overlays).
+   - main+0x6bb348 (1.4.3 0x585e48): every path converges through main+0x6bb420..0x6bb438, storing float render_w to
+     [x19, #0xe14], render_h to [x19, #0xe18] and base_w to [x19, #0xe10] (x3 and s1 are dead here; no branch lands in
+     0x6bb418..0x6bb43c). Four instructions at 0x6bb420..0x6bb430 load {render_w, render_h} from main's data page +16.
+   - Because the renderer scales layers by (+0xe14 * drs_scale) / (+0xe10) at main+0x6b71e4..0x6b71fc and the settings
+     panel (tk2_canvas.h) can change the canvas live (720p / 2048x1152 / 2K / 4K / 5K), a veneer at main+0x6b7178
+     (before tbnz w8, #3, 0x6b71e4; x8..x10, s0, s1 and NZCV are dead on both targets, x0 and x19 preserved) reads the
+     active canvas width from the data page (request > 1 ? request : own) and, when it differs from [x19, #0xe10],
+     updates [x19, #0xe10] and sets bit 3 of [x19, #0xdf0] so +0xe1c = (render_w * drs_scale) / canvas_w and the layers
+     render at the requested size on every canvas. With TOTK_OUTPUT_RES=0 both data-page words are 0 and the veneer
+     leaves [x19, #0xe10] as the game set it. */
+static void patch_render_res(Module *m, uint64_t block) {
+    const char *e = getenv("TOTK_RENDER_RES");
+    if (!e || !*e || !strcmp(e, "0")) return;
+    if (vr_active()) {
+        fprintf(stderr, "[totk] Tears of the Kingdom NS2 render resolution (TOTK_RENDER_RES): ignored while VR is active (the VR page owns the eye size)\n");
+        return;
+    }
+    unsigned w = 0, h = 0;
+    if (!tk2_parse_render_res(e, &w, &h)) return;
+    unsigned cap_w = 0, cap_h = 0;
+    edition_canvas_capacity(&cap_w, &cap_h);
+    if (!cap_w || !cap_h) { cap_w = TK2_HEAP_W; cap_h = TK2_HEAP_H; }   /* TOTK_OUTPUT_RES=0: native shipped heaps */
+    if (w > cap_w || h > cap_h) {
+        fprintf(stderr, "[totk] Tears of the Kingdom NS2: TOTK_RENDER_RES %ux%u exceeds available heap capacity %ux%u\n",
+                w, h, cap_w, cap_h);
+        runtime_fail("TOTK_RENDER_RES exceeds available heap capacity");
+    }
+    const uint64_t data = (m->file_size + 0x3fff) & ~0x3fffULL;
+    if (data + 0x4000 != m->size) runtime_fail("Tears of the Kingdom NS2: render-resolution data page layout");
+    const uintptr_t base = (uintptr_t)m->base;
+    const uint64_t stub = block + TK2_RENDER_RES;
+    const EditionWord setup[] = {
+        {0x6bb420, 0x1e220100 /* scvtf s0, w8 */, edition_adrp(3, base + 0x6bb420, base + data)},
+        {0x6bb424, 0xbd0e1660 /* str s0, [x19, #0xe14] */, 0x2d420460 /* ldp s0, s1, [x3, #16] */},
+        {0x6bb428, 0x1e220140 /* scvtf s0, w10 */, 0xbd0e1660 /* str s0, [x19, #0xe14] */},
+        {0x6bb42c, 0xf946c668 /* ldr x8, [x19, #0xd88]: kept */, 0xf946c668},
+        {0x6bb430, 0xbd0e1a60 /* str s0, [x19, #0xe18] */, 0xbd0e1a61 /* str s1, [x19, #0xe18] */},
+        {0x6bb434, 0x1e220120 /* scvtf s0, w9: kept */, 0x1e220120},
+        {0x6bb438, 0xbd0e1260 /* str s0, [x19, #0xe10]: kept */, 0xbd0e1260},
+    };
+    const EditionWord sync[] = {
+        {0x6b7178, 0x3977c268 /* ldrb w8, [x19, #0xdf0] */, edition_branch(0x6b7178, stub)},
+        {0x6b717c, 0x37180348 /* tbnz w8, #3, 0x6b71e4: kept */, 0x37180348},
+        {0x6b71e4, 0x1e270000 /* fmov s0, w0: kept */, 0x1e270000},
+        {0x6b71e8, 0xbd4e1661 /* ldr s1, [x19, #0xe14]: kept */, 0xbd4e1661},
+        {0x6b71ec, 0x1e200820 /* fmul s0, s1, s0: kept */, 0x1e200820},
+        {0x6b71f0, 0xbd4e1261 /* ldr s1, [x19, #0xe10]: kept */, 0xbd4e1261},
+        {0x6b71f8, 0x1e211800 /* fdiv s0, s0, s1: kept */, 0x1e211800},
+        {0x6b71fc, 0xbd0e1e60 /* str s0, [x19, #0xe1c]: kept */, 0xbd0e1e60},
+    };
+    const uint32_t code[TK2_RENDER_RES_WORDS] = {
+        edition_adrp(8, base + stub, base + data),
+        0xf9401109,   /* ldr x9, [x8, #32]: TK2_PAGE_REQUEST */
+        0xf100053f,   /* cmp x9, #1 */
+        0x54000048,   /* b.hi +2: explicit requested canvas */
+        0xf9401909,   /* ldr x9, [x8, #48]: TK2_PAGE_OWN */
+        0x34000129,   /* cbz w9, +9: canvas unknown (TOTK_OUTPUT_RES=0) */
+        0x1e230120,   /* ucvtf s0, w9: (float)canvas_w */
+        0xbd4e1261,   /* ldr s1, [x19, #0xe10]: renderer->base_w */
+        0x1e212000,   /* fcmp s0, s1 */
+        0x540000a0,   /* b.eq +5: already synced to current canvas */
+        0xbd0e1260,   /* str s0, [x19, #0xe10] */
+        0xb94df26a,   /* ldr w10, [x19, #0xdf0] */
+        0x321d014a,   /* orr w10, w10, #8: recompute +0xe1c and update layers */
+        0xb90df26a,   /* str w10, [x19, #0xdf0] */
+        0x3977c268,   /* ldrb w8, [x19, #0xdf0]: replayed */
+        edition_branch(stub + 60, 0x6b717c),
+    };
+    edition_check(m, setup, sizeof setup / sizeof *setup, "Tears of the Kingdom NS2: render-resolution code differs from verified 1.4.3");
+    edition_check(m, sync, sizeof sync / sizeof *sync, "Tears of the Kingdom NS2: render-resolution scale code differs from verified 1.4.3");
+    edition_place(m, stub, code, sizeof code, "Tears of the Kingdom NS2: render-resolution veneer space in use");
+    /* +1 ULP on render_w keeps fcvtzs exact (== w) while preventing single-precision (render_w / canvas_w) * canvas_h
+       from landing 1 ULP below h (e.g. 1664x936 -> 935.999939 -> floor/8*8 = 928 on 1280x720 / 2560x1440 canvases). */
+    const float dims[2] = {nextafterf((float)w, INFINITY), (float)h};
+    memcpy(m->base + data + TK2_PAGE_RENDER_RES, dims, sizeof dims);
+    edition_write(m, setup, sizeof setup / sizeof *setup);
+    edition_write(m, sync, 1);
+    fprintf(stderr, "[totk] Tears of the Kingdom NS2 render resolution (TOTK_RENDER_RES): scene %ux%u "
+                    "(4 words at main+0x6bb420, canvas-sync veneer main+%#llx)\n", w, h, (unsigned long long)stub);
+}
 
 _Static_assert(TK2_ASPECT + ASPECT_STUB * TK2_ASPECT_SITES <= TK2_ASPECT_VERT, "tk2 veneers: the aspect stubs overlap the Vert+ stubs");
 _Static_assert(TK2_ASPECT_VERT + ASPECT_VSTUB * 2 <= TK2_EFFECTS, "tk2 veneers: the Vert+ stubs overlap the effects page's stubs");
@@ -323,6 +462,8 @@ static void tk2_patches(Module *m) {
     patch_fade(m, block);
     patch_physics_steps(m, block);
     patch_canvas(m, block);
+    patch_fixed_res(m);
+    patch_render_res(m, block);
     patch_aspect(m, block);
     /* after patch_aspect: Vert+ may hold the FOV load */
     effects_install(m, &TK2_EFFECTS_SITES, block + TK2_EFFECTS, block + TK2_PROMPT, (m->file_size + 0x3fff) & ~0x3fffULL);
