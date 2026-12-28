@@ -238,6 +238,102 @@ int main(int argc, char **argv) { @autoreleasepool {
         self.assertIn('hdr_capture_display_bound(r, g0, b0, hdr_peak, rgb);', source)
         self.assertIn('CGImageCreateWithContentHeadroom(hdr_peak, w, h, 16, 64, w * 8,', source)
 
+    def test_tk2_diagnostic_pngs_leave_the_feedback_queue(self):
+        source = (NVN / 'nvn_mtl.m').read_text(encoding='utf-8')
+        helper = source.split('static void window_shot_dispatch_save(', 1)[1].split('\nstatic void window_shot_request_async(', 1)[0]
+        self.assertIn('DISPATCH_QUEUE_SERIAL', helper)
+        self.assertIn('atomic_fetch_add(&pending, 1) < 2', helper)
+        self.assertLess(helper.index('CGImageRetain(img)'), helper.index('dispatch_async(q,'))
+        self.assertLess(helper.index('dispatch_async(q,'), helper.index('save_fn(img, p);'))
+        self.assertLess(helper.index('save_fn(img, p);'), helper.index('CGImageRelease(img)'))
+        self.assertIn('dispatch_sync(q,', helper)
+        for function in ('static void window_shot_tick(', 'void dm_gfx_window_shot('):
+            body = source.split(function, 1)[1].split('\n}', 1)[0]
+            self.assertIn('defined(GAME_TOTK2) && !TARGET_OS_IPHONE', body)
+            self.assertIn('window_shot_request_async(p)', body)
+
+        # Behavioral probe: extract the exact production window_shot_dispatch_save body
+        # and verify 3 back-to-back same-path writes (including overload >= 2) always
+        # publish strictly in FIFO order (1 -> 2 -> 3) with final file holding frame 3.
+        body_with_sig = 'static void window_shot_dispatch_save(' + helper
+        with tempfile.TemporaryDirectory() as tmp:
+            probe_m = Path(tmp) / 'probe_fifo.m'
+            exe = Path(tmp) / 'probe_fifo'
+            out_file = Path(tmp) / 'same.txt'
+            probe_m.write_text(f"""
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <unistd.h>
+
+static int g_order[4];
+static int g_count = 0;
+
+static CGImageRef make_img(unsigned char tag) {{
+    unsigned char px[4] = {{ tag, 0, 0, 255 }};
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(px, 1, 1, 8, 4, cs, kCGImageAlphaPremultipliedLast);
+    CGImageRef img = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(cs);
+    return img;
+}}
+
+static void fake_save(CGImageRef img, NSString *path) {{
+    unsigned char px[4] = {{0}};
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(px, 1, 1, 8, 4, cs, kCGImageAlphaPremultipliedLast);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, 1, 1), img);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(cs);
+    int tag = (int)px[0];
+    if (tag == 1) usleep(60000);
+    else if (tag == 2) usleep(20000);
+    g_order[g_count++] = tag;
+    FILE *f = fopen(path.UTF8String, "wb");
+    if (f) {{ fprintf(f, "%d\\n", tag); fclose(f); }}
+}}
+
+{body_with_sig}
+
+int main(int argc, char **argv) {{ @autoreleasepool {{
+    NSString *p = @(argv[1]);
+    CGImageRef i1 = make_img(1);
+    CGImageRef i2 = make_img(2);
+    CGImageRef i3 = make_img(3);
+    window_shot_dispatch_save(i1, p, fake_save);
+    window_shot_dispatch_save(i2, p, fake_save);
+    // 3rd call hits overload (pending >= 2) while #1 is sleeping 60ms:
+    // dispatch_sync on the serial queue must wait for #1 and #2 before writing #3.
+    window_shot_dispatch_save(i3, p, fake_save);
+    CGImageRelease(i1);
+    CGImageRelease(i2);
+    CGImageRelease(i3);
+    if (g_count != 3 || g_order[0] != 1 || g_order[1] != 2 || g_order[2] != 3) {{
+        fprintf(stderr, "FAIL order: count=%d [%d,%d,%d]\\n", g_count, g_order[0], g_order[1], g_order[2]);
+        return 1;
+    }}
+    FILE *f = fopen(argv[1], "rb");
+    int final_tag = 0;
+    if (f) {{ fscanf(f, "%d", &final_tag); fclose(f); }}
+    if (final_tag != 3) {{
+        fprintf(stderr, "FAIL final_tag=%d\\n", final_tag);
+        return 1;
+    }}
+    printf("PASS fifo overload order\\n");
+    return 0;
+}} }}
+""", encoding='utf-8')
+            subprocess.run([
+                'xcrun', 'clang', '-O2', '-fobjc-arc',
+                '-framework', 'Foundation', '-framework', 'CoreGraphics',
+                str(probe_m), '-o', str(exe),
+            ], check=True)
+            out = subprocess.run([str(exe), str(out_file)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            self.assertIn('PASS fifo overload order', out.stdout)
+
     def test_the_picture_is_made_off_the_feedback_queue(self):
         # That queue is serial: 44 ms of a 4K HDR picture on it holds back every later frame's completion.
         source = (NVN / 'nvn_mtl.m').read_text(encoding='utf-8')
