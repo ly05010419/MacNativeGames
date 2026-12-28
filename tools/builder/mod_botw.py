@@ -29,6 +29,7 @@ import math
 from pathlib import Path
 import re
 import shutil
+import struct
 import sys
 
 from tools.builder import botw_formats as F, botw_layouts, botw_lists, mod_botw_logs
@@ -78,6 +79,39 @@ def _check_ns2_archive(path, data, depth=0):
             if is_protected_ns2(member):
                 raise MergeFailed(f'{path}: archive contains protected NS2 file {member}')
             _check_ns2_archive(f'{path}//{member}', mdata, depth + 1)
+
+
+def _check_ns2_diff(path, new_data, old_data, depth=0):
+    """Recursively verify every added or modified file/SARC member on bw2 after all merges and log edits,
+    rejecting any protected NS2 path while preserving unmodified original pack members."""
+    if old_data is not None and new_data == old_data:
+        return
+    if depth > 8:
+        raise MergeFailed(f'{path}: archive nested too deeply')
+    if depth == 0 and is_protected_ns2(path):
+        raise MergeFailed(f'{path}: protected NS2 file cannot be added or modified')
+    raw_new = new_data
+    if F.is_yaz0(new_data):
+        try:
+            raw_new = F.yaz0_decompress(new_data)
+        except F.FormatError as e:
+            raise MergeFailed(f'{path}: unreadable Yaz0 archive ({e})') from None
+    if F.is_sarc(raw_new) or path.lower().endswith(SARC_SUFFIXES):
+        try:
+            new_sarc = F.sarc_read(raw_new)
+        except F.FormatError as e:
+            raise MergeFailed(f'{path}: unreadable SARC archive ({e})') from None
+        if old_data is not None and _sarc_pair(old_data, new_data):
+            old_files = F.sarc_read(F.yaz0_decompress(old_data)).files
+        else:
+            old_files = {}
+        for member, mdata in new_sarc.files.items():
+            prev = old_files.get(member)
+            if prev is not None and mdata == prev:
+                continue
+            if is_protected_ns2(member):
+                raise MergeFailed(f'{path}: archive adds or modifies protected NS2 file {member}')
+            _check_ns2_diff(f'{path}//{member}', mdata, prev, depth + 1)
 
 
 class MergeFailed(RuntimeError):
@@ -179,8 +213,8 @@ class Game:
         manifest_tool = mod_tools.tools(repo, version)[0]
         self.version = version
         try:
-            self.index = manifest_tool.read_index(folder / 'runtime-index.bin')
-        except (OSError, ValueError) as e:
+            self.index = manifest_tool.read_index(folder / 'runtime-index.bin', image_size=image.stat().st_size)
+        except (OSError, ValueError, struct.error) as e:
             raise MergeFailed(f'the app RomFS index cannot be read ({e})') from None
         self.replaced = manifest_tool.app_overlays(Path(app), version)
         self.image = image
@@ -191,8 +225,8 @@ class Game:
             if not idx_path.is_file() or not img_path.is_file():
                 raise MergeFailed('the app has no complete Upgrade Pack (aoc/3) to merge with')
             try:
-                self.aocup_index = manifest_tool.read_index(idx_path)
-            except (OSError, ValueError) as e:
+                self.aocup_index = manifest_tool.read_index(idx_path, image_size=img_path.stat().st_size)
+            except (OSError, ValueError, struct.error) as e:
                 raise MergeFailed(f'the Upgrade Pack (aoc/3) index cannot be read ({e})') from None
             if RSTB_PATH not in self.aocup_index:
                 raise MergeFailed('the Upgrade Pack (aoc/3) has no resource size table')
@@ -396,6 +430,9 @@ class Merge:
         """The logs every mod brought, merged into the files (once, after all the mods' files)."""
         self.missing += self.logs.apply(self)
         self.dlc |= self.logs.dlc
+        if self.game.version == 'bw2':
+            for path, data in self.files.items():
+                _check_ns2_diff(path, data, self.game.read(path))
 
     def write(self, out):
         out = Path(out)

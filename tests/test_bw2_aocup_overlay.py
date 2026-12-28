@@ -350,18 +350,48 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    if (!strcmp(mode, "sarc-guard")) {
+        CHECK(argc == 3, "need expected mode (valid|tampered)");
+        int expect_titlebg_mod = !strcmp(argv[2], "valid");
+        CHECK(runtime_aoc_mount("aocup", 3, NULL, 0) == 0, "mount aocup sarc-guard");
+        char buf[4096]; int64_t sz = 0;
+        /* Direct-manifest SARCs with protected members MUST be rejected (original bytes served). */
+        CHECK(read_all("aocup:/Pack/Bootup.pack", buf, sizeof buf, &sz) == 0, "read Bootup.pack");
+        CHECK(sz == 22 && !memcmp(buf, "ORIG_BOOTUP_PACK_BYTES", 22), "evil uncompressed SARC rejected on aocup");
+        CHECK(read_all("aocup:/Model/Unchanged.TexH.sbfres", buf, sizeof buf, &sz) == 0, "read Yaz0 evil target");
+        CHECK(sz == 14 && !memcmp(buf, "ORIG_UNCHANGED", 14), "evil Yaz0-SARC rejected on aocup");
+        CHECK(read_all("aocup:/Model/Armor_001.TexH.sbfres", buf, sizeof buf, &sz) == 0, "read nested evil target");
+        CHECK(sz == 9 && !memcmp(buf, "ORIG_TEXH", 9), "evil nested Yaz0-SARC rejected on aocup");
+        /* Valid Yaz0-SARC mod with innocent member MUST be allowed. */
+        CHECK(read_all("aocup:/UI/StockItem/Armor_001_Head.sbitemico", buf, sizeof buf, &sz) == 0, "read valid Yaz0-SARC");
+        CHECK(sz > 4 && !memcmp(buf, "Yaz0", 4), "valid Yaz0-SARC served on aocup");
+        /* TitleBG.pack: allowed when protected member is byte-identical to aocup orig, rejected when tampered! */
+        CHECK(read_all("aocup:/Pack/TitleBG.pack", buf, sizeof buf, &sz) == 0, "read TitleBG.pack");
+        int has_mod = memmem(buf, (size_t)sz, "MOD_EFF_BYTES", 13) != NULL;
+        CHECK(has_mod == expect_titlebg_mod, "TitleBG.pack allow/reject matches unmodified vs tampered protected member");
+        puts("PASS: sarc-guard");
+        return 0;
+    }
+
     return 2;
 }
 '''
 
 ROMFS_GUARD_HARNESS = r'''
 #include "romfs.c"
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+static jmp_buf rf_jmp;
+static int rf_armed;
+static char rf_msg[1024];
+
 _Noreturn void runtime_fail(const char *message) {
-    fprintf(stderr, "FAIL: %s\n", message ? message : "(null)");
+    snprintf(rf_msg, sizeof rf_msg, "%s", message ? message : "(null)");
+    if (rf_armed) longjmp(rf_jmp, 1);
+    fprintf(stderr, "FAIL: %s\n", rf_msg);
     exit(99);
 }
 void runtime_boot_progress(const char *stage, uint64_t done, uint64_t total) { (void)stage; (void)done; (void)total; }
@@ -409,12 +439,24 @@ static int read_rom(const char *path, char *out, size_t cap, int64_t *sz_out) {
 
 #define CHECK(c, what) do { if (!(c)) { fprintf(stderr, "CHECK FAILED: %s\n", what); return 2; } } while (0)
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc >= 2 && !strcmp(argv[1], "expect-fail")) {
+        rf_armed = 1;
+        if (!setjmp(rf_jmp)) {
+            mount_rom("content", NULL, 0);
+            fprintf(stderr, "expected romfs fail, succeeded instead\n");
+            return 3;
+        }
+        rf_armed = 0;
+        printf("FAIL_MSG:%s\n", rf_msg);
+        return 0;
+    }
+
     /* Mount content: (restricted to .nrr) and conorig: (full base RomFS) as BotW NS2 does. */
     CHECK(mount_rom("content", NULL, 0) == 0, "mount content");
     CHECK(mount_rom_index("conorig", 0, NULL, 0) == 0, "mount conorig");
 
-    char buf[128]; int64_t sz = 0;
+    char buf[4096]; int64_t sz = 0;
     /* Build romfs-patches (mods=0) MUST still serve .nrr/AllDll.Nin_Ounce_NVN2.nrr on content:. */
     CHECK(read_rom("content:/.nrr/AllDll.Nin_Ounce_NVN2.nrr", buf, sizeof buf, &sz) == 0, "read build .nrr");
     CHECK(sz == 9 && !memcmp(buf, "BUILD_NRR", 9), "build .nrr preserved despite player mod");
@@ -428,9 +470,20 @@ int main(void) {
     CHECK(runtime_romfs_open(&h, "conorig:/Sub/evil.nro", 1) == NOT_FOUND, "added nested .nro blocked on conorig");
     CHECK(runtime_romfs_open(&h, "conorig:/Shader/evil.sbfsha", 1) == NOT_FOUND, "added shader blocked on conorig");
 
-    /* Safe player mod file on conorig: MUST still apply! */
+    /* Direct-manifest SARCs/Yaz0-SARCs containing protected members MUST be rejected on conorig:. */
+    CHECK(read_rom("conorig:/Pack/Bootup.pack", buf, sizeof buf, &sz) == 0, "read Bootup.pack");
+    CHECK(sz == 11 && !memcmp(buf, "ORIG_BOOTUP", 11), "evil uncompressed SARC rejected on conorig");
+    CHECK(read_rom("conorig:/Actor/Hero.sbactorpack", buf, sizeof buf, &sz) == 0, "read Hero.sbactorpack");
+    CHECK(sz == 9 && !memcmp(buf, "ORIG_HERO", 9), "evil Yaz0-SARC rejected on conorig");
+    CHECK(runtime_romfs_open(&h, "conorig:/Pack/AddedEvil.pack", 1) == NOT_FOUND, "added evil SARC rejected on conorig");
+    CHECK(runtime_romfs_open(&h, "conorig:/Pack/AddedYaz0Evil.ssarc", 1) == NOT_FOUND, "added evil Yaz0-SARC rejected on conorig");
+    /* Builder-merged TitleBG.pack with aocup-only Nin_Ounce_NVN2 member is cleanly skipped on conorig (no crash!). */
+    CHECK(read_rom("conorig:/Pack/TitleBG.pack", buf, sizeof buf, &sz) == 0, "read TitleBG on conorig");
+    CHECK(sz == 12 && !memcmp(buf, "ORIG_TITLEBG", 12), "TitleBG with aocup Nin_Ounce_NVN2 safely skipped on conorig");
+
+    /* Safe player mod file (valid Yaz0-SARC) on conorig: MUST still apply! */
     CHECK(read_rom("conorig:/Actor/Safe.sbactorpack", buf, sizeof buf, &sz) == 0, "read safe mod");
-    CHECK(sz == 8 && !memcmp(buf, "MOD_SAFE", 8), "safe mod overlaid on conorig");
+    CHECK(sz > 4 && !memcmp(buf, "Yaz0", 4), "safe Yaz0-SARC overlaid on conorig");
 
     puts("PASS: romfs-guard");
     return 0;
@@ -659,11 +712,14 @@ class AocupOverlayRuntime(unittest.TestCase):
         self.assertIn('PASS: concurrent-mount', res.stdout)
 
     def test_base_romfs_content_and_conorig_block_protected_ns2_player_mods(self):
-        """Fix 3 [P1]: romfs.c protects content:/.nrr and conorig: from player TOTK_ROMFS_MODS while keeping build patches."""
+        """Fix 3 + R2 Fix 1 [P1]: romfs.c protects content:/.nrr and conorig: from protected paths AND direct-manifest SARCs."""
         romfs_dir = self.tmp / 'base-romfs'
         base_files = {
+            'Actor/Hero.sbactorpack': b'ORIG_HERO',
             'Actor/Safe.sbactorpack': b'ORIG_SAFE',
+            'Pack/Bootup.pack': b'ORIG_BOOTUP',
             'Pack/Bootup_Graphics.pack': b'ORIG_BOOT_GX',
+            'Pack/TitleBG.pack': b'ORIG_TITLEBG',
             'System/Version.txt': b'1.9.0\n',
         }
         sz, img_sha, idx_sha = make_volume(romfs_dir, base_files)
@@ -679,7 +735,14 @@ class AocupOverlayRuntime(unittest.TestCase):
         (patches / 'manifest.tsv').write_text(
             f'.nrr/AllDll.Nin_Ounce_NVN2.nrr\t9\t{sha256_bytes(b"BUILD_NRR")}\t-\n'
         )
-        # Player's TOTK_ROMFS_MODS (mods=1): tries to overwrite .nrr, Bootup_Graphics, Version.txt, nested .nro, shader
+        # Player's TOTK_ROMFS_MODS (mods=1): direct protected paths + direct-manifest evil SARCs + safe Yaz0-SARC
+        evil_sarc = make_sarc({'Shader/x.bfsha': b'MAXWELL_SH', 'Actor/A.bxml': b'ok'})
+        evil_yaz0_sarc = make_sarc({'sub/x.nro': b'NRO0', 'Actor/Hero.bxml': b'ok'}, yaz0=True)
+        merged_titlebg = make_sarc({
+            'Terrain/System/tera_resource.Nin_Ounce_NVN2.release.ssarc': b'NS2_TERA_ORIG',
+            'Effect/A.sesetlist': b'MOD_EFF_BYTES',
+        })
+        safe_yaz0_sarc = make_sarc({'Actor/Safe.bxml': b'SAFE_MOD_DATA'}, yaz0=True)
         pmod = self.tmp / 'player-mods'
         entries = {
             '.nrr/AllDll.Nin_Ounce_NVN2.nrr': (b'EVIL_NRR_', sha256_bytes(b'BUILD_NRR')),
@@ -687,7 +750,12 @@ class AocupOverlayRuntime(unittest.TestCase):
             'System/Version.txt': (b'0.0.0\n', sha256_bytes(b'1.9.0\n')),
             'Sub/evil.nro': (b'EVIL_NRO', '-'),
             'Shader/evil.sbfsha': (b'EVIL_SH', '-'),
-            'Actor/Safe.sbactorpack': (b'MOD_SAFE', sha256_bytes(b'ORIG_SAFE')),
+            'Pack/Bootup.pack': (evil_sarc, sha256_bytes(b'ORIG_BOOTUP')),
+            'Actor/Hero.sbactorpack': (evil_yaz0_sarc, sha256_bytes(b'ORIG_HERO')),
+            'Pack/AddedEvil.pack': (evil_yaz0_sarc, '-'),
+            'Pack/AddedYaz0Evil.ssarc': (make_sarc({'Shader/x.bfsha': b'BAD'}, yaz0=True), '-'),
+            'Pack/TitleBG.pack': (merged_titlebg, sha256_bytes(b'ORIG_TITLEBG')),
+            'Actor/Safe.sbactorpack': (safe_yaz0_sarc, sha256_bytes(b'ORIG_SAFE')),
         }
         lines = ['# path\tsize\tsha256\torig']
         for rel, (blob, orig) in sorted(entries.items()):
@@ -713,6 +781,70 @@ class AocupOverlayRuntime(unittest.TestCase):
         self.assertIn('PASS: romfs-guard', res.stdout)
         self.assertIn('skipping protected NS2 file .nrr/AllDll.Nin_Ounce_NVN2.nrr', res.stderr)
         self.assertIn('skipping protected NS2 file Pack/Bootup_Graphics.pack', res.stderr)
+        self.assertIn('skipping protected NS2 archive Pack/Bootup.pack', res.stderr)
+        self.assertIn('skipping protected NS2 archive Actor/Hero.sbactorpack', res.stderr)
+
+        # R2 Fix 3 [P2]: embedded NUL byte in manifest.tsv must fail closed in romfs.c too!
+        safe_line = f'Actor/Safe.sbactorpack\t{len(safe_yaz0_sarc)}\t{sha256_bytes(safe_yaz0_sarc)}\t{sha256_bytes(b"ORIG_SAFE")}'
+        (pmod / 'manifest.tsv').write_bytes(safe_line.encode() + b'\x00\tSMUGGLED\n')
+        res_nul = subprocess.run([str(self.romfs_exe), 'expect-fail'], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(res_nul.returncode, 0, res_nul.stdout + res_nul.stderr)
+        self.assertIn('FAIL_MSG:RomFS overlay manifest line contains NUL byte', res_nul.stdout)
+
+        # R2 Fix 3 [P2]: EACCES (non-ENOENT) manifest open failure in romfs.c must fail closed!
+        if os.geteuid() != 0:
+            mf = pmod / 'manifest.tsv'
+            mf.write_text(safe_line + '\n')
+            mf.chmod(0)
+            try:
+                res_perm = subprocess.run([str(self.romfs_exe), 'expect-fail'], env=env, capture_output=True, text=True, timeout=30)
+            finally:
+                mf.chmod(stat.S_IRUSR | stat.S_IWUSR)
+            self.assertEqual(res_perm.returncode, 0, res_perm.stdout + res_perm.stderr)
+            self.assertIn('FAIL_MSG:RomFS overlay manifest cannot be opened', res_perm.stdout)
+
+    def test_aocup_direct_manifest_sarc_and_yaz0_sarc_protection(self):
+        """R2 Fix 1 [P1]: aoc_romfs.c inspects direct-manifest SARC/Yaz0-SARC payloads, blocking protected members while allowing unmodified orig members."""
+        orig_titlebg = make_sarc({
+            'Terrain/System/tera_resource.Nin_Ounce_NVN2.release.ssarc': b'NS2_TERA_ORIG',
+            'Effect/A.sesetlist': b'ORIG_EFF',
+        })
+        aoc3_with_titlebg = {**AOC3_FILES, 'Pack/TitleBG.pack': orig_titlebg}
+        sz1, img1, idx1 = make_volume(self.aoc_root / '1', AOC1_FILES)
+        sz3, img3, idx3 = make_volume(self.aoc_root / '3', aoc3_with_titlebg)
+        (self.game_data / 'aoc-config.txt').write_text(
+            'AOC_PRESENT_MASK 5\n'
+            f'AOC1_IMAGE_SIZE {sz1}\nAOC1_IMAGE_SHA256 {img1}\nAOC1_INDEX_SHA256 {idx1}\n'
+            f'AOC3_IMAGE_SIZE {sz3}\nAOC3_IMAGE_SHA256 {img3}\nAOC3_INDEX_SHA256 {idx3}\n'
+        )
+        evil_sarc = make_sarc({'Shader/x.bfsha': b'MAXWELL'})
+        evil_yaz0_sarc = make_sarc({'sub/x.nro': b'NRO0'}, yaz0=True)
+        evil_nested = make_sarc({'Inner/nested.ssarc': make_sarc({'sub/x.nro': b'NRO0'}, yaz0=True)})
+        valid_yaz0_sarc = make_sarc({'Actor/Safe.bxml': b'VALID_MOD'}, yaz0=True)
+        valid_titlebg = make_sarc({
+            'Terrain/System/tera_resource.Nin_Ounce_NVN2.release.ssarc': b'NS2_TERA_ORIG',
+            'Effect/A.sesetlist': b'MOD_EFF_BYTES',
+        })
+        tampered_titlebg = make_sarc({
+            'Terrain/System/tera_resource.Nin_Ounce_NVN2.release.ssarc': b'EVIL_TERA_MOD',
+            'Effect/A.sesetlist': b'MOD_EFF_BYTES',
+        })
+
+        for label, titlebg_blob in (('valid', valid_titlebg), ('tampered', tampered_titlebg)):
+            with self.subTest(titlebg=label):
+                self.write_mods({
+                    'Pack/Bootup.pack': (evil_sarc, 'a' * 64),
+                    'Model/Unchanged.TexH.sbfres': (evil_yaz0_sarc, '-'),
+                    'Model/Armor_001.TexH.sbfres': (evil_nested, '-'),
+                    'UI/StockItem/Armor_001_Head.sbitemico': (valid_yaz0_sarc, 'a' * 64),
+                    'Pack/TitleBG.pack': (titlebg_blob, 'a' * 64),
+                })
+                res = self.run_harness('sarc-guard', label, mods_env=str(self.mods))
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertIn('PASS: sarc-guard', res.stdout)
+                self.assertIn('skipping protected NS2 archive Pack/Bootup.pack', res.stderr)
+                self.assertIn('skipping protected NS2 archive Model/Unchanged.TexH.sbfres', res.stderr)
+                self.assertIn('skipping protected NS2 archive Model/Armor_001.TexH.sbfres', res.stderr)
 
     def test_missing_or_disabled_manifest_falls_back_cleanly(self):
         for mods_env in (None, '', '0', str(self.tmp / 'nonexistent-mods')):
@@ -741,6 +873,14 @@ class AocupOverlayRuntime(unittest.TestCase):
                 res = self.run_harness('expect-mount-fail', mods_env=str(self.mods))
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertIn('FAIL_MSG:aocup overlay manifest line', res.stdout)
+
+        # 1b. Embedded NUL byte smuggling extra columns past strlen must fail closed and publish nothing.
+        (self.mods / 'manifest.tsv').write_bytes(
+            good_line.encode() + f'UI/StockItem/Armor_001_Head.sbitemico\t4\t{"b" * 64}\t-'.encode() + b'\x00\tEXTRA\n'
+        )
+        res_nul = self.run_harness('expect-mount-fail', mods_env=str(self.mods))
+        self.assertEqual(res_nul.returncode, 0, res_nul.stdout + res_nul.stderr)
+        self.assertIn('FAIL_MSG:aocup overlay manifest line contains NUL byte', res_nul.stdout)
 
         # 2. Unreadable manifest (EACCES, not ENOENT) must fail explicitly.
         if os.geteuid() != 0:
@@ -1126,6 +1266,173 @@ class Bw2CharactersAndBuilderMods(unittest.TestCase):
         self.assertEqual(merged_rstb.get('Model/Armor_001.TexH.bfres'), 1234567)
         self.assertEqual(merged_rstb.get('Pack/Bootup.pack'), 5000)
         self.assertGreaterEqual(merged_rstb.get('Actor/Pack/Weapon_Sword_001.bactorpack'), 7777)
+
+    def test_texts_json_injecting_protected_member_fails_closed(self):
+        """R2 Fix 1 [P1]: texts.json injecting x.nro into a language SARC pack must fail closed on bw2."""
+        from tools.builder import botw_msbt as M
+        tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, tmp)
+        home = tmp / 'home'
+        msg_ssarc = make_sarc(
+            {'ActorType/Weapon.msbt': M.msbt_write(M.Msbt({'Sword': M.Entry(M.contents_text([{'text': 'Sword'}], False))}, groups=1))},
+            yaz0=True,
+        )
+        bootup_usen = make_sarc({'Message/Msg_USen.product.ssarc': msg_ssarc})
+        app = self._make_bw2_app(tmp, extra_aocup={'Pack/Bootup_USen.pack': bootup_usen})
+        # Also include Pack/Bootup_USen.pack in base romfs index so apply_texts discovers USen.
+        base_romfs_dir = app / 'Contents/Resources/totk/extracted/bw2/romfs'
+        base_idx = make_mod_manifest.read_index(base_romfs_dir / 'runtime-index.bin')
+        base_img = (base_romfs_dir / 'romfs.bin').read_bytes()
+        base_files = {k: base_img[o:o + s] for k, (o, s) in base_idx.items()}
+        base_files['Pack/Bootup_USen.pack'] = bootup_usen
+        make_volume(base_romfs_dir, base_files)
+
+        # Install a valid baseline mod first to verify prior overlay stays untouched on refusal.
+        good = tmp / 'mods_in/GoodMod'
+        (good / 'romfs/Actor/Pack').mkdir(parents=True)
+        (good / 'romfs/Actor/Pack/Weapon_Sword_001.sbactorpack').write_bytes(
+            make_sarc({'Actor/Weapon_Sword_001.bxml': b'good_sword_payload'}, yaz0=True)
+        )
+        with patch.dict(os.environ, MNG_LANG='en'):
+            added = tabs.call('mods', 'add', app, {'path': str(good)}, home=home)
+            good_id = added['result']['mods'][0]['id']
+            self.assertTrue(tabs.call('mods', 'enable', app, {'mod': good_id, 'on': True}, home=home)['ok'])
+            self.assertTrue(tabs.call('mods', 'apply', app, {}, home=home)['result']['ok'])
+        load = home / 'Library/Application Support/MacNativeGames/BotW2/mods/bw2'
+        before_manifest = (load / 'manifest.tsv').read_text()
+
+        # Malicious BNP whose texts.json injects x.nro (and nested sub/evil.sbfsha) into Msg_USen.product.ssarc
+        for bad_name in ('x.nro', 'sub/evil.sbfsha'):
+            with self.subTest(bad_name=bad_name):
+                evil_bnp = tmp / f'evil_{bad_name.replace("/", "_")}.bnp'
+                with zipfile.ZipFile(evil_bnp, 'w') as z:
+                    z.writestr('info.json', json.dumps({'name': 'EvilTexts', 'platform': 'switch'}))
+                    z.writestr('logs/texts.json', json.dumps({'USen': {bad_name: {'L': {'contents': [{'text': 'x'}]}}}},))
+                with patch.dict(os.environ, MNG_LANG='en'):
+                    res = tabs.call('mods', 'add', app, {'path': str(evil_bnp)}, home=home)
+                    self.assertTrue(res['ok'], res)
+                    self.assertFalse(res['result']['status']['ok'], res)
+                    self.assertEqual([m['id'] for m in res['result']['mods']], [good_id])
+                self.assertEqual((load / 'manifest.tsv').read_text(), before_manifest)
+
+        # Legitimate texts.json editing ActorType/Weapon.msyt MUST still succeed on bw2.
+        good_bnp = tmp / 'good_texts.bnp'
+        with zipfile.ZipFile(good_bnp, 'w') as z:
+            z.writestr('info.json', json.dumps({'name': 'GoodTexts', 'platform': 'switch'}))
+            z.writestr('logs/texts.json', json.dumps({'USen': {'ActorType/Weapon.msyt': {'Sword': {'contents': [{'text': 'Blade'}]}}}},))
+        with patch.dict(os.environ, MNG_LANG='en'):
+            res = tabs.call('mods', 'add', app, {'path': str(good_bnp)}, home=home)
+            self.assertTrue(res['ok'] and res['result']['status']['ok'], res)
+
+    def test_aoc3_index_bounds_and_tail_truncation_fail_closed(self):
+        """R2 Fix 2 [P1]: <24-byte header, OOB/unterminated name slice, duplicate entry, and unvisited image tail truncation raise MergeFailed."""
+        tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, tmp)
+        home = tmp / 'home'
+        app = self._make_bw2_app(tmp)
+
+        good = tmp / 'mods_in/GoodMod'
+        (good / 'romfs/Actor/Pack').mkdir(parents=True)
+        (good / 'romfs/Actor/Pack/Weapon_Sword_001.sbactorpack').write_bytes(
+            make_sarc({'Actor/Weapon_Sword_001.bxml': b'good_sword_payload'}, yaz0=True)
+        )
+        with patch.dict(os.environ, MNG_LANG='en'):
+            added = tabs.call('mods', 'add', app, {'path': str(good)}, home=home)
+            good_id = added['result']['mods'][0]['id']
+            self.assertTrue(tabs.call('mods', 'enable', app, {'mod': good_id, 'on': True}, home=home)['ok'])
+            self.assertTrue(tabs.call('mods', 'apply', app, {}, home=home)['result']['ok'])
+        load = home / 'Library/Application Support/MacNativeGames/BotW2/mods/bw2'
+        before_manifest = (load / 'manifest.tsv').read_text()
+
+        aoc3_dir = app / 'Contents/Resources/totk/extracted/bw2/aoc/3'
+        idx_path, img_path = aoc3_dir / 'runtime-index.bin', aoc3_dir / 'romfs.bin'
+        orig_idx, orig_img = idx_path.read_bytes(), img_path.read_bytes()
+
+        # 1. Header < 24 bytes (previously raised uncaught struct.error).
+        bad_short_hdr = b'TOTKRFS1\x01\x00\x00\x00'
+        # 2. Out-of-bounds name slice (string table truncated mid-name).
+        bad_oob_name = orig_idx[:-4]
+        # 3. Unterminated name slice (replace last NUL byte in string table with 'X').
+        bad_unterm = orig_idx[:-1] + b'X'
+        # 4. Duplicate entry pointing at the same string twice.
+        row0 = orig_idx[24:48]
+        strings_blob = orig_idx[struct.unpack_from('<Q', orig_idx, 16)[0]:]
+        bad_dup = struct.pack('<8sQQ', b'TOTKRFS1', 2, 24 + 48) + row0 + row0 + strings_blob
+
+        for label, bad_bytes in (
+            ('short_header', bad_short_hdr),
+            ('oob_name', bad_oob_name),
+            ('unterminated_name', bad_unterm),
+            ('duplicate_entry', bad_dup),
+        ):
+            with self.subTest(case=label):
+                idx_path.write_bytes(bad_bytes)
+                try:
+                    with self.assertRaises(ValueError):
+                        make_mod_manifest.read_index(idx_path)
+                    with self.assertRaises(mod_botw.MergeFailed):
+                        mod_botw.Game(ROOT, app, 'bw2')
+                    with patch.dict(os.environ, MNG_LANG='en'):
+                        applied = tabs.call('mods', 'apply', app, {}, home=home)
+                        self.assertFalse(applied['result']['ok'], applied)
+                        self.assertEqual(applied['result']['reason'], 'botw_failed')
+                    self.assertEqual((load / 'manifest.tsv').read_text(), before_manifest)
+                finally:
+                    idx_path.write_bytes(orig_idx)
+
+        # 5. Image tail truncation on an UNVISITED entry (1 byte cut from end of aoc/3/romfs.bin).
+        img_path.write_bytes(orig_img[:-1])
+        try:
+            with self.assertRaises(mod_botw.MergeFailed):
+                mod_botw.Game(ROOT, app, 'bw2')
+            with patch.dict(os.environ, MNG_LANG='en'):
+                applied = tabs.call('mods', 'apply', app, {}, home=home)
+                self.assertFalse(applied['result']['ok'], applied)
+                self.assertEqual(applied['result']['reason'], 'botw_failed')
+            self.assertEqual((load / 'manifest.tsv').read_text(), before_manifest)
+        finally:
+            img_path.write_bytes(orig_img)
+
+    def test_tk2_legacy_gamedata_fallback_and_bw2_strict_folder(self):
+        """R2 Fix 3 [P2]: tk2 falls back to legacy TOTK/GameData/tk2 only when no explicit override and TOTK2 lacks it; bw2 never falls back."""
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td) / 'home'
+            app = Path(td) / 'Game.app'
+            (app / 'Contents').mkdir(parents=True)
+            (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({}))
+
+            with patch.dict(os.environ, HOME=str(home)):
+                legacy_tk2 = home / 'Library/Application Support/MacNativeGames/TOTK/GameData/tk2'
+                new_tk2 = home / 'Library/Application Support/MacNativeGames/TOTK2/GameData/tk2'
+                legacy_tk2.mkdir(parents=True)
+                (legacy_tk2 / 'romfs.bin').write_bytes(b'legacy')
+
+                # 1. tk2 without TOTK2/GameData/tk2 and no explicit override -> falls back to TOTK/GameData/tk2.
+                self.assertEqual(make_mod_manifest.app_image_dir(app, 'tk2'), legacy_tk2)
+
+                # 2. Once TOTK2/GameData/tk2/romfs.bin exists -> prefers TOTK2/GameData/tk2.
+                new_tk2.mkdir(parents=True)
+                (new_tk2 / 'romfs.bin').write_bytes(b'new')
+                self.assertEqual(make_mod_manifest.app_image_dir(app, 'tk2'), new_tk2)
+
+                # 3. With explicit MNGGameDataFolder override (even if missing romfs.bin) -> never falls back to legacy TOTK/GameData/tk2.
+                (new_tk2 / 'romfs.bin').unlink()
+                explicit = Path(td) / 'custom_data'
+                (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'MNGGameDataFolder': str(explicit)}))
+                self.assertEqual(make_mod_manifest.app_image_dir(app, 'tk2'), explicit / 'tk2')
+
+                # 4. bw2 stays strictly under BotW2/GameData/bw2 (never falls back to BotW or TOTK).
+                (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({}))
+                legacy_bw2 = home / 'Library/Application Support/MacNativeGames/BotW/GameData/bw2'
+                legacy_bw2.mkdir(parents=True)
+                (legacy_bw2 / 'romfs.bin').write_bytes(b'wrong')
+                want_bw2 = home / 'Library/Application Support/MacNativeGames/BotW2/GameData/bw2'
+                self.assertEqual(make_mod_manifest.app_image_dir(app, 'bw2'), want_bw2)
+
+    def test_frontend_state_report_labels_botw2_as_botw(self):
+        """R2 Fix 3 [P2]: frontend.m reports 'botw' (not 'totk') when GAME_BOTW2 is defined."""
+        src = (RUNTIME / 'frontend.m').read_text()
+        self.assertIn('#if defined(GAME_BOTW) || defined(GAME_BOTW2)\n  if(totk_sr_start)totk_sr_start("botw",TOTK_GAME_VERSION);', src)
 
 
 if __name__ == '__main__':

@@ -73,9 +73,14 @@ def app_image_dir(app, version):
     game = ('BotW' if version.startswith('botw') else
             'BotW2' if version == 'bw2' else
             'TOTK2' if version == 'tk2' else 'TOTK')
-    folders = [Path(f) for f in (chosen, info.get('MNGGameDataFolder')) if f]
+    explicit = [Path(f) for f in (chosen, info.get('MNGGameDataFolder')) if f]
+    folders = list(explicit)
     folders.append(Path.home()/f'Library/Application Support/MacNativeGames/{game}/GameData')
     places = [place for folder in folders for place in (folder/version, folder)]
+    if version == 'tk2' and not explicit:
+        legacy = Path.home()/'Library/Application Support/MacNativeGames/TOTK/GameData'/version
+        if not (places[0]/'romfs.bin').is_file() and (legacy/'romfs.bin').is_file():
+            places.append(legacy)
     return next((place for place in places if (place/'romfs.bin').is_file()), places[0])
 
 # What manifest() finds in a mod folder, read by name: a caller that only needs the lines does not break when a field is
@@ -92,16 +97,29 @@ Manifest.__doc__ = """The manifest of one mod folder.
     heap       the heap table's path when the mod changes it (its sizes go to HEAP_FOLDER, heap_tables), else None"""
 
 
-def read_index(path):
+def read_index(path, image_size=None):
     """RomFS path -> (offset, size) from runtime-index.bin (scripts/prepare_romfs_backend.py writes it)."""
-    data = path.read_bytes()
+    data = Path(path).read_bytes()
+    if len(data) < 24:
+        raise ValueError(f'{path}: truncated RomFS index header')
     magic, count, strings = struct.unpack_from('<8sQQ', data, 0)
-    if magic != b'TOTKRFS1' or strings != 24 + count*24 or strings > len(data):
+    if magic != b'TOTKRFS1' or count >= 1_000_000 or strings != 24 + count*24 or strings > len(data):
         raise ValueError(f'{path}: not a RomFS index')
+    string_bytes = len(data) - strings
     files = {}
     for i in range(count):
         offset, size, name, length = struct.unpack_from('<QQII', data, 24 + i*24)
-        files[data[strings+name:strings+name+length-1].decode()] = (offset, size)
+        if name >= string_bytes or length < 2 or length > string_bytes - name:
+            raise ValueError(f'{path}: RomFS index name out of bounds')
+        raw = data[strings+name:strings+name+length]
+        if raw[-1] != 0 or b'\0' in raw[:-1]:
+            raise ValueError(f'{path}: RomFS index name not NUL-terminated')
+        key = raw[:-1].decode('utf-8')
+        if key in files:
+            raise ValueError(f'{path}: duplicate RomFS index entry {key}')
+        if image_size is not None and (offset > image_size or size > image_size - offset):
+            raise ValueError(f'{path}: RomFS entry {key} exceeds image size')
+        files[key] = (offset, size)
     return files
 
 
