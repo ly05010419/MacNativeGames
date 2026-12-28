@@ -10,15 +10,28 @@ static int fake_read(uint64_t a, void *out, size_t n) { if (a < 0x1000 || a + n 
 static void p64(uint64_t a, uint64_t v) { memcpy(mem + a, &v, 8); }
 static void world(const char *name, float frame) {
     memset(mem, 0, sizeof mem);
-    p64(ACTOR + 0x228, LIST); p64(LIST + 0x40, PART); p64(PART, MAIN + 0x3947c00); p64(PART + 0x70, STEP); p64(STEP + 0x58, PLAYER);
-    p64(PLAYER, MAIN + 0x3923f00); p64(PLAYER + 0xbb0, TEXT); memcpy(mem + PLAYER + 0xbac, &frame, 4);
+    p64(ACTOR + 0x228, LIST); p64(LIST + 0x40, PART); p64(PART, MAIN + MOVE_ANIMATION_VTABLE); p64(PART + 0x70, STEP); p64(STEP + 0x58, PLAYER);
+    p64(PLAYER, MAIN + MOVE_PLAYER_VTABLE); p64(PLAYER + 0xbb0, TEXT); memcpy(mem + PLAYER + 0xbac, &frame, 4);
     memcpy(mem + TEXT, name, strlen(name) + 1 > END - TEXT ? END - TEXT : strlen(name) + 1);
 }
 int main(void) {
     char name[MOVE_NAME]; float frame;
+#if defined(GAME_TOTK2)
+    expect(MOVE_ANIMATION_VTABLE == 0x3a8cd40 && MOVE_PLAYER_VTABLE == 0x3a69008, "tk2: NS2 Edition vtable offsets");
+    world("SwimDash", 3.5f); p64(PART, MAIN + 0x3947c00);
+    expect(!link_move_read(MAIN, ACTOR, fake_read, name, &frame), "tk2: rejects 1.4.3 animation vtable");
+    world("SwimDash", 3.5f); p64(PLAYER, MAIN + 0x3923f00);
+    expect(!link_move_read(MAIN, ACTOR, fake_read, name, &frame), "tk2: rejects 1.4.3 player vtable");
+#else
+    expect(MOVE_ANIMATION_VTABLE == 0x3947c00 && MOVE_PLAYER_VTABLE == 0x3923f00, "v143: 1.4.3 vtable offsets");
+    world("SwimDash", 3.5f); p64(PART, MAIN + 0x3a8cd40);
+    expect(!link_move_read(MAIN, ACTOR, fake_read, name, &frame), "v143: rejects NS2 animation vtable");
+    world("SwimDash", 3.5f); p64(PLAYER, MAIN + 0x3a69008);
+    expect(!link_move_read(MAIN, ACTOR, fake_read, name, &frame), "v143: rejects NS2 player vtable");
+#endif
     world("SwimDash", 3.5f);
     expect(link_move_read(MAIN, ACTOR, fake_read, name, &frame) && !strcmp(name, "SwimDash") && frame == 3.5f, "read: the move and its frame");
-    world("ClimbJump", 0); p64(PART, MAIN + 0x3947c08); expect(!link_move_read(MAIN, ACTOR, fake_read, name, &frame), "read: another kind of component is unknown");
+    world("ClimbJump", 0); p64(PART, MAIN + MOVE_ANIMATION_VTABLE + 8); expect(!link_move_read(MAIN, ACTOR, fake_read, name, &frame), "read: another kind of component is unknown");
     world("ClimbJump", 0); p64(PLAYER, 7); expect(!link_move_read(MAIN, ACTOR, fake_read, name, &frame), "read: another kind of player is unknown");
     world("ClimbJump", 0); p64(LIST + 0x40, 0); expect(!link_move_read(MAIN, ACTOR, fake_read, name, &frame), "read: an empty place is unknown");
     world("ClimbJump", 0); p64(STEP + 0x58, 0xdead0000); expect(!link_move_read(MAIN, ACTOR, fake_read, name, &frame), "read: an unreadable place is unknown");
