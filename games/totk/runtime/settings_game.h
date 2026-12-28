@@ -151,6 +151,14 @@
    (blueprint_live.h BL_MGR_AT); shared into Tears of the Kingdom's list (blueprint_site.h BLUEPRINT_GAME) */
 #define SETTINGS_HAS_BLUEPRINTS 1
 #endif
+#if defined(GAME_BOTW2) && !TARGET_OS_IPHONE
+/* Breath of the Wild NS2 Edition: the 角色替换 page (GameBanana 6386, the Switch 1 game's Skins > Link and Skins;
+   its base RomFS is 1.9.0 and aoc_romfs.c overlays TOTK_ROMFS_MODS onto aocup: too). */
+#define SETTINGS_HAS_CHARACTERS 1
+#define SETTINGS_GAMEBANANA_GAME 6386
+#define SETTINGS_GAMEBANANA_CHARACTERS 10051
+#define SETTINGS_GAMEBANANA_MODELS 10047
+#endif
 #if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(GAME_TOTK2)
 #define SETTINGS_HAS_AA_ROWS 1   /* the effects page's quality row follows the method (settings_aa_rebuild, part 2) */
 #endif

@@ -33,7 +33,7 @@ import sys
 
 from tools.builder import botw_formats as F, botw_layouts, botw_lists, mod_botw_logs
 
-BOTW = re.compile(r'^botw\d{3}$')
+BOTW = re.compile(r'^(botw\d{3}|bw2)$')
 GAME_TITLE, DLC_TITLE = '01007EF00011E000', '01007EF00011F001'
 SOURCE, CHOSEN, APPLY = 'source', 'options.json', '.botw-apply'
 MERGED_BY = '.botw-merged-by'       # <library>/<mod>/.botw-merged-by: rules_sha256 of the code that made its romfs/
@@ -42,6 +42,16 @@ RSTB_PATH = 'System/Resource/ResourceSizeTable.product.srsizetable'
 MERGED_LOGS = {'packs.json', 'rstb.json', 'deepmerge.aamp', 'aslist.aamp'} | mod_botw_logs.HANDLED
 KEEP_SIZE = ('.bas', '.baslist')
 MAX_DEPTH = 3
+# Breath of the Wild NS2 (bw2) Upgrade Pack (aocup:, AOC index 3) files that Switch 1 mods must never replace:
+# Pack/Bootup_Graphics.pack holds all 10 NVN2 shader archives (.sbfsha) and 3 Nin_Ounce_NVN2 system archives.
+PROTECTED_NS2_PREFIXES = ('.nrr/', '.nro/')
+PROTECTED_NS2_PATHS = frozenset({'Pack/Bootup_Graphics.pack', 'System/AoCUpgradeVersion.txt'})
+PROTECTED_NS2_SUFFIXES = ('.sharcb', '.sbfsha', '.bfsha', '.bnsh', '.sharc')
+
+
+def is_protected_ns2(path):
+    return (path in PROTECTED_NS2_PATHS or path.startswith(PROTECTED_NS2_PREFIXES) or 'Nin_Ounce_NVN2' in path or
+            path.lower().endswith(PROTECTED_NS2_SUFFIXES))
 
 
 class MergeFailed(RuntimeError):
@@ -133,7 +143,7 @@ def parts(source):
 # --- the game's files ------------------------------------------------------------------------------------------------
 
 class Game:
-    """The app's RomFS (its own replacements first), read in place."""
+    """The app's RomFS (its own replacements first, then bw2's aocup: Upgrade Pack over conorig:), read in place."""
     def __init__(self, repo, app, version):
         from tools.builder import mod_tkmm, mod_tools
         try:
@@ -141,13 +151,25 @@ class Game:
         except mod_tkmm.MergeFailed as e:
             raise MergeFailed(str(e)) from None
         manifest_tool = mod_tools.tools(repo, version)[0]
+        self.version = version
         self.index = manifest_tool.read_index(folder / 'runtime-index.bin')
         self.replaced = manifest_tool.app_overlays(Path(app), version)
         self.image = image
+        self.aocup_index, self.aocup_image = {}, None
+        if version == 'bw2':
+            aocup = folder.parent / 'aoc/3'
+            if (aocup / 'runtime-index.bin').is_file() and (aocup / 'romfs.bin').is_file():
+                self.aocup_index = manifest_tool.read_index(aocup / 'runtime-index.bin')
+                self.aocup_image = aocup / 'romfs.bin'
 
     def read(self, path):
         if path in self.replaced:
             return Path(self.replaced[path]).read_bytes()
+        if path in self.aocup_index:
+            offset, size = self.aocup_index[path]
+            with open(self.aocup_image, 'rb') as f:
+                f.seek(offset)
+                return f.read(size)
         if path not in self.index:
             return None
         offset, size = self.index[path]
@@ -235,6 +257,9 @@ class Merge:
     def add_romfs(self, romfs):
         for file in sorted(p for p in Path(romfs).rglob('*') if p.is_file() and not p.is_symlink()):
             path, data = file.relative_to(romfs).as_posix(), file.read_bytes()
+            if self.game.version == 'bw2' and is_protected_ns2(path):
+                print(f'botw2: skipping protected NS2 file {path}', file=sys.stderr)
+                continue
             if path == RSTB_PATH:                           # a mod's own table: its sizes, never the table
                 try:
                     self.tables.append(F.rstb_read(data))
@@ -272,6 +297,9 @@ class Merge:
             chain = inner.split('//')
             edits.setdefault(chain[0], []).append((chain[1:], diff))
         for top, sub in edits.items():
+            if self.game.version == 'bw2' and is_protected_ns2(top):
+                print(f'botw2: skipping protected NS2 file {top}', file=sys.stderr)
+                continue
             data = self.current(top)
             if data is None:
                 self.missing += len(sub)

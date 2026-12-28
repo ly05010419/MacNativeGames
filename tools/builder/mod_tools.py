@@ -150,7 +150,7 @@ def code_check(repo, version, exefs):
     exefs = Path(exefs)
     if not exefs.is_dir():
         return 'none'
-    if version.startswith('botw'):
+    if version.startswith('botw') or version == 'bw2':
         return 'not_for_game'                        # S9.2: code mods are merged for Tears of the Kingdom only
     if (exefs / 'main').is_file():
         return 'whole_module'                        # S5.4 R3: mod_exefs refuses a whole replacement main
@@ -248,7 +248,7 @@ def _spell_folders(root, parts):
         folder.mkdir(exist_ok=True)
 
 
-SPELLING_FIXED = re.compile(r'^(v\d{3}|botw\d{3})$')   # Tears of the Kingdom; Breath of the Wild (user 2026-12-05)
+SPELLING_FIXED = re.compile(r'^(v\d{3}|botw\d{3}|bw2)$')   # Tears of the Kingdom; Breath of the Wild (user 2026-12-05) and NS2 Edition
 
 
 def spelling_fixed(version):

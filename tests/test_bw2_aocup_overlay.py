@@ -4,16 +4,29 @@ Compiles the real games/totk/runtime/aoc_romfs.c with -DGAME_BOTW2=1 -DGAME_NS2=
 minimal host harness and synthetic TOTKRFS1 images for AOC index 1 (aoc:) and AOC index 3 (aocup:), with no game data.
 """
 import hashlib
+import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'games/totk/scripts'))
+sys.path.insert(0, str(ROOT / 'tests'))
+
+import make_mod_manifest  # noqa: E402
+import mod_folder  # noqa: E402
+from tools.builder import botw_formats as F, controller_mods, games, mod_botw, mod_library, mod_tools  # noqa: E402
+from tools.builder_jobs import tabs  # noqa: E402
+
 RUNTIME = ROOT / 'games/totk/runtime'
 GFX_INC = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn/include'
 
@@ -356,6 +369,182 @@ class AocupOverlayRuntime(unittest.TestCase):
         res = self.run_harness('tamper-after-mount', str(self.mods / 'Pack/Bootup.pack'), mods_env=str(self.mods))
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn('FAIL_MSG:aocup overlay file changed while the game ran', res.stdout)
+
+
+class Bw2CharactersAndBuilderMods(unittest.TestCase):
+    """Commit 2: Characters/Models tab (GameBanana 6386), Builder Mods page, and aocup: RSTB/SARC merge for bw2."""
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'clang required')
+    def test_settings_game_enables_gamebanana_6386_for_botw2(self):
+        cc = shutil.which('clang')
+        if not cc:
+            self.skipTest('clang is required')
+        src = (
+            '#define SETTINGS_GAME_PART 1\n'
+            '#include "game_version.h"\n'
+            '/* check macros directly without AppKit */\n'
+        )
+        # Preprocess settings_game.h up to SETTINGS_HAS_AA_ROWS to verify the exact macro definitions for GAME_BOTW2.
+        hdr = (RUNTIME / 'settings_game.h').read_text()
+        part1_macros = hdr[:hdr.index('#include "totk_fps_limit.h"')]
+        check = (
+            src + part1_macros + '\n#endif\n' +
+            '#if !defined(SETTINGS_HAS_CHARACTERS) || SETTINGS_HAS_CHARACTERS != 1\n'
+            '#error "SETTINGS_HAS_CHARACTERS must be 1 for GAME_BOTW2"\n#endif\n'
+            '#if SETTINGS_GAMEBANANA_GAME != 6386 || SETTINGS_GAMEBANANA_CHARACTERS != 10051 || SETTINGS_GAMEBANANA_MODELS != 10047\n'
+            '#error "GameBanana 6386 IDs mismatch for GAME_BOTW2"\n#endif\n'
+            'int ok = 1;\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'check_macros.c'
+            p.write_text(check)
+            res = subprocess.run(
+                [cc, '-fsyntax-only', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                 '-DGAME_TOTK_RT=1', '-DGAME_BOTW2=1', '-DGAME_NS2=1',
+                 f'-I{RUNTIME}', str(p)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_builder_catalog_and_routing_for_bw2(self):
+        self.assertIn('mods', games.PAGES['bw2'])
+        self.assertEqual(controller_mods.LATEST['bw2'], 'bw2')
+        self.assertIn('bw2', make_mod_manifest.APP_VERSIONS)
+        self.assertNotIn('bw2', make_mod_manifest.VERSIONS)
+        self.assertEqual(mod_library.TITLE_IDS['bw2'], '01007EF00011E000')
+        self.assertTrue(mod_botw.supported('bw2'))
+        self.assertTrue(mod_tools.spelling_fixed('bw2'))
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home):
+            want = Path(home) / 'Library/Application Support/MacNativeGames/BotW2/mods/bw2'
+            self.assertEqual(mod_folder.mods_folder('bw2'), want)
+            self.assertTrue(mod_tools.supported(ROOT, games.BW2, 'bw2'))
+
+    def _make_bw2_app(self, root: Path) -> Path:
+        app = root / 'Breath of the Wild NS2.app'
+        (app / 'Contents').mkdir(parents=True)
+        (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'org.macnativegames.botw2'}))
+
+        # Switch 1 base RSTB (conorig:) vs Switch 2 upgraded RSTB (aocup:) with NS2-only .TexH.bfres & grown entries.
+        sword_path = 'Actor/Pack/Weapon_Sword_001.bactorpack'
+        texh_path = 'Model/Armor_001.TexH.bfres'
+        upgraded_path = 'Pack/Bootup.pack'
+        romfs_rstb = F.Rstb(crcs={}, names={})
+        romfs_rstb.set(sword_path, 1000)
+        romfs_rstb.set(upgraded_path, 2000)
+
+        aocup_rstb = F.Rstb(crcs={}, names={})
+        aocup_rstb.set(sword_path, 1000)
+        aocup_rstb.set(upgraded_path, 5000)       # larger on NS2
+        aocup_rstb.set(texh_path, 1234567)        # NS2-only .TexH.bfres entry
+
+        romfs_titlebg = F.sarc_write(F.Sarc({'Model/Link.Tex.sbfres': b'sw1_link_tex', 'Effect/A.sesetlist': b'sw1_eff'},
+                                            {'Model/Link.Tex.sbfres': 4, 'Effect/A.sesetlist': 4}))
+        aocup_titlebg = F.sarc_write(F.Sarc({
+            'Terrain/System/tera_resource.Nin_Ounce_NVN2.release.ssarc': b'NS2_TERA_NVN2',
+            'Effect/A.sesetlist': b'ns2_eff',
+        }, {'Terrain/System/tera_resource.Nin_Ounce_NVN2.release.ssarc': 4, 'Effect/A.sesetlist': 4}))
+
+        romfs_files = {
+            'Actor/Pack/Weapon_Sword_001.sbactorpack': F.yaz0_compress(b'orig_sword_100'),
+            'Pack/TitleBG.pack': romfs_titlebg,
+            'Pack/Bootup_Graphics.pack': b'SW1_MAXWELL_GRAPHICS_PACK',
+            mod_botw.RSTB_PATH: F.yaz0_compress(F.rstb_write(romfs_rstb)),
+        }
+        aocup_files = {
+            'Model/Armor_001.TexH.sbfres': b'NS2_HIGHRES_TEX',
+            'Pack/TitleBG.pack': aocup_titlebg,
+            'Pack/Bootup_Graphics.pack': b'NS2_NVN2_GRAPHICS_PACK',
+            mod_botw.RSTB_PATH: F.yaz0_compress(F.rstb_write(aocup_rstb)),
+        }
+        make_volume(app / 'Contents/Resources/totk/extracted/bw2/romfs', romfs_files)
+        make_volume(app / 'Contents/Resources/totk/extracted/bw2/aoc/3', aocup_files)
+        return app
+
+    def test_bw2_mods_tab_preserves_aocup_rstb_sarc_and_blocks_protected_ns2(self):
+        tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, tmp)
+        home = tmp / 'home'
+        app = self._make_bw2_app(tmp)
+
+        # Build a Switch 1 character/weapon mod with:
+        # - wrong-case path (actor/pack/weapon_sword_001.sbactorpack) larger than original
+        # - Switch 1 Pack/TitleBG.pack adding a modded skin file
+        # - Switch 1 RSTB (missing NS2 .TexH.bfres and shrinking upgraded_path)
+        # - Protected Pack/Bootup_Graphics.pack (must be skipped)
+        # - exefs code patch (must be marked not_for_game)
+        mod_src = tmp / 'mods_in/LinkSkin'
+        (mod_src / 'romfs/actor/pack').mkdir(parents=True)
+        (mod_src / 'romfs/actor/pack/weapon_sword_001.sbactorpack').write_bytes(F.yaz0_compress(b'modded_sword_' * 40))
+        mod_titlebg = F.sarc_write(F.Sarc({'Model/Link.sbfres': b'MODDED_LINK_MODEL'}, {'Model/Link.sbfres': 4}))
+        (mod_src / 'romfs/Pack').mkdir(parents=True)
+        (mod_src / 'romfs/Pack/TitleBG.pack').write_bytes(mod_titlebg)
+        (mod_src / 'romfs/Pack/Bootup_Graphics.pack').write_bytes(b'BAD_SWITCH1_SHADER_PACK')
+        sw1_mod_rstb = F.Rstb(crcs={}, names={})
+        sw1_mod_rstb.set('Actor/Pack/Weapon_Sword_001.bactorpack', 8888)
+        sw1_mod_rstb.set('Pack/Bootup.pack', 1500)   # smaller than NS2's 5000: must NEVER shrink NS2's entry
+        (mod_src / 'romfs/System/Resource').mkdir(parents=True)
+        (mod_src / 'romfs' / mod_botw.RSTB_PATH).write_bytes(F.yaz0_compress(F.rstb_write(sw1_mod_rstb)))
+        (mod_src / 'exefs').mkdir(parents=True)
+        (mod_src / 'exefs/main-1.9.0.pchtxt').write_text('@nsobid-00\n')
+
+        with patch.dict(os.environ, MNG_LANG='en'):
+            added = tabs.call('mods', 'add', app, {'path': str(mod_src)}, home=home)
+            self.assertTrue(added['ok'], added)
+            self.assertTrue(added['result']['status']['ok'], added)
+            [mod] = added['result']['mods']
+            self.assertTrue(mod['valid'], mod)
+            self.assertIsNone(mod['code'])   # not_for_game on bw2
+
+            enabled = tabs.call('mods', 'enable', app, {'mod': mod['id'], 'on': True}, home=home)
+            self.assertTrue(enabled['ok'], enabled)
+            applied = tabs.call('mods', 'apply', app, {}, home=home)
+            self.assertTrue(applied['ok'] and applied['result']['ok'], applied)
+
+        load = home / 'Library/Application Support/MacNativeGames/BotW2/mods/bw2'
+        self.assertTrue((load / 'manifest.tsv').is_file())
+        self.assertFalse((home / 'Library/Application Support/MacNativeGames/TOTK').exists())
+        self.assertFalse((home / 'Library/Application Support/MacNativeGames/BotW').exists())
+
+        # Protected NS2 shader pack must not be written into the load folder.
+        self.assertFalse((load / 'Pack/Bootup_Graphics.pack').exists())
+
+        # Merged Pack/TitleBG.pack must preserve aocup:'s Nin_Ounce_NVN2 terrain resource AND carry the mod's file.
+        merged_titlebg = F.sarc_read((load / 'Pack/TitleBG.pack').read_bytes())
+        self.assertEqual(merged_titlebg.files['Terrain/System/tera_resource.Nin_Ounce_NVN2.release.ssarc'], b'NS2_TERA_NVN2')
+        self.assertEqual(merged_titlebg.files['Model/Link.sbfres'], b'MODDED_LINK_MODEL')
+
+        # Merged RSTB must start from aocup:'s table: NS2 .TexH.bfres preserved, upgraded_path not shrunk, sword grown.
+        merged_rstb = F.rstb_read((load / mod_botw.RSTB_PATH).read_bytes())
+        self.assertEqual(merged_rstb.get('Model/Armor_001.TexH.bfres'), 1234567)
+        self.assertEqual(merged_rstb.get('Pack/Bootup.pack'), 5000)
+        self.assertGreaterEqual(merged_rstb.get('Actor/Pack/Weapon_Sword_001.bactorpack'), 8888)
+
+    def test_bw2_bnp_package_merges_over_aocup_rstb(self):
+        tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, tmp)
+        home = tmp / 'home'
+        app = self._make_bw2_app(tmp)
+
+        bnp = tmp / 'Linkle.bnp'
+        with zipfile.ZipFile(bnp, 'w') as z:
+            z.writestr('info.json', json.dumps({'name': 'Linkle', 'platform': 'switch'}))
+            z.writestr('01007EF00011E000/romfs/Actor/Pack/Weapon_Sword_001.sbactorpack', F.yaz0_compress(b'bnp_sword_' * 30))
+            z.writestr('logs/rstb.json', json.dumps({'Actor/Pack/Weapon_Sword_001.bactorpack': 7777}))
+
+        with patch.dict(os.environ, MNG_LANG='en'):
+            added = tabs.call('mods', 'add', app, {'path': str(bnp)}, home=home)
+            self.assertTrue(added['ok'] and added['result']['status']['ok'], added)
+            [mod] = added['result']['mods']
+            self.assertTrue(mod['valid'], mod)
+            self.assertTrue(tabs.call('mods', 'enable', app, {'mod': mod['id'], 'on': True}, home=home)['ok'])
+            applied = tabs.call('mods', 'apply', app, {}, home=home)
+            self.assertTrue(applied['ok'] and applied['result']['ok'], applied)
+
+        load = home / 'Library/Application Support/MacNativeGames/BotW2/mods/bw2'
+        merged_rstb = F.rstb_read((load / mod_botw.RSTB_PATH).read_bytes())
+        self.assertEqual(merged_rstb.get('Model/Armor_001.TexH.bfres'), 1234567)
+        self.assertEqual(merged_rstb.get('Pack/Bootup.pack'), 5000)
+        self.assertGreaterEqual(merged_rstb.get('Actor/Pack/Weapon_Sword_001.bactorpack'), 7777)
 
 
 if __name__ == '__main__':

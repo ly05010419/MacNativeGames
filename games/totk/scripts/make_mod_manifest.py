@@ -45,8 +45,8 @@ import struct
 import sys
 
 VERSIONS = ('v0', 'v121', 'v143')
-APP_VERSIONS = VERSIONS + ('botw160', 'botw190', 'tk2')   # the folders an app's RomFS can sit in (VERSIONS: Tears of the Kingdom only;
-# tk2: its Nintendo Switch 2 Edition, the 1.4.3 data with its own platform's files beside them)
+APP_VERSIONS = VERSIONS + ('botw160', 'botw190', 'tk2', 'bw2')   # the folders an app's RomFS can sit in (VERSIONS: Tears of the Kingdom only;
+# tk2 / bw2: the Nintendo Switch 2 Editions, the Switch 1 game's data with their own platform's files beside them)
 CHUNK = 8 << 20
 # Windows/macOS droppings that mod managers (TKMM, Ryujinx output folders) leave in a RomFS tree: never a game file.
 JUNK = {'desktop.ini', 'thumbs.db', '.ds_store'}
@@ -70,7 +70,9 @@ def app_image_dir(app, version):
         info = {}
     chosen = subprocess.run(['defaults', 'read', info['CFBundleIdentifier'], f'MNGGameDataFolder.{version}'], capture_output=True,
                             text=True).stdout.strip() if info.get('CFBundleIdentifier') else ''
-    game = 'BotW' if version.startswith('botw') else 'TOTK'
+    game = ('BotW' if version.startswith('botw') else
+            'BotW2' if version == 'bw2' else
+            'TOTK2' if version == 'tk2' else 'TOTK')
     folders = [Path(f) for f in (chosen, info.get('MNGGameDataFolder')) if f]
     folders.append(Path.home()/f'Library/Application Support/MacNativeGames/{game}/GameData')
     places = [place for folder in folders for place in (folder/version, folder)]
@@ -679,7 +681,7 @@ def main():
     romfs = args.romfs
     if args.app:
         if not version:
-            parser.error('name the game version with --version (or name the mod folder v0, v121, v143, botw160 or botw190)')
+            parser.error('name the game version with --version (or name the mod folder v0, v121, v143, botw160, botw190, tk2 or bw2)')
         romfs = args.app/f'Contents/Resources/totk/extracted/{version}/romfs'
     global IMAGE_DIR
     IMAGE_DIR = args.romfs_data
