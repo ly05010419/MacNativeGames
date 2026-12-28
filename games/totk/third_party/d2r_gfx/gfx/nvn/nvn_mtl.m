@@ -4351,6 +4351,30 @@ static int tex_slots_on(void) {
     }
     return v;
 }
+/* Only the replay thread touches a program's preparation record. Views are
+   comparison tokens for CHECK, never retained, dereferenced or bound. */
+enum { TEX_PREP_MAX = 32 };
+typedef struct {
+    uint64_t pass, arena, submission, registry, serial, dirty, owned, pool, revision;
+    uint64_t color, color_serial, depth, prompt, pool_size;
+} tex_prep_key;
+typedef struct {
+    tex_prep_key key;
+    void *shader[2], *views[TEX_PREP_MAX];
+    uint32_t tids[TEX_PREP_MAX];
+    unsigned count;
+} tex_prep_cache;
+static _Atomic uint64_t g_tex_prep_hits, g_tex_prep_misses, g_tex_prep_verified;
+static int tex_prep_mode(void) {
+    static _Atomic int mode = -1;
+    int v = atomic_load_explicit(&mode, memory_order_relaxed);
+    if (v < 0) {
+        const char *e = getenv("TOTK_TEX_PREP_CACHE"), *check = getenv("TOTK_TEX_PREP_CACHE_CHECK");
+        v = e && !atoi(e) ? 0 : check && atoi(check) ? 2 : 1;
+        atomic_store_explicit(&mode, v, memory_order_relaxed);
+    }
+    return v;
+}
 static _Atomic int g_vertex_streams_on = -1;
 static _Atomic int g_texture_plan_on = -1, g_texture_plan_check;
 static _Atomic int g_anom_requested = -1;
@@ -6829,6 +6853,7 @@ void mtl_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
     MLOG("[vertex-streams] enabled=%d bound=%llu omitted=%llu",vertex_streams_on(),(unsigned long long)g_vertex_streams_bound,(unsigned long long)g_vertex_streams_omitted);
     MLOG("[render-stream] enabled=%d passes=%llu packets=%llu", rs_enabled(), (unsigned long long)g_rs_passes, (unsigned long long)g_rs_packets);
     MLOG("[arg-epoch] enabled=%d hits=%llu extra=%llu verified=%llu", arg_epoch_on(), (unsigned long long)g_arg_epoch_hits, (unsigned long long)g_arg_epoch_extra, (unsigned long long)g_arg_epoch_verified);
+    MLOG("[tex-prep] enabled=%d hits=%llu misses=%llu verified=%llu", tex_prep_mode() != 0, (unsigned long long)g_tex_prep_hits, (unsigned long long)g_tex_prep_misses, (unsigned long long)g_tex_prep_verified);
     MLOG("[tex-slots] enabled=%d hits=%llu misses=%llu verified=%llu", tex_slots_on(), (unsigned long long)g_tex_slots_hits, (unsigned long long)g_tex_slots_misses, (unsigned long long)g_tex_slots_verified);
     MLOG("[arg-bind-cache] enabled=%d sets=%llu skips=%llu",arg_bind_cache_on(),(unsigned long long)g_arg_bind_sets,(unsigned long long)g_arg_bind_skips);
     { uint64_t hits, misses, checked;
@@ -8338,7 +8363,7 @@ static uint64_t g_pmemo_hit, g_pmemo_none, g_pmemo_uread, g_pmemo_udiff, g_pmemo
     NSDictionary *raw_write_capsule; int raw_write_capsule_checked,raw_write_auto_attempts,raw_write_auto_pending;
     NSMutableArray *raw_write_auto_domains; NSMutableSet *raw_write_attempted;
     uint8_t mesh_kind, mesh_notask, raw_range_cache_abi, mesh_device; uint16_t mesh_threads, mesh_payload;   // mesh_device: its stage memory is in the device scratch (MeshStage.cs)
-    uint16_t texture_slots[NVN_REFL_MAXB]; uint8_t texture_count, texture_plan_ready;
+    uint16_t texture_slots[NVN_REFL_MAXB]; uint8_t texture_count, texture_plan_ready, texture_prep_unsafe;
     uint8_t guard_idx[NVN_REFL_MAXB], guard_count, guard_plan_ready;   // TOTK: the bindings upd_guard_stage looks at (storage / typed buffers), from the reflection once
     // 上次编好的参数缓冲
     // The argument buffer encoded last time
@@ -8373,6 +8398,7 @@ static NSString *sh_src(NvShader *s) {
 static int sh_has_src(NvShader *s) { return s && (s->src || s->src_path); }
 #include "nvn_pso_skey.h"
 @interface NvProg : NSObject { @public NvShader *sh[6];
+    tex_prep_cache prep;
     // TOTK: translation inputs and the variant per bound-state signature (prog_fit)
     const uint8_t *ctl[6], *code[6]; NSString *key[6]; uint64_t sig[6]; NSMutableDictionary<NSNumber *, NvShader *> *alt[6];
     void *udc_sh[6]; uint8_t udc_ok, udc_img, udc_imgw; uint32_t udc_cmask;   // udc_*: udc_note_draw's summary of sh[] (valid while sh[] is the same)
@@ -18800,15 +18826,57 @@ static void prepare_shader_images(NvShader *sh,int stage) {
   registry_unlock();
  }
 }
+/* g_descriptor_revision also advances for a view cleared without a new
+   registration. Read it under g_rmu, together with the atomic generations. */
+static tex_prep_key tex_prep_current(void) {
+    tex_prep_key k = {
+        .pass = g_pass.serial, .arena = g_arena_epoch, .submission = g_sub_serial,
+        .registry = g_reg_gen, .serial = g_ser_gen, .dirty = nvn_dirty_now(), .owned = g_owned_gen,
+        .pool = g_pool_gen, .revision = g_descriptor_revision, .depth = g_dsnap_ser,
+        .prompt = TOTK_PROMPT_ICONS_ON ? totk_prompt_revision() : 0, .pool_size = bound_tex_pool_n()
+    };
+#if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2))
+    k.color = g_csnap_tid; k.color_serial = g_csnap_ser;
+#endif
+    return k;
+}
+static int tex_prep_allowed(void) {
+    static int watch = -1;
+    if (watch < 0) watch = getenv("OOT_WATCH_TEX") != NULL || getenv("OOT_TEX_SLOW_STATS") != NULL;
+#if MNG_UI_PACK
+    if (g_ui_pack != 0) return 0;   /* asynchronous replacements, including setup */
+#endif
+    return rp_active() && !g_tex_prepare_split && !hdr_shadow_enabled() && !watch &&
+        !passdump() && !g_res_check_on && g_use != USE_REC && !tex_slots_diagnostics() &&
+        !nan_trace_prefix() && !totk_life_on();
+}
+static int tex_prep_matches(NvProg *pr, const tex_prep_key *key, unsigned total) {
+    const tex_prep_cache *c = &pr->prep;
+    if (c->count != total || memcmp(&c->key, key, sizeof *key)) return 0;
+    unsigned n = 0;
+    for (int st = 0; st < 2; st++) {
+        __unsafe_unretained NvShader *sh = pr->sh[st];
+        if (c->shader[st] != (__bridge void *)sh) return 0;
+        if (sh) for (unsigned i = 0; i < sh->texture_count; i++)
+            if (c->tids[n++] != (S.tex[st][sh->texture_slots[i]] & 0xfffff)) return 0;
+    }
+    return 1;
+}
 static void prepare_draw_pools(NvProg *pr) { g_up_via = 2; prepare_shader_pools(pr->sh[0]); prepare_shader_pools(pr->sh[1]); g_up_via = 0; }
 static void prepare_draw_textures(NvProg *pr) {
     if (!pr) return;
-    prepare_shader_images(pr->sh[0],0);prepare_shader_images(pr->sh[1],1);
-    int planned = texture_plan_on();
+    int planned = texture_plan_on(), mode = planned ? tex_prep_mode() : 0;
+    unsigned total = 0;
     if (planned) {
-        unsigned total = 0;
         for (int st = 0; st < 2; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue;
-            if (!sh->texture_plan_ready) { sh->texture_count = nvn_texture_plan(&sh->rf, sh->texture_slots); sh->texture_plan_ready = 1; }
+            if (!sh->texture_plan_ready) {
+                sh->texture_count = nvn_texture_plan(&sh->rf, sh->texture_slots);
+                sh->texture_prep_unsafe = shader_uses_pool(sh);
+                for (int i = 0; i < sh->rf.nb; i++)
+                    if (sh->rf.b[i].kind == NVN_RB_IMG) sh->texture_prep_unsafe = 1;
+                sh->texture_plan_ready = 1;
+            }
+            if (sh->texture_prep_unsafe) mode = 0;
             if (atomic_load(&g_texture_plan_check)) {
                 unsigned n = 0;
                 for (int i = 0; i < sh->rf.nb; i++) { const nvn_rbind *b = &sh->rf.b[i]; int slot = -1;
@@ -18821,11 +18889,31 @@ static void prepare_draw_textures(NvProg *pr) {
             }
             total += sh->texture_count; g_texture_plan_total += sh->rf.nb; g_texture_plan_selected += sh->texture_count;
         }
-        if (!total) {prepare_draw_pools(pr);return;}
+    }
+    tex_prep_cache *c = &pr->prep;
+    if (!total || total > TEX_PREP_MAX || !mode || !tex_prep_allowed()) {
+        mode = 0; c->count = 0;
+        prepare_shader_images(pr->sh[0],0);prepare_shader_images(pr->sh[1],1);
+        if (planned && !total) {prepare_draw_pools(pr);return;}
     }
     for (;;) {
         g_tex_prepare_split = 0; g_tex_preparing = 1;
-        registry_lock(); g_up_via = 1;
+        registry_lock();
+        int hit = 0, valid = 1;
+        unsigned n = 0;
+        if (mode) {
+            tex_prep_key key = tex_prep_current();
+            hit = tex_prep_matches(pr, &key, total);
+            if (hit && mode == 1) {
+                g_tex_prep_hits++;
+                g_up_via = 0; registry_unlock(); g_tex_preparing = 0; return;
+            }
+            if (!hit) {
+                g_tex_prep_misses++; c->count = 0; c->key = key;
+                for (int st = 0; st < 2; st++) c->shader[st] = (__bridge void *)pr->sh[st];
+            }
+        }
+        g_up_via = 1;
         for (int st = 0; st < 2; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue;
             int count = planned ? sh->texture_count : sh->rf.nb;
             for (int i = 0; i < count; i++) { int tid = 0;
@@ -18834,13 +18922,47 @@ static void prepare_draw_textures(NvProg *pr) {
                     if ((b->kind == NVN_RB_TEX || b->kind == NVN_RB_TBUF) && b->reg < 128) tid = (int)(S.tex[st][b->reg] & 0xfffff);
                     else if (b->kind == NVN_RB_IMG && b->reg < 32) tid = (int)(S.img[st][b->reg] & 0xfffff);
                 }
-                if (tid > 0) (void)tex_fast(tid);
+                void *view = tid > 0 ? tex_fast(tid) : NULL;
+                if (mode) {
+                    if (hit && (c->tids[n] != (uint32_t)tid || c->views[n] != view || g_tex_prepare_split)) {
+                        /* Serial release and dirty faults can advance generations under g_rmu.
+                           CHECK already runs the full lookup, so finish it as a miss or retry the split. */
+                        tex_prep_key now = tex_prep_current();
+                        if (!memcmp(&now, &c->key, sizeof now))
+                            MDIE("texture preparation differs at stage %d slot %d descriptor %d", st, i, tid);
+                        valid = 0;
+                    }
+                    if (!hit) {
+                        c->tids[n] = tid;
+                        if (mode == 2) c->views[n] = view;
+                    }
+                    n++;
+                    /* Missing and finalised descriptors can resolve differently on retry.
+                       Only memoize ordinary views already valid on the next lookup. */
+                    if (tid) {
+                        const treg_t *r = tid < g_ntreg ? &g_treg[tid] : NULL;
+                        if (!view || !r || !r->ok || r->dead_pending || r->view != view ||
+                            r->view_ser != c->key.serial || (r->view_pkg && r->view_dirty != treg_stamp(r->view_pkg)))
+                            valid = 0;
+                    }
+                }
                 if (g_tex_prepare_split) break;
             }
             if (g_tex_prepare_split) break;
         }
+        if (mode && valid && !g_tex_prepare_split) {
+            tex_prep_key after = tex_prep_current();
+            if (!memcmp(&after, &c->key, sizeof after)) {
+                c->count = total;
+            } else c->count = 0;
+        } else c->count = 0;
+        if (hit) {
+            if (c->count) { g_tex_prep_hits++; g_tex_prep_verified++; }
+            else g_tex_prep_misses++;
+        }
         g_up_via = 0; registry_unlock(); g_tex_preparing = 0;
-        if (!g_tex_prepare_split) {prepare_draw_pools(pr);return;}
+        if (!g_tex_prepare_split) { if (!mode) prepare_draw_pools(pr); return; }
+        mode = 0;
         /* rp_end may flush deferred draws which also use the registry. */
         g_tex_prepare_split = 0; rp_end();
     }
