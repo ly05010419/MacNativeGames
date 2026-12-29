@@ -114,6 +114,8 @@ void totk_prompt_set_atlas(const uint8_t *memory, unsigned width, unsigned heigh
 }
 void runtime_player_init(Module *m) { (void)m; }
 void runtime_auto_attach_install(Module *m, uint64_t stub) { (void)m; (void)stub; }   /* its own tests: test_auto_attach.py */
+void runtime_survey_init(Module *m) { (void)m; }
+uint8_t *runtime_bench_cam;
 int vr_link_views(void) { return 0; }
 int vr_resolution(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
 

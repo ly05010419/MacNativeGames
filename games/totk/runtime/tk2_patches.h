@@ -57,6 +57,8 @@ enum {
     TK2_MOUSE = 1504, TK2_MOUSE_WORDS = 62, /* direct mouse camera (tk2_mouse_camera.h, 248 bytes) */
     TK2_AUTO_ATTACH = 1760, TK2_AUTO_ATTACH_BYTES = 288, /* PR #1632: poll + manual material request */
     TK2_VENEERS = 2048,                     /* the block */
+    TK2_BENCH_CAM = 2048,                   /* survey-only benchmark camera stub (108 bytes, TOTK_SURVEY=1) */
+    TK2_BENCH_CAM_DATA = 0x100u,            /* data-page camera block (112 bytes, matching 1.4.3 BENCH_CAM_DATA) */
 };
 _Static_assert(TK2_BOUNCE + TK2_BOUNCE_WORDS * 4 <= TK2_FADE, "tk2 veneers: the bounce veneer overlaps the fade veneer");
 _Static_assert(TK2_FADE + TK2_FADE_WORDS * 4 <= TK2_CANVAS_OWN, "tk2 veneers: the fade veneer overlaps the canvas veneers");
@@ -402,6 +404,7 @@ static const PromptCacheSites TK2_PROMPT_SITES = {
     .name = "Tears of the Kingdom NS2", .calls = {0xce8ee0, 0xcd9e64}, .original = 0xcd9e80, .map = 0x11024a4,
 };
 _Static_assert(DOF_DATA_SLOT + 4 <= 0x4000 && LOD_DATA_SLOT >= ASPECT_ATANF_SLOT + 8, "tk2 data page: the effects page's slots overlap");
+_Static_assert(TK2_BENCH_CAM_DATA >= ASPECT_ATANF_SLOT + 8 && TK2_BENCH_CAM_DATA + 112 <= LOD_DATA_SLOT, "tk2 data page: the benchmark camera block overlaps");
 
 /* The third-person camera distance and the VR head look (zeldaVR), 1.4.3's hook (totk_vr_headlook.h) at this program's
    sites (2026-12-13, scratchpad match/: dis.py, callers.py, live.py, adrp_refs.py, the vtables compared entry by entry):
@@ -487,7 +490,55 @@ _Static_assert(TK2_AUTO_ATTACH % 16 == 0 && TK2_AUTO_ATTACH_BYTES % 16 == 0 &&
                TK2_MOUSE + TK2_MOUSE_WORDS * 4 <= TK2_AUTO_ATTACH &&
                TK2_AUTO_ATTACH + TK2_AUTO_ATTACH_BYTES <= TK2_VENEERS, "tk2 veneers: auto-attach overlaps");
 
+/* Benchmark camera (survey sessions only, TOTK_SURVEY=1), as 1.4.3's patch_bench_cam (game_patches_v143.c):
+   the look-at camera update stores eye/target/up into the camera in x8 (was x20 in 1.4.3) at main+0x6e0474..0x6e04e4,
+   then loads the camera vtable in x9 at main+0x6e04e0 and compares it against LookAtCamera at main+0x6e04e8..0x6e04f8
+   before building the view matrix from d1,d2,d0 / d3,d4,d5 / s7,s16,s17. At main+0x6e04e8 (`adrp x10, 0x3ab5000`,
+   0xb0019eaa), x9 is live and x10 is dead; the stub saves x11 on the stack, checks [data+0x100], and when active loads
+   eye/target/up into both the registers and [x8, #0x38..#0x88] plus vertical FOV into [x19, #0x13c], then replays
+   `adrp x10, 0x3ab5000` and returns to main+0x6e04ec. */
+static void patch_bench_cam(Module *m, uint64_t block) {
+    const char *survey = getenv("TOTK_SURVEY");
+    if (getenv("TOTK_EXPORT_IOS") || !survey || strcmp(survey, "1")) return;
+    const uint64_t data = (m->file_size + 0x3fff) & ~0x3fffULL;
+    const uint64_t stub = block + TK2_BENCH_CAM;
+    const uint64_t headlook_start = (data - 64) & ~15ULL;
+    static const uint32_t body[] = {
+        0x9104014a, /* add x10, x10, #0x100 */
+        0xb940014b, /* ldr w11, [x10]: active? */
+        0x3400028b, /* cbz w11, restore (20 instructions on) */
+        0x6d408941, 0xfd400d40, 0x6d421143, 0xfd401945,   /* ldp d1,d2 / ldr d0 / ldp d3,d4 / ldr d5: eye and target */
+        0x2d474147, 0xbd404151,                           /* ldp s7,s16 / ldr s17: up */
+        0x6d060901, 0x6d070d00, 0x6d081504,               /* stp into the camera's doubles [x8, #0x60..#0x88] */
+        0x2d0a4107, 0xbd005911,                           /* stp s7,s16,[x8,#0x50] / str s17,[x8,#0x58] */
+        0xf940254b, 0xf9001d0b, 0xf940294b, 0xf900210b, 0xf9402d4b, 0xf900250b,   /* float eye and target [x8,#0x38..#0x4f] */
+        0xb940614b, 0xb9013e6b,                           /* ldr w11, [x10, #96] / str w11, [x19, #0x13c]: FOV */
+        0xf84107eb, /* restore: ldr x11, [sp], #16 */
+    };
+    enum { N = 2 + sizeof body / 4 + 2 };
+    const uintptr_t base = (uintptr_t)m->base;
+    uint32_t words[N];
+    words[0] = 0xf81f0feb;   /* str x11, [sp, #-16]! */
+    words[1] = edition_adrp(10, base + stub + 4, base + data);
+    memcpy(words + 2, body, sizeof body);
+    words[N - 2] = edition_adrp(10, base + stub + (N - 2) * 4, base + 0x3ab5000);   /* replaced adrp x10, 0x3ab5000 */
+    words[N - 1] = edition_branch(stub + (N - 1) * 4, 0x6e04ec);
+    const EditionWord site[] = {
+        {0x6e04e8, 0xb0019eaa /* adrp x10, 0x3ab5000 */, edition_branch(0x6e04e8, stub)},
+    };
+    edition_check(m, site, 1, "Tears of the Kingdom NS2: benchmark camera code differs from verified 1.4.3");
+    if (stub + sizeof words > headlook_start || data + TK2_BENCH_CAM_DATA + 112 > m->size)
+        runtime_fail("Tears of the Kingdom NS2: benchmark camera layout");
+    edition_place(m, stub, words, sizeof words, "Tears of the Kingdom NS2: benchmark camera veneer space in use");
+    memset(m->base + data + TK2_BENCH_CAM_DATA, 0, 112);
+    edition_write(m, site, 1);
+    runtime_bench_cam = m->base + data + TK2_BENCH_CAM_DATA;
+    fprintf(stderr, "[totk] Tears of the Kingdom NS2 benchmark camera: look-at and FOV override at main+0x6e04e8 (HUD not hidden yet), stub +%#llx\n",
+            (unsigned long long)stub);
+}
+
 static void tk2_patches(Module *m) {
+    runtime_survey_init(m);
     patch_realtime(m);
     patch_resource_memory(m);
     const uint64_t data = (m->file_size + 0x3fff) & ~0x3fffULL;
@@ -504,6 +555,7 @@ static void tk2_patches(Module *m) {
     effects_install(m, &TK2_EFFECTS_SITES, block + TK2_EFFECTS, block + TK2_PROMPT, data);
     prompt_cache_hook(m, &TK2_PROMPT_SITES, block + TK2_PROMPT, block + TK2_STEPS);
     tk2_patch_mouse_camera(m, data, block + TK2_MOUSE);
+    patch_bench_cam(m, block);
     /* last: its two veneers take the tail's top 64 bytes and check they are free */
     totk_vr_bind(m, &TK2_VR);
     vr_headlook_install(m, &TK2_VR);

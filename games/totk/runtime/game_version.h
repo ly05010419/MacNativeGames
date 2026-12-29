@@ -93,6 +93,18 @@
 #define GAME_ADDR_0xe995c4 0xffffffffu
 #define GAME_ADDR_0x2aa4fa0 0xffffffffu
 #define GAME_ADDR_0x453f648 0xffffffffu
+/* Survey (world_survey.c): forceSetMatrix main+0x1c42d8 (53 callers including ExecuteActorForceSetMtx at main+0x22b37ec;
+   routes through PhysicsComponent [actor+0x228]+0x50 or queues next transform at +0x2f0..+0x31c), frame controller
+   nvnWindowSetPresentInterval return main+0x2c1e2a8 (caller x19 = sys at x29+0x38), GraphicsNvn singleton main+0x3c17d10
+   (DisplayBufferNvn at +0x80 == *(sys+0x168), frame-end NVNsync* at +0x78). Scene slot main+0x3c28300 / scene +0x2b0
+   (bow_state.h); ActorBase name +0x218 / pos +0x2b4 / rot +0x2c0 (setMatrix main+0x25320b8). */
+#define GAME_ACTOR_NAME 0x218
+#define GAME_ACTOR_POS 0x2b4
+#define GAME_ACTOR_ROT 0x2c0
+#define GAME_ADDR_0x69a18c 0x1c42d8
+#define GAME_ADDR_0x4663f08 0x3c28300
+#define GAME_ADDR_0x8f6cbc 0x2c1e2a8
+#define TOTK2_GRAPHICS_NVN_SLOT 0x3c17d10
 #elif defined(GAME_BOTW2)
 /* Breath of the Wild, Nintendo Switch 2 Edition 1.9.0: the Switch 2 program 04007EF00011E001 (its main.npdm's program ID;
    modules main, subsdk0 and sdk, the last two the ones of GAME_TOTK2; NVN2). The fourth Switch 2 game (GAME_NS2) on this

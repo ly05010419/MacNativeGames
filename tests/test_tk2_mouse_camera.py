@@ -135,6 +135,9 @@ static int g_pointing = 0;
 static int gamepad_game_mouse_points(void) { return g_pointing; }
 void runtime_mouse_release(void);
 #ifdef LINK_REAL_PATCHES
+void runtime_auto_attach_install(void *m, uint64_t stub) { (void)m; (void)stub; }
+void runtime_survey_init(void *m) { (void)m; }
+uint8_t *runtime_bench_cam;
 _Noreturn void runtime_fail(const char *m) { fprintf(stderr, "fail: %s\n", m); exit(3); }
 void *runtime_symbol(const char *n) { (void)n; return NULL; }
 void *runtime_hle_wrap_named(void *fn, const char *n) { (void)n; return fn; }
@@ -261,7 +264,7 @@ int main(void) {
              ['-DGAME_TOTK2=1', '-DGAME_NS2=1', '-DLINK_REAL_PATCHES=1',
               '-I' + str(TOTK / 'runtime'),
               '-I' + str(TOTK / 'third_party/d2r_gfx/gfx/nvn/include'),
-              str(TOTK / 'runtime/game_patches_ns2.c'), '-Wl,-U,_runtime_auto_attach_install']),
+              str(TOTK / 'runtime/game_patches_ns2.c')]),
             ('non-tk2-v143', 'OK non-tk2',
              ['-DGAME_TOTK_RT=1', '-DNON_TK2_TARGET=1']),
             ('non-tk2-bw2', 'OK non-tk2',
