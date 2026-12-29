@@ -32,6 +32,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 if str(REPO) not in sys.path:   # the repository root, after this folder's own modules
     sys.path.append(str(REPO))
+from tools import work_env  # noqa: E402  whether the work folder's Python can be used
 from tools.failure_reason import failure_reason, last_lines  # noqa: E402  the last error of a failed step, on its ERROR line
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)
 GAME = json.loads((HERE / 'game.json').read_text())
@@ -304,7 +305,7 @@ def build_info(inputs, work):
 def prepare_venv(work, logs):
     """<work>/venv with requirements.txt: the Python packages the scripts import."""
     venv = work / 'venv'
-    if not (venv / 'bin/python').exists():
+    if not work_env.usable(venv):
         say(f'creating the Python environment in {venv}')
         run([sys.executable, '-m', 'venv', '--clear', venv], logs / 'venv.log')
     run([venv / 'bin/python', '-m', 'pip', 'install', '-q', '-r', HERE / 'requirements.txt'], logs / 'pip.log')

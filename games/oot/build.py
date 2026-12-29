@@ -14,7 +14,7 @@ import time
 GAME=Path(__file__).resolve().parent
 if str(GAME.parents[1]) not in sys.path:sys.path.append(str(GAME.parents[1]))   # the repository root, after this folder
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)   # first here (#2045)
-from tools import app_info  # noqa: E402
+from tools import app_info, work_env  # noqa: E402
 from tools.port_app import adapter  # noqa: E402  a step that fails names its log (run_logged, run_to_log)
 VERSION='oot'
 TITLE='0400486024DEC000'
@@ -982,7 +982,7 @@ def tools_python(work,run):
     """<work>/venv's Python with requirements.txt, made when it is missing or broken (a Launcher moved away, the folder
     tidied up): an update makes it as the full build does, not only tells of it (the website's reports 401-403)."""
     py=work/'venv/bin/python'
-    if not py.exists():run([sys.executable,'-m','venv','--clear',work/'venv'],'python-environment',work)
+    if not work_env.usable(work/'venv'):run([sys.executable,'-m','venv','--clear',work/'venv'],'python-environment',work)
     dependencies=subprocess.run([py,'-c','import lz4.block,capstone,zbic'],capture_output=True)
     if dependencies.returncode:run([py,'-m','pip','install','-r',GAME/'requirements.txt'],'python-dependencies',work)
     return py

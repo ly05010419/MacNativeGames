@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 
-from tools import app_info, code_number, finder_marks, first_start
+from tools import app_info, app_strays, code_number, finder_marks, first_start
 from tools.app_seal import seal_problem
 
 REPO = Path(__file__).resolve().parents[2]
@@ -198,6 +198,7 @@ def install_app(stage, output, *, check=False, verify=None, remove=None):
         return 0
     if output.is_symlink() or not output.is_dir():
         raise ValueError(f'{output} is not an app folder: give the path of the app itself')
+    app_strays.move_out(output)   # what is not in the new app is deleted at the end, and those are not the app's
     replaced = output.with_name(f'{output.name}.replaced-{os.getpid()}')
     leftovers = [p for p in sorted(output.parent.glob(f'{glob.escape(output.name)}.replaced-*')) if p != replaced]
     if replaced.exists() or replaced.is_symlink():

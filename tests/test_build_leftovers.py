@@ -6,7 +6,9 @@ import importlib.util
 import io
 import json
 import os
+import plistlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,7 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import build_app  # noqa: E402
-from tools.port_app import adapter  # noqa: E402
+from tools import app_strays, work_env  # noqa: E402
+from tools.port_app import adapter, bundle  # noqa: E402
 
 
 def module(path, name):
@@ -62,6 +65,35 @@ class Environment(Temp):
         subprocess.run([*make, '--clear', self.work / 'venv'], check=True)
         self.assertEqual(subprocess.run([self.work / 'venv/bin/python', '-c', '']).returncode, 0)
 
+    def test_an_environment_without_pip_is_made_again(self):
+        """Reports 2114 and 2115: the disk was full while the environment was made; every later build of that work folder
+        ended at "No module named pip"."""
+        venv = self.work / 'venv'
+        self.assertFalse(work_env.usable(venv))
+        subprocess.run([sys.executable, '-m', 'venv', '--without-pip', venv], check=True)
+        self.assertTrue((venv / 'bin/python').exists())
+        self.assertFalse(work_env.usable(venv))
+        subprocess.run([sys.executable, '-m', 'venv', '--clear', venv], check=True)
+        self.assertTrue(work_env.usable(venv))
+        (venv / 'bin/python').unlink()
+        self.assertFalse(work_env.usable(venv))
+
+    def test_no_build_looks_at_the_python_alone(self):
+        """A build with a record of its own beside the packages (.packages, requirements.txt) writes it last, and makes the
+        environment again without it."""
+        listed = subprocess.run(['git', 'ls-files', 'build_app.py', 'games/*.py', 'tools/port_app/*.py'], cwd=ROOT, capture_output=True,
+                                text=True, check=True).stdout.split()
+        asked = 0
+        for name in listed:
+            lines = (ROOT / name).read_text(errors='replace').splitlines() if '/tests/' not in name else []
+            for n, line in enumerate(lines):
+                if re.search(r"'-m', ?'venv'", line):
+                    near = '\n'.join(lines[max(0, n - 4):n + 1])
+                    self.assertTrue('work_env.usable(' in near or 'marker.is_file()' in near or 'made.is_file()' in near
+                                    or 'stamp.is_file()' in near, f'{name}:{n + 1}')
+                    asked += 'work_env.usable(' in near
+        self.assertGreater(asked, 8)
+
     def test_every_build_makes_it_from_nothing(self):
         listed = subprocess.run(['git', 'ls-files', 'build_app.py', 'games/*.py'], cwd=ROOT, capture_output=True, text=True,
                                 check=True).stdout.split()
@@ -86,6 +118,54 @@ class Environment(Temp):
         for entry in ('def shader_steps(', "print('code mods: '"):
             near = source[source.index(entry) - 60:source.index(entry) + 900]
             self.assertIn('tools_python(work,run)', near, entry)
+
+
+@unittest.skipUnless(sys.platform == 'darwin', 'codesign')
+class FilesInTheApp(Temp):
+    """Report 2110: somebody's file beside the app's Contents, copied by the update; codesign refused the new app at the
+    last step, on every try."""
+    def app(self, name):
+        app = self.work / name
+        (app / 'Contents/MacOS').mkdir(parents=True)
+        shutil.copy('/usr/bin/true', app / 'Contents/MacOS/Game')
+        (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': 'Game', 'CFBundleIdentifier': 'test.game'}))
+        return app
+
+    def signed(self, app):
+        return subprocess.run(['codesign', '--force', '--sign', '-', app], capture_output=True, text=True)
+
+    def test_they_go_beside_the_app_and_it_can_be_signed(self):
+        app = self.app('Game.app')
+        self.assertIsNone(app_strays.move_out(app))
+        (app / '.DS_Store').write_text('')
+        self.assertEqual(self.signed(app).returncode, 0)
+        (app / 'notes.txt').write_text('mine')
+        (app / 'mods').mkdir()
+        self.assertIn('unsealed contents', self.signed(app).stderr)
+        said = []
+        folder = app_strays.move_out(app, said.append)
+        self.assertEqual(sorted(os.listdir(folder)), ['mods', 'notes.txt'])
+        self.assertEqual((folder / 'notes.txt').read_text(), 'mine')
+        self.assertIn('mods, notes.txt', said[0])
+        self.assertEqual(self.signed(app).returncode, 0)
+        (app / 'notes.txt').write_text('another')
+        self.assertNotEqual(app_strays.move_out(app, said.append), folder)
+        self.assertEqual((folder / 'notes.txt').read_text(), 'mine')
+
+    def test_no_install_deletes_them(self):
+        for name, install in (('Zelda.app', lambda new, out: build_app.install_app(new, out, verify=lambda app: True, remove=shutil.rmtree)),
+                              ('Port.app', lambda new, out: bundle.install_app(new, out, verify=lambda app: True, remove=shutil.rmtree))):
+            with self.subTest(name), mock.patch.object(bundle, '_ask'), contextlib.redirect_stdout(io.StringIO()):
+                out, new = self.app(name), self.app(name + '.new')
+                (out / 'notes.txt').write_text('mine')
+                install(new, out)
+                self.assertEqual(sorted(os.listdir(out)), ['Contents'])
+                self.assertEqual([p.read_text() for p in self.work.glob(f'{out.stem} - */notes.txt')], ['mine'])
+
+    def test_an_update_moves_them_before_it_copies_the_app(self):
+        source = (ROOT / 'update_runtime.py').read_text()
+        self.assertLess(source.index('app_strays.move_out(app)'), source.index('build_app.clone_app_except(app, tmp, skips)'))
+        self.assertLess(source.index('app_strays.move_out(app)'), source.index('build_app.copy_tree(app, tmp)'))
 
 
 class StoppedImport(Temp):

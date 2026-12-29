@@ -46,6 +46,7 @@ GAME_DIR = Path(__file__).resolve().parents[1]
 if str(GAME_DIR.parents[1]) not in sys.path:   # the repository root, after this folder's own modules
     sys.path.append(str(GAME_DIR.parents[1]))
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)
+from tools import work_env  # noqa: E402  whether the work folder's Python can be used
 from tools.failure_reason import failure_reason, last_lines  # noqa: E402  the last error of a failed step, on its ERROR line
 from tools.port_app.digests import Digests  # noqa: E402  the inputs' digests, read once while unchanged
 EXPECTED = json.loads((GAME_DIR / 'assets/expected-v1.0.0.json').read_text())
@@ -153,7 +154,7 @@ def pinned_deps(*names):
 def prepare_tools(work, python, logs):
     pinned_deps(*DEPS)
     venv = work / '.venv'
-    if not (venv / 'bin/python').exists():
+    if not work_env.usable(venv):
         say('1. Python environment for the build tools')
         run([python, '-m', 'venv', '--clear', venv], logs / 'venv.log')
     run([venv / 'bin/python', '-m', 'pip', 'install', '-q', '-r', GAME_DIR / 'requirements.txt'], logs / 'pip.log')
