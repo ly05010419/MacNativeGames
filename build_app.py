@@ -109,6 +109,9 @@ for _g in NS2.values():
 # The heap overlays of a Switch 2 game's larger canvases (scripts/make_output_res_overlay.py --version <v> <size>):
 # Bananza's 2K and 4K; the NS2 Edition's 4K only, its own heaps hold 2560x1440 (games/totk/runtime/tk2_canvas.h).
 NS2_OUTPUT_OVERLAYS = {'dkb': ('2560x1440', '3840x2160'), 'tk2': ('3840x2160',)}
+# Switch 2 games whose build ships RomFS patches (scripts/make_romfs_patches.py --version <v>): quick-menu capture
+# timing on Common.Product.140.Nin_Ounce_NVN2.blarc.zs and DmF_SY_GameOver.bfevfl.zs.
+NS2_ROMFS_PATCHES = ('tk2',)
 APPS['pkp'] = ('Pokémon Pokopia', 'org.macnativegames.pokopia', 'Pokopia')
 APPS['dkb'] = ('Donkey Kong Bananza', 'org.macnativegames.bananza', 'Bananza')
 APPS['tk2'] = ('Tears of the Kingdom NS2', 'org.macnativegames.totk2', 'TOTK2')   # its own app and data: never the Switch 1 app's
@@ -3704,6 +3707,10 @@ def main_ns2(args, dump):
         run([py, 'scripts/make_output_res_overlay.py', size, '--version', v,
              *(['--heapdef', str(heapdef)] if heapdef else [])],
             logs / f'output_res_overlay-{v}-{size}.log', cwd=tree, env=env)
+    if v in NS2_ROMFS_PATCHES:
+        say('2/4 data: RomFS overlays (quick-menu capture timing, game-over retry)')
+        run([py, 'scripts/make_romfs_patches.py', '--version', v],
+            logs / f'romfs_patches-{v}.log', cwd=tree, env=env)
     if mod:
         check_mod_overlays(tree, mod, v)
     # A .nup carries its game's own icon in its package table's meta block (TLV ICON, a JPEG, the picture a card image's

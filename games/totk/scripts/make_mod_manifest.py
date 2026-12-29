@@ -629,6 +629,23 @@ def changes_original(name, mod, romfs, index):
         return sha256_range(handle, 0, file.stat().st_size) != sha256_range(image, offset, size)
 
 
+def _prev_manifest_sha(mod, name):
+    """The merged output SHA-256 recorded for `name` in an existing mod/manifest.tsv, or None."""
+    path = mod/'manifest.tsv'
+    if not path.is_file():
+        return None
+    try:
+        for line in path.read_text().splitlines():
+            if not line or line.startswith('#'):
+                continue
+            parts = line.split('\t')
+            if len(parts) >= 3 and parts[0] == name:
+                return parts[2]
+    except OSError:
+        return None
+    return None
+
+
 def merge_build_patch(mod, name, romfs, index, folder, build_sha):
     """Apply the build's edit (make_romfs_patches.py) to the mod's copy of the UI archive `name` and write the result in its
     place; the mod's own file is kept as <name>.mod-original. False when the mod's file is the original (nothing to merge);
@@ -645,8 +662,8 @@ def merge_build_patch(mod, name, romfs, index, folder, build_sha):
         import compression.zstd as zstd   # Python 3.14
     except ImportError:
         raise ValueError(f'{name}: merging it with the build\'s patch needs Python 3.14 (compression.zstd)') from None
-    from make_romfs_patches import MEMBERS, common_archive, patch_capture, sarc_members
-    if name not in {common_archive(v) for v in VERSIONS}:
+    from make_romfs_patches import COMMON, common_archive, sarc_members
+    if name not in {common_archive(v) for v in COMMON}:
         raise ValueError(f'{name}: the build patches this file too, and only the UI archive Common.Product.<n> can be merged; '
                          'leave it out of the mod')
     build_raw = (folder/name).read_bytes()
@@ -660,30 +677,98 @@ def merge_build_patch(mod, name, romfs, index, folder, build_sha):
             raise ValueError(f'{name}: {error}') from None
     original, build = unpack(original_file(romfs, index, name)), unpack(build_raw)
     om, bm = sarc_members(original), sarc_members(build)
-    if any(original[slice(*om[k])] != build[slice(*bm[k])] for k in om if k not in MEMBERS) or om.keys() != bm.keys():
-        raise ValueError(f'{name}: the build\'s patch changes more than {", ".join(MEMBERS)}; this tool merges only those')
-    if target.is_file():   # the mod's own file, unless it is an earlier merge (it holds the build's edit) and the copy is kept
-        candidate = unpack(target.read_bytes()); cm = sarc_members(candidate)
-        if not kept.is_file() or not all(k in cm and candidate[slice(*cm[k])] == build[slice(*bm[k])] for k in MEMBERS):
-            target.replace(kept)
-    if not kept.is_file():
+    if om.keys() != bm.keys():
+        raise ValueError(f'{name}: the build\'s archive has a different member set than the RomFS original; can\'t be merged')
+    build_changed = [k for k in sorted(om) if original[slice(*om[k])] != build[slice(*bm[k])]]
+    if not build_changed:
+        raise ValueError(f'{name}: the build\'s patch changes no members')
+    for k in build_changed:
+        if bm[k][1] - bm[k][0] != om[k][1] - om[k][0]:
+            raise ValueError(f'{name}: the build\'s patch changes the size of {k}; only in-place edits can be merged')
+    # Identify the untouched mod archive without mutating target or .mod-original until the new merge validates:
+    # if .mod-original exists and target matches the previous manifest output (or already carries this build's edits),
+    # always re-merge from .mod-original so switching --aspect layouts never overwrites .mod-original.
+    save_kept = False
+    if target.is_file():
+        target_raw = target.read_bytes()
+        is_prev_merge = False
+        if kept.is_file():
+            prev_sha = _prev_manifest_sha(mod, name)
+            if prev_sha is not None:
+                is_prev_merge = hashlib.sha256(target_raw).hexdigest() == prev_sha
+            else:
+                candidate = unpack(target_raw); cm = sarc_members(candidate)
+                is_prev_merge = all(k in cm and candidate[slice(*cm[k])] == build[slice(*bm[k])] for k in build_changed)
+        if is_prev_merge:
+            source_raw = kept.read_bytes()
+        else:
+            source_raw = target_raw
+            save_kept = True
+    elif kept.is_file():
+        source_raw = kept.read_bytes()
+    else:
         raise ValueError(f'{name}: {kept.name} is missing, so the mod\'s own archive is unknown; copy the mod\'s file in again')
-    blarc = unpack(kept.read_bytes()); members = sarc_members(blarc)
-    # A mod made for another Switch port may carry the same capture edit already (TotK Recomp's UI mods do: their
-    # ShortCutBG / AutoBuilder animations are byte for byte the build's): nothing left to apply
-    if not all(k in members and blarc[slice(*members[k])] == build[slice(*bm[k])] for k in MEMBERS):
-        for k in MEMBERS:
-            if k not in members or blarc[slice(*members[k])] != original[slice(*om[k])]:
-                raise ValueError(f'{name}: the mod changes {k}, which the build patches too, so the two can\'t be merged')
-        patch_capture(blarc, members, 0.0)
-    for k in MEMBERS:
+    blarc = unpack(source_raw); members = sarc_members(blarc)
+    # 3-way member merge relative to stock `original`: carry every member the build patched (capture animations and any
+    # --aspect layout edits) onto the mod's archive when the mod kept stock bytes (or already carries the exact build
+    # bytes, e.g. TotK Recomp's UI mods), while rejecting any member that both the build and the mod modified differently.
+    for k in build_changed:
+        if k in members and blarc[slice(*members[k])] == build[slice(*bm[k])]:
+            continue
+        if k not in members or blarc[slice(*members[k])] != original[slice(*om[k])]:
+            raise ValueError(f'{name}: the mod changes {k}, which the build patches too, so the two can\'t be merged')
+        lo, hi = members[k]
+        blarc[lo:hi] = build[slice(*bm[k])]
+    for k in build_changed:
         if blarc[slice(*members[k])] != build[slice(*bm[k])]:
-            raise ValueError(f'{name}: after the edit, {k} differs from the build\'s (another capture frame?); not merged')
+            raise ValueError(f'{name}: after the edit, {k} differs from the build\'s; not merged')
     dictionary = zstd.get_frame_info(build_raw).dictionary_id
     data = zstd.compress(bytes(blarc), level=19, zstd_dict=dictionaries[dictionary]) if dictionary else zstd.compress(bytes(blarc), level=19)
     if unpack(data) != blarc:
         raise ValueError(f'{name}: the merged archive does not decompress to itself')
-    target.write_bytes(data)
+    import tempfile
+    tmp_fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f'.{target.name}.tmp.')
+    os.close(tmp_fd)
+    tmp = Path(tmp_name)
+    kept_tmp = None
+    kept_bak = None
+    kept_replaced = False
+    keep_bak_on_error = False
+    try:
+        tmp.write_bytes(data)
+        if save_kept:
+            kt_fd, kt_name = tempfile.mkstemp(dir=target.parent, prefix=f'.{kept.name}.tmp.')
+            os.close(kt_fd)
+            kept_tmp = Path(kt_name)
+            kept_tmp.write_bytes(source_raw)
+            if kept.is_file():
+                kb_fd, kb_name = tempfile.mkstemp(dir=target.parent, prefix=f'.{target.name}.orig-bak.')
+                os.close(kb_fd)
+                kept_bak = Path(kb_name)
+                kept_bak.write_bytes(kept.read_bytes())
+            kept_tmp.replace(kept)
+            kept_replaced = True
+        tmp.replace(target)
+    except BaseException as err:
+        if kept_replaced:
+            if kept_bak is not None and kept_bak.is_file():
+                try:
+                    kept_bak.replace(kept)
+                except OSError as restore_err:
+                    keep_bak_on_error = True
+                    raise OSError(
+                        f'{name}: target replace failed ({err}) and restoring {kept.name} failed ({restore_err}); '
+                        f'backup kept at {kept_bak}'
+                    ) from err
+            else:
+                kept.unlink(missing_ok=True)
+        raise
+    finally:
+        tmp.unlink(missing_ok=True)
+        if kept_tmp is not None:
+            kept_tmp.unlink(missing_ok=True)
+        if kept_bak is not None and not keep_bak_on_error:
+            kept_bak.unlink(missing_ok=True)
     return True
 
 
