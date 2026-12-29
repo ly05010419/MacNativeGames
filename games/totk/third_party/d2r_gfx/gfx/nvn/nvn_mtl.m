@@ -3537,6 +3537,9 @@ static int ub_skip(const char *key) {   // 本相要不要丢掉这个片元着�
 static _Atomic int g_hdr_frame_enabled;
 static _Atomic int g_hdr_shader_failed;
 static int g_hdr_draw_native;
+#ifdef GAME_TOTK2
+static _Atomic int g_easu_copy = -1;   // easu_copy_draw; -1: TOTK_EASU_COPY not read yet
+#endif
 static int g_hdr_draw_rgb_only;   /* the companion stands in for a format without alpha (R11G11B10F): Ad reads as one */
 static TotkHDRUniform g_hdr_frame_uniform;
 static float g_hdr_frame_peak=1;
@@ -4825,6 +4828,9 @@ void dm_gfx_set_flag(const char *name, int v) {
 #endif
     if (!strcmp(name, "occl_visible")) { atomic_store(&g_occl_vis, v); MLOG("[flag] occl_visible = %d", v); return; }
     if (!strcmp(name, "drvfill")) { atomic_store(&g_drvfill_on, v != 0); MLOG("[flag] drvfill = %d", v != 0); return; }
+#ifdef GAME_TOTK2
+    if (!strcmp(name, "easu_copy")) { atomic_store(&g_easu_copy, v != 0); MLOG("[flag] easu_copy = %d", v != 0); return; }   // easu_copy_draw
+#endif
     if (!strcmp(name, "readback_wait")) { atomic_store(&g_rb_wait, v != 0); MLOG("[flag] readback_wait = %d", v != 0); return; }
     if (!strcmp(name, "ubo_snapshot")) { (void)usnap_on(); atomic_store(&g_usnap_on, v != 0); MLOG("[flag] ubo_snapshot = %d", v != 0); return; }
     if (ssao_flag(name, v)) return;
@@ -20569,7 +20575,8 @@ static void mfxup_queue_residency(void) {   // the upscaler's own output texture
    This is controlled only by the manual picture mode, not by the window's output resolution.
    easu_site: the checks above for one draw. -1: not the upscale draw; 0: it is, with its source, the canvas, the region
    and the colour mode; 1..5: it is, but stays (1 target / 2 blend, mask, depth / 3 textures, size / 4 viewport, scissor /
-   5 constants; the first of each kind is logged). mfxup_dock and tup_dock (TOTK_MFX_TEMPORAL) both start from it. */
+   5 constants; the first of each kind is logged). A 3 with source and canvas set: the region has the canvas's own size.
+   mfxup_dock and tup_dock (TOTK_MFX_TEMPORAL) both start from it, and easu_copy_draw (TOTK_EASU_COPY). */
 #if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* Per-frame compose color domain tracker: distinguishes verified SDR compose (1.9.0 f7ee6fe1 / 1.6.0 d14b1c38 / NS2
    8df2e4b9; including BT.2446 over SDR game input) from native/cached HDR compose (NS2 e1031201, hdr_compose, or
@@ -20657,6 +20664,7 @@ static int easu_site(__unsafe_unretained NvShader *fs, id<MTLTexture> *src_out, 
              k[0], k[1], k[2], k[3], ow, oh, (unsigned long)cw, (unsigned long)ch, why ? "：常量不符，保留游戏自己的放大" : ""); } }
     // the scene's content, not its texture, must be smaller than the canvas: a reused scene texture can be allocated
     // larger than the content the game drew (dynamic resolution, a size changed while playing) (from PR #42)
+    if (!why && cw == dst.width && ch == dst.height) { *src_out = src; *dst_out = dst; }   // still refused (3) for MetalFX: nothing to upscale; easu_copy_draw takes a 3 with both set
     if (!why && (cw >= dst.width || ch >= dst.height)) why = 3;
     if (why) {
         static int told[6]; if (!told[why]++)   // the first refusal of each kind, with what was seen
@@ -20777,6 +20785,27 @@ static float g_mfx_hdr_white[3] = {1, 1, 1}, g_mfx_hdr_peak[3] = {1, 1, 1};   //
 #else
 #define MFXUP_COMPOSE(fs) TAA_COMPOSE(fs)
 #endif
+#ifdef GAME_TOTK2
+/* TOTK_EASU_COPY=1 / "flag easu_copy 1" (off by default; a choice of picture, not a free optimization): at the docked
+   canvas's own size (native 4K) the game's upscale draw 1afa0655 has nothing to upscale and only sharpens what FXAA / SMAA
+   left. This copies the picture texel for texel instead, with the shader's own limits: smoother edges, softer
+   textures, and about 0.5 ms less GPU time (M5 Pro). A smaller scene and HDR drawing keep the game's draw. */
+static int easu_copy_draw(__unsafe_unretained NvShader *fs) {
+    int on = atomic_load_explicit(&g_easu_copy, memory_order_relaxed);
+    if (on < 0) { const char *e = getenv("TOTK_EASU_COPY"); on = e && !strcmp(e, "1"); atomic_store(&g_easu_copy, on); }
+    if (!on || g_hdr_draw_native || strncmp(fs->key, "1afa0655ea0aabad", 16)) return 0;
+    id<MTLTexture> src = nil, dst = nil; NSUInteger cw = 0, ch = 0; int mode = 0;
+    if (easu_site(fs, &src, &dst, &cw, &ch, &mode) != 3 || !src || !dst || !fin_ps(dst.pixelFormat, FIN_COPY_EASU)) return 0;   // 3 with both set: the canvas's own size
+    rp_end(); blit_close(); rs_sync();
+    pt_mark(g_cb, 'E', nil);
+    if (!fin_pass(src, dst, FIN_COPY_EASU)) return 0;
+    oot_bar_foreign();
+    R.clear_c[0] = 0;   // the canvas is written in full: a clear still pending for it would wipe the picture when the UI opens the pass
+    if (MFX_CANVAS_FMT_OK(dst.pixelFormat)) g_mfx.last_c0 = R.rt.color[0]->serial;   // no replay pass opened for it: canvas_learn's candidate, as in tup_dock
+    static int once; if (!once++) MLOG("[easu] the scene has the canvas's size (%lux%lu): copied instead of the game's upscale draw", (unsigned long)dst.width, (unsigned long)dst.height);
+    return 1;
+}
+#endif
 static int mfxup_draw(NvProg *pr) {
     if (g_mfxup_src || g_mfxup_out) { g_mfxup_src = nil; g_mfxup_out = nil; } g_mfxup_sh = nil;   // TOTK: nil stores were two objc_release calls on every draw
     if (!pr) return 0;
@@ -20784,6 +20813,9 @@ static int mfxup_draw(NvProg *pr) {
     if (!fs) return 0;
     scene_size_note(fs);
     if (fin_draw(fs)) return 1;   // FXAA off: our pass writes its image before the reader (totk_finish.h)
+#ifdef GAME_TOTK2
+    if (easu_copy_draw(fs)) return 1;
+#endif
 #ifdef BOTW_FINISH
     botw_fin_before(fs);   // the canvas sharpened before the first draw after the scene that writes or reads it (botw_finish.h)
 #endif

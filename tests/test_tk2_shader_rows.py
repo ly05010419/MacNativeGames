@@ -195,6 +195,23 @@ class ComposeAndUpscale(unittest.TestCase):
                 got = {k: int(r) for line in lines for k, r, _ in [line.split()] if int(r) >= 0}
                 self.assertEqual(got, expected, f'{label}: easu_site mismatch')
 
+    def test_easu_copy_is_off_by_default_and_only_at_the_canvas_size(self):
+        """TOTK_EASU_COPY (2026-12-29): the game's upscale only sharpens at native 4K; the copy is softer, so it is a choice."""
+        fn = branch(MTL, 'static int easu_copy_draw(', '\n}\n')
+        self.assertIn('getenv("TOTK_EASU_COPY"); on = e && !strcmp(e, "1");', fn)
+        self.assertIn('if (!on || g_hdr_draw_native || strncmp(fs->key, "1afa0655ea0aabad", 16)) return 0;', fn)
+        self.assertIn('!= 3 || !src || !dst ||', fn)
+        self.assertLess(fn.index('fin_ps('), fn.index('rp_end();'))   # a pipeline that cannot be made keeps the game's draw
+        self.assertIn('if (!strcmp(name, "easu_copy")) { atomic_store(&g_easu_copy, v != 0);', MTL)
+        before = MTL[:MTL.index('static int easu_copy_draw(')]
+        self.assertEqual(before[before.rindex('\n#'):].split('\n')[1], '#ifdef GAME_TOTK2')
+        site = branch(MTL, 'static int easu_site(', '\nstatic int mfxup_dock(')
+        same = site.index('if (!why && cw == dst.width && ch == dst.height) { *src_out = src; *dst_out = dst; }')
+        self.assertLess(same, site.index('if (!why && (cw >= dst.width || ch >= dst.height)) why = 3;'))   # MetalFX still refuses it
+        draw = MTL[MTL.index('static int mfxup_draw(NvProg *pr) {'):]
+        self.assertLess(draw.index('if (fin_draw(fs)) return 1;'), draw.index('if (easu_copy_draw(fs)) return 1;'))   # FXAA / SMAA write its source first
+        self.assertIn('if (SHARP < 0.0) return float4(clamp(c.rgb, 0.0, 3.5), 1.0);', FIN)   # as 1afa0655 ends
+
     def test_diag_sites_are_totk_only_and_locked(self):
         self.assertEqual(len(re.findall(r'TOTK_DIAG_COMPOSE\(', MTL)), 3)
         self.assertNotIn('"0ac9a54938974396"', MTL)
