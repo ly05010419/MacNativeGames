@@ -75,6 +75,7 @@ static inline int ssao_ring_pick(const uint64_t fences[SSAO_C1_RING], int cur, u
     *evict_out = 1;
     return (cur + 1) % SSAO_C1_RING;
 }
+#ifdef NVN_SHADER_HAS_SSAO_RING
 static id<MTLBuffer> ssao_alloc_c1(NvShader *o, const float p[4]) {
     id<MTLBuffer> b = [g_dev newBufferWithLength:C1_DECL_SIZE options:MTLResourceStorageModeShared];
     if (!b) MDIE("ssao c1 缓冲分配失败");
@@ -119,6 +120,12 @@ static void ssao_c1_bind(NvShader *o, __unsafe_unretained id<MTLBuffer> *cb_out,
     o->ssao_gen[j] = gen; o->ssao_fence[j] = sub_fence; o->ssao_cur = j;
     *cb_out = o->ssao_ring[j]; *gpu_out = o->ssao_gpu[j];
 }
+#else
+static void ssao_put(NvShader *o) {   // fallback for symlinked graphics layers whose NvShader predates ssao_ring
+    float p[4]; ssao_snapshot(p, NULL);
+    memcpy((uint8_t *)o->c1buf.contents + o->c1off + 16u * (unsigned)o->ssao_slot, p, 16);
+}
+#endif
 
 /* "flag ssao_strength_pct | ssao_radius_pct | ssao_pairs <n>" (dm_gfx_set_flag): 1 when the name is one of them. */
 static int ssao_flag(const char *name, int v) {

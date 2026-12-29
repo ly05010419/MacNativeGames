@@ -8826,6 +8826,7 @@ static int shader_device_libs(void) {
 #endif
 }
 #include "nvn_pso4_fn.h"   // lib_fn: game functions noted for the Metal 4 pipeline archive (OOT, Mac)
+#define NVN_SHADER_HAS_SSAO_RING 1
 #include "totk_ssao.h"   // TOTK_SSAO=1 (Mac only, off by default): a tunable ambient occlusion
 #include "totk_fx.h"     // the settings panel's effect switches
 #if defined(GAME_NS2) && !TARGET_OS_IPHONE
