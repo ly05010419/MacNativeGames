@@ -143,7 +143,7 @@ static uint32_t aocup_overlay_slot(const Vol *v, uint64_t i) {
    SHA-256 column refers to conorig: (or "-"), so we verify each matching mod file's size and SHA-256 on disk and keep
    its filesystem identity (dev, ino, size, mtime) for open-time verification, while skipping protected NS2 files.
    Built into a local table and published onto v only after the entire manifest passes validation. */
-static void aocup_overlay_load(Vol *v) {
+static void overlay_load(Vol *v) {
     const char *dir = getenv("TOTK_ROMFS_MODS");
     if (!dir || !*dir || !strcmp(dir, "0")) return;
     char path[4096]; need(snprintf(path, sizeof path, "%s/manifest.tsv", dir) < (int)sizeof path, "aocup overlay path");
@@ -272,7 +272,7 @@ static void vol_load(Vol *v) {
     v->image_fd = open(path, O_RDONLY); need(v->image_fd >= 0, "add-on content image missing");
     verify_image(v, dir);
 #ifdef GAME_BOTW2
-    if (v->index == 3) aocup_overlay_load(v);
+    if (v->index == 3) overlay_load(v);
 #endif
     atomic_store_explicit(&v->loaded, 1, memory_order_release);
     pthread_mutex_unlock(&v->load_lock);

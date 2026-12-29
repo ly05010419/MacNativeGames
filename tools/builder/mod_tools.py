@@ -22,6 +22,7 @@ games/oot/scripts for Ocarina of Time (version oot, 2026-12-04; SCRIPTS), each l
   validation, so mods checked by older rules are checked again (controller_mods)."""
 from dataclasses import dataclass
 import hashlib
+import inspect
 import os
 from pathlib import Path
 import re
@@ -244,10 +245,17 @@ def verify_aocup(manifest_tool, app, version, required=True):
     return manifest_tool.read_index(idx_path, image_size=img_size), img_path
 
 
+def _call_read_index(manifest_tool, index_path, image_size=None):
+    params = inspect.signature(manifest_tool.read_index).parameters
+    if 'image_size' in params:
+        return manifest_tool.read_index(index_path, image_size=image_size)
+    return manifest_tool.read_index(index_path)
+
+
 def _read_volume_index(manifest_tool, index_path):
     img = index_path.with_name('romfs.bin')
     img_size = img.stat().st_size if img.is_file() else None
-    return manifest_tool.read_index(index_path, image_size=img_size)
+    return _call_read_index(manifest_tool, index_path, image_size=img_size)
 
 
 def _read_aocup_index(manifest_tool, app, version):
