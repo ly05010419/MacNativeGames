@@ -1174,16 +1174,25 @@ static void run_regression_r6_p2_and_modes(void) {
     need(s4[0] == R_BAD_STATE, "R6b SignalToAddress mismatch must return R_BAD_STATE");
 }
 
-/* R8 (PR #2680 R1 P1-1): Running core owner lowers priority (0x0D SetThreadPriority) while a higher-priority
-   waiter is parked on that core (external demotion, self-demotion without subsequent SVCs, and PI loss when
-   a blocked lock waiter lowers priority). */
+/* R8 (PR #2680 R1/R2): Running core owner lowers priority (0x0D SetThreadPriority) while a higher-priority
+   waiter is parked on that core (external demotion, self-demotion without subsequent SVCs, PI loss when
+   a blocked lock waiter lowers priority, cross-core external demotion while caller itself yields, and
+   non-AP mode TLR preemption-disabled self-demotion triggering SVC 0x36). */
 static struct {
     _Atomic int holder_up;
+    _Atomic int caller_up;
     _Atomic int go;
     _Atomic int stop;
+    _Atomic int release_w2;
     _Atomic int abort_spin;
     _Atomic int waiter_ran;
+    _Atomic int wait2_ran;
     _Atomic int ran_before_ret;
+    _Atomic int irq_flag_seen;
+    _Atomic int ran_during_disabled;
+    _Atomic int ran_after_0x36;
+    _Atomic uint32_t target_handle;
+    _Atomic uint64_t caller_rc;
     uint32_t mu;
     _Atomic int owner_locked;
     _Atomic int lock_waiter_done;
@@ -1194,6 +1203,67 @@ static void r8_svc_holder(void *arg) {
     atomic_store_explicit(&r8.holder_up, 1, memory_order_release);
     while (!atomic_load_explicit(&r8.stop, memory_order_acquire)) (void)cur_vcore();
 }
+static void r8_preempt_spin_holder(void *arg) {
+    (void)arg;
+    thr_t *self = me_or_null();
+    need(self != NULL, "R8d missing self thr_t");
+    atomic_store_explicit(&r8.holder_up, 1, memory_order_release);
+    while (!atomic_load_explicit(&r8.stop, memory_order_acquire) &&
+           !__atomic_load_n(&self->preempt, __ATOMIC_ACQUIRE)) {
+        __asm__ volatile("yield");
+    }
+    while (!atomic_load_explicit(&r8.stop, memory_order_acquire)) (void)cur_vcore();
+}
+static void r8_cross_core_caller(void *arg) {
+    (void)arg;
+    atomic_store_explicit(&r8.caller_up, 1, memory_order_release);
+    while (!atomic_load_explicit(&r8.go, memory_order_acquire)) __asm__ volatile("yield");
+    /* Call svc_thread(0x0D) directly (without pre-SVC runtime_core_checkpoint) to deterministically hit the
+       race window where a higher-priority waiter arrived on our own core just before 0x0D acquires G. */
+    uint64_t p[31] = {atomic_load_explicit(&r8.target_handle, memory_order_acquire), 55};
+    need(svc_thread(0x0D, p) == 1, "R8d svc_thread(0x0D) dispatch");
+    atomic_store_explicit(&r8.caller_rc, p[0], memory_order_release);
+}
+static void r8_core2_waiter(void *arg) {
+    (void)arg;
+    need(cur_vcore() == 2, "R8d core-2 waiter expected core 2");
+    atomic_store_explicit(&r8.wait2_ran, 1, memory_order_release);
+    while (!atomic_load_explicit(&r8.release_w2, memory_order_acquire)) (void)cur_vcore();
+}
+#ifndef GAME_BOTW
+static void r8_tlr_self_demote_holder(void *arg) {
+    (void)arg;
+    uint16_t fake_tlr[0x104 / 2];
+    memset(fake_tlr, 0, sizeof fake_tlr);
+    thr_t *self = me_or_null();
+    need(self != NULL, "R8e missing self thr_t");
+    __atomic_store_n(&self->tlr16, fake_tlr, __ATOMIC_RELEASE);
+    atomic_store_explicit(&r8.holder_up, 1, memory_order_release);
+    while (!atomic_load_explicit(&r8.go, memory_order_acquire)) __asm__ volatile("yield");
+    fake_tlr[0x100 / 2] = 1;
+    fake_tlr[0x102 / 2] = 0;
+    uint64_t p[31] = {H_CUR_THREAD, 55};
+    ksvc(0x0D, p);
+    need(p[0] == 0, "R8e self SetThreadPriority failed");
+    atomic_store_explicit(&r8.ran_during_disabled, atomic_load_explicit(&r8.waiter_ran, memory_order_acquire), memory_order_release);
+    /* Exit TLR preemption-disabled section: guest SDK calls SVC 0x36 only when interrupt_flag (+0x102) is set. */
+    fake_tlr[0x100 / 2] = 0;
+    uint16_t irq = fake_tlr[0x102 / 2];
+    atomic_store_explicit(&r8.irq_flag_seen, (int)irq, memory_order_release);
+    if (irq) {
+        runtime_core_checkpoint();
+        fake_tlr[0x102 / 2] = 0;
+    }
+    atomic_store_explicit(&r8.ran_after_0x36, atomic_load_explicit(&r8.waiter_ran, memory_order_acquire), memory_order_release);
+    while (!atomic_load_explicit(&r8.waiter_ran, memory_order_acquire) &&
+           !atomic_load_explicit(&r8.abort_spin, memory_order_acquire)) {
+        __asm__ volatile("yield");
+    }
+    pthread_mutex_lock(&G);
+    __atomic_store_n(&self->tlr16, NULL, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&G);
+}
+#endif
 static void r8_self_demote_holder(void *arg) {
     (void)arg;
     atomic_store_explicit(&r8.holder_up, 1, memory_order_release);
@@ -1292,26 +1362,78 @@ static void run_regression_r8_subcases(int test_pi) {
 
 static void run_regression_r8_owner_prio_drop(void) {
     run_regression_r8_subcases(1);
+
+    /* 8d (PR #2680 R2 P1-1): Cross-core external demotion (t != me) while caller `me` itself is beaten
+       on its own core (core 2) and self-yields in 0x0D -> target `t` on core 1 MUST still be rechecked! */
+    memset(&r8, 0, sizeof r8);
+    gthread_t tt, tw1, tc, tw2;
+    gthread_spawn(&tt, r8_preempt_spin_holder, NULL, 44, 1, 1ull << 1);
+    need(wait_flag_300ms(&r8.holder_up), "R8d target holder_up timeout");
+    gthread_spawn(&tw1, r8_core_waiter, NULL, 48, 1, 1ull << 1);
+    wait_until_cqueued(tw1.handle, 2);
+    atomic_store_explicit(&r8.target_handle, tt.handle, memory_order_release);
+    gthread_spawn(&tc, r8_cross_core_caller, NULL, 44, 2, 1ull << 2);
+    need(wait_flag_300ms(&r8.caller_up), "R8d caller_up timeout");
+    gthread_spawn(&tw2, r8_core2_waiter, NULL, 30, 2, 1ull << 2);
+    wait_until_cqueued(tw2.handle, -1);
+    atomic_store_explicit(&r8.go, 1, memory_order_release);
+    int ok2 = wait_flag_300ms(&r8.wait2_ran);
+    int ok1 = wait_flag_300ms(&r8.waiter_ran);
+    atomic_store_explicit(&r8.release_w2, 1, memory_order_release);
+    atomic_store_explicit(&r8.stop, 1, memory_order_release);
+    need(ok2, "R8d caller did not self-yield core 2 to higher-prio waiter");
+    need(ok1, "R8d cross-core target on core 1 was not rechecked when caller self-yielded in 0x0D");
+    gthread_join(&tw1);
+    gthread_join(&tw2);
+    gthread_join(&tc);
+    gthread_join(&tt);
+    need(atomic_load(&r8.caller_rc) == 0, "R8d caller SetThreadPriority returned non-zero");
+
 #ifndef GAME_BOTW
-    /* Also verify the iOS / TOTK_ASYNC_PREEMPT=0 non-AP raw-priority path on 8a and 8b. */
+    /* Also verify the iOS / TOTK_ASYNC_PREEMPT=0 non-AP raw-priority path on 8a, 8b, and 8e (TLR 0x36). */
     pthread_mutex_lock(&G);
     int saved_ap = totk_ap_on();
     g_totk_ap = 0;
     pthread_mutex_unlock(&G);
     run_regression_r8_subcases(0);
+
+    /* 8e (PR #2680 R2 P1-2): Non-AP mode with TLR preemption disabled (tlr16[0x100/2] == 1): self-demotion
+       must still set tlr16[0x102/2] = 1 without sending SIGUSR2 so exiting the critical section triggers SVC 0x36. */
+    memset(&r8, 0, sizeof r8);
     pthread_mutex_lock(&G);
+    uint64_t kicks_before = g_ap_kicks;
+    pthread_mutex_unlock(&G);
+    gthread_t th_tlr, tw_tlr;
+    gthread_spawn(&th_tlr, r8_tlr_self_demote_holder, NULL, 44, 1, 1ull << 1);
+    need(wait_flag_300ms(&r8.holder_up), "R8e holder_up timeout");
+    gthread_spawn(&tw_tlr, r8_core_waiter, NULL, 48, 1, 1ull << 1);
+    wait_until_cqueued(tw_tlr.handle, 2);
+    atomic_store_explicit(&r8.go, 1, memory_order_release);
+    int ok_tlr = wait_flag_300ms(&r8.waiter_ran);
+    if (!ok_tlr) atomic_store_explicit(&r8.abort_spin, 1, memory_order_release);
+    gthread_join(&th_tlr);
+    gthread_join(&tw_tlr);
+    pthread_mutex_lock(&G);
+    uint64_t kicks_after = g_ap_kicks;
     g_totk_ap = saved_ap;
     pthread_mutex_unlock(&G);
+    need(ok_tlr, "R8e non-AP TLR preemption-disabled self-demotion did not wake waiter via SVC 0x36");
+    need(atomic_load(&r8.ran_during_disabled) == 0, "R8e waiter preempted owner while TLR disable_count was set");
+    need(atomic_load(&r8.irq_flag_seen) == 1, "R8e TLR interrupt_flag (+0x102) was not set in non-AP mode");
+    need(atomic_load(&r8.ran_after_0x36) == 1, "R8e SVC 0x36 checkpoint did not hand core 1 to waiter");
+    need(kicks_after == kicks_before, "R8e non-AP path must not send SIGUSR2");
 #endif
 }
 
-/* R9 (PR #2680 R1 P1-2): Running core owner changes affinity mask (0x0F SetThreadCoreMask), freeing its core
+/* R9 (PR #2680 R1/R2): Running core owner changes affinity mask (0x0F SetThreadCoreMask), freeing its core
    for blocked waiters via migration to an idle core (self and external, respecting waiter priority over LIFO
-   queue order) or preemption off a disallowed core when t != cur(). */
+   queue order) or preemption off a disallowed core when t != cur() (including retry by lower-priority waiters
+   when the initial kick signal is filtered by the host-call filter). */
 static struct {
     _Atomic int holder_up;
     _Atomic int busy2_up;
     _Atomic int go;
+    _Atomic int leave_host;
     _Atomic int stop;
     _Atomic int stop_busy2;
     _Atomic int abort_spin;
@@ -1320,6 +1442,9 @@ static struct {
     _Atomic int hi_order;
     _Atomic int lo_order;
     _Atomic int holder_after_core;
+    _Atomic int retry_sig_seen;
+    _Atomic uint64_t ref_base;
+    volatile uintptr_t fake_hle_slot;
 } r9;
 
 static void r9_self_expand_holder(void *arg) {
@@ -1345,6 +1470,38 @@ static void r9_pure_spin_holder(void *arg) {
 static void r9_svc_holder(void *arg) {
     (void)arg;
     atomic_store_explicit(&r9.holder_up, 1, memory_order_release);
+    while (!atomic_load_explicit(&r9.stop, memory_order_acquire)) (void)cur_vcore();
+    atomic_store_explicit(&r9.holder_after_core, cur_vcore(), memory_order_release);
+}
+static uint64_t r9_read_refused(void) {
+#ifdef GAME_BOTW
+    return atomic_load_explicit(&g_preempt_refused, memory_order_acquire);
+#else
+    return __atomic_load_n(&g_ap_refused, __ATOMIC_ACQUIRE);
+#endif
+}
+static void r9_filtered_owner(void *arg) {
+    (void)arg;
+    thr_t *self = me_or_null();
+    need(self != NULL, "R9d missing self thr_t");
+    __atomic_store_n(&r9.fake_hle_slot, 0, __ATOMIC_RELEASE); /* simulate owner currently inside a host function so first kick is filtered */
+    __atomic_store_n(&self->hle_slot, &r9.fake_hle_slot, __ATOMIC_RELEASE);
+    atomic_store_explicit(&r9.holder_up, 1, memory_order_release);
+    while (!atomic_load_explicit(&r9.leave_host, memory_order_acquire) &&
+           !atomic_load_explicit(&r9.abort_spin, memory_order_acquire)) {
+        __asm__ volatile("yield");
+    }
+    /* Leave simulated host function back to pure guest code (no SVCs): lower-priority waiter's 1 ms retry
+       timer must now send SIGUSR2 and deliver it to our preemption handler. */
+    __atomic_store_n(&r9.fake_hle_slot, 1, __ATOMIC_RELEASE);
+    uint64_t ref0 = atomic_load_explicit(&r9.ref_base, memory_order_acquire);
+    while (r9_read_refused() <= ref0 && !atomic_load_explicit(&r9.abort_spin, memory_order_acquire)) {
+        __asm__ volatile("yield");
+    }
+    if (r9_read_refused() > ref0) atomic_store_explicit(&r9.retry_sig_seen, 1, memory_order_release);
+    pthread_mutex_lock(&G);
+    __atomic_store_n(&self->hle_slot, NULL, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&G);
     while (!atomic_load_explicit(&r9.stop, memory_order_acquire)) (void)cur_vcore();
     atomic_store_explicit(&r9.holder_after_core, cur_vcore(), memory_order_release);
 }
@@ -1432,6 +1589,69 @@ static void run_regression_r9_owner_mask_change(void) {
     gthread_join(&tb2);
     gthread_join(&th);
     need(atomic_load(&r9.holder_after_core) == 2, "R9c owner expected virtual core 2 after vacating disallowed core 1");
+
+    /* 9d (PR #2680 R2 P1-3): External disjoint SetThreadCoreMask onto busy core 2 while owner is in a host
+       call (first signal filtered) and core 1 has only a lower-priority waiter (prio 50 vs owner prio 30).
+       The waiter MUST be woken onto its 1 ms retry timer, resend SIGUSR2 once the owner leaves the host
+       call, and acquire core 1 without starving. */
+    memset(&r9, 0, sizeof r9);
+    gthread_spawn(&tb2, r9_busy_core2, NULL, 30, 2, 1ull << 2);
+    need(wait_flag_300ms(&r9.busy2_up), "R9d busy2_up timeout");
+    gthread_spawn(&th, r9_filtered_owner, NULL, 30, 1, 1ull << 1);
+    need(wait_flag_300ms(&r9.holder_up), "R9d holder_up timeout");
+    gthread_spawn(&tw, r9_waiter_one, NULL, 50, 1, 1ull << 1);
+    wait_until_cqueued(tw.handle, 2);
+    pthread_mutex_lock(&G);
+#ifdef GAME_BOTW
+    int ap_enabled = async_preempt_on();
+    uint64_t skip0 = g_kick_skip_host, kicks0 = g_preempt_kicks;
+#else
+    int ap_enabled = totk_ap_on();
+    uint64_t skip0 = g_ap_skip_host, kicks0 = g_ap_kicks;
+#endif
+    pthread_mutex_unlock(&G);
+    uint64_t ref0 = r9_read_refused();
+    atomic_store_explicit(&r9.ref_base, ref0, memory_order_release);
+    uint64_t md2[31] = {th.handle, 2, 1ull << 2};
+    ksvc(0x0F, md2);
+    need(md2[0] == 0, "R9d external disjoint SetThreadCoreMask failed");
+    if (ap_enabled) {
+        pthread_mutex_lock(&G);
+#ifdef GAME_BOTW
+        uint64_t skip1 = g_kick_skip_host, kicks1 = g_preempt_kicks;
+#else
+        uint64_t skip1 = g_ap_skip_host, kicks1 = g_ap_kicks;
+#endif
+        pthread_mutex_unlock(&G);
+        need(skip1 > skip0, "R9d initial kick was not filtered by host-call filter");
+        need(kicks1 == kicks0, "R9d filtered initial kick unexpectedly sent SIGUSR2");
+        atomic_store_explicit(&r9.leave_host, 1, memory_order_release);
+        int ok_sig = wait_flag_300ms(&r9.retry_sig_seen);
+        ok = ok_sig && wait_flag_300ms(&r9.waiter_ran);
+        if (!ok) atomic_store_explicit(&r9.abort_spin, 1, memory_order_release);
+        atomic_store_explicit(&r9.stop_busy2, 1, memory_order_release);
+        atomic_store_explicit(&r9.stop, 1, memory_order_release);
+        gthread_join(&tw);
+        gthread_join(&tb2);
+        gthread_join(&th);
+        pthread_mutex_lock(&G);
+#ifdef GAME_BOTW
+        uint64_t kicks2 = g_preempt_kicks;
+#else
+        uint64_t kicks2 = g_ap_kicks;
+#endif
+        pthread_mutex_unlock(&G);
+        need(ok_sig && kicks2 > kicks0, "R9d lower-priority waiter did not retry SIGUSR2 after initial filtered kick");
+        need(ok, "R9d lower-priority waiter starved after disjoint SetThreadCoreMask with filtered initial signal");
+        need(atomic_load(&r9.holder_after_core) == 2, "R9d owner expected virtual core 2 after vacating core 1");
+    } else {
+        atomic_store_explicit(&r9.abort_spin, 1, memory_order_release);
+        atomic_store_explicit(&r9.stop_busy2, 1, memory_order_release);
+        atomic_store_explicit(&r9.stop, 1, memory_order_release);
+        gthread_join(&tw);
+        gthread_join(&tb2);
+        gthread_join(&th);
+    }
 }
 #endif
 

@@ -3,8 +3,9 @@
 Exercises condvars (0x1C/0x1D), mutexes (0x1A/0x1B), address arbiters (0x34/0x35 types 0/1/2 + timeout races),
 yield storms with lower-priority waiters (0x0B), multi-event WaitSynchronization/CancelSynchronization
 (0x18/0x11/0x19 including >4 handles and INT64_MAX timeout), priority preemption (including running core owner
-priority demotion and PI drop via 0x0D), priority inheritance, core migration (including running core owner mask
-expansion and disjoint mask migration via 0x0F), >64 wake overflow fallback, diagnostic G-unlock races, and live
+priority demotion, PI drop, cross-core demotion with caller self-yield, and non-AP TLR 0x36 via 0x0D), priority
+inheritance, core migration (including running core owner mask expansion, disjoint mask migration, and filtered-kick
+lower-priority waiter retry via 0x0F), >64 wake overflow fallback, diagnostic G-unlock races, and live
 1->0 / 0->1 flag sched_opt toggles.
 
 Run `python3 tests/test_sched_contention.py --bench` for a 4-round ABBA (0, 1, 1, 0) timing benchmark;

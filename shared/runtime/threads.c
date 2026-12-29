@@ -2205,13 +2205,14 @@ static void note_host_slot(thr_t *t) {   // the calling thread, once its slots a
     uintptr_t tp; __asm__ volatile("mrs %0, tpidrro_el0" : "=r"(tp));
     __atomic_store_n(&t->hle_slot, (volatile uintptr_t *)(tp + runtime_hle_tsd_off), __ATOMIC_RELEASE);
 }
-static int core_kick(thr_t *t) {   // holding G, t waiting: mark (and signal) the owners t may preempt; returns how many
+static int core_kick(thr_t *t) {   // holding G, t waiting: mark (and signal) the owners t may preempt (or on a disallowed core); returns how many
     int n = 0; uint64_t now = now_ns();
+    thr_t *me = me_or_null();
     for (int i = 0; i < NCORE; i++) {
         thr_t *o = g_core_owner[i];
-        if (!o || !core_allowed(t, i) || !core_beats(t, o, now)) continue;
+        if (!o || !core_allowed(t, i) || (core_allowed(o, i) && !core_beats(t, o, now))) continue;
         __atomic_store_n(&o->preempt, 1, __ATOMIC_RELEASE); n++;
-        if (!async_preempt_on()) continue;
+        if (!async_preempt_on() || o == me) continue;
         if (kick_filter_on()) {
             volatile uintptr_t *slot = __atomic_load_n(&o->hle_slot, __ATOMIC_ACQUIRE);
             if (slot && !*slot) { g_kick_skip_host++; continue; }
@@ -2344,19 +2345,23 @@ static void totk_note_self(thr_t *t) {   // the calling thread, once its slots a
     if (t->hle_slot || !runtime_hle_tsd_off) return;
     void *tlr = pthread_getspecific(runtime_keys[2]); if (!tlr) return;
     uintptr_t tp; __asm__ volatile("mrs %0, tpidrro_el0" : "=r"(tp));
-    t->tlr16 = tlr; __atomic_store_n(&t->hle_slot, (volatile uintptr_t *)(tp + runtime_hle_tsd_off), __ATOMIC_RELEASE);
+    __atomic_store_n(&t->tlr16, (volatile uint16_t *)tlr, __ATOMIC_RELEASE);
+    __atomic_store_n(&t->hle_slot, (volatile uintptr_t *)(tp + runtime_hle_tsd_off), __ATOMIC_RELEASE);
 }
-static int totk_kick(thr_t *t) {   // holding G, t waiting: mark (and signal) the owners t beats; returns how many
+static int totk_kick(thr_t *t) {   // holding G, t waiting: mark (and signal) the owners t beats (or on a disallowed core); returns how many
     int n = 0; uint64_t now = 0;
+    int ap = totk_ap_on();
+    thr_t *me = me_or_null();
     for (int i = 0; i < NCORE; i++) {
         thr_t *o = g_core_owner[i];
         if (!o || !core_allowed(t, i)) continue;
-        if (totk_ap_on() ? eff_prio(o) <= eff_prio(t) : o->prio <= t->prio) continue;   // off: the raw priorities, exactly as before
+        if (core_allowed(o, i) && (ap ? eff_prio(o) <= eff_prio(t) : o->prio <= t->prio)) continue;   // off: the raw priorities, exactly as before
         __atomic_store_n(&o->preempt, 1, __ATOMIC_RELEASE); n++;
-        if (!totk_ap_on()) continue;
+        volatile uint16_t *tlr = __atomic_load_n(&o->tlr16, __ATOMIC_ACQUIRE);
+        if (tlr && tlr[0x100 / 2]) { tlr[0x102 / 2] = 1; if (ap) g_ap_skip_disabled++; continue; }   // preemption disabled: SVC 0x36 switches (even when AP is off)
+        if (!ap || o == me) continue;
         volatile uintptr_t *slot = __atomic_load_n(&o->hle_slot, __ATOMIC_ACQUIRE);
         if (slot && !*slot) { g_ap_skip_host++; continue; }   // in a host function: marked, it yields at its next SVC
-        if (slot && o->tlr16 && o->tlr16[0x100 / 2]) { o->tlr16[0x102 / 2] = 1; g_ap_skip_disabled++; continue; }   // preemption disabled: SVC 0x36 switches
         if (!now) now = now_ns();
         if (o->ap_sig_ns && now - o->ap_sig_ns < AP_RESIGNAL_NS) { g_ap_skip_recent++; continue; }
         if (!pthread_kill(o->pt, SIGUSR2)) { g_ap_kicks++; o->ap_sig_ns = now; }
@@ -2481,7 +2486,7 @@ static void core_owner_recheck(thr_t *o) {
     uint64_t now = now_ns();
     thr_t *b = NULL; int bpri = 0, bst = 0;
     for (thr_t *w = g_core_wait; w; w = w->cnext) {
-        if (!core_allowed(w, c) || !core_beats(w, o, now)) continue;
+        if (!core_allowed(w, c) || (allowed && !core_beats(w, o, now))) continue;
         int st = starved(w, now), pr = eff_prio(w);
         if (!b || st > bst || (st == bst && (pr < bpri || (pr == bpri && w->cseq < b->cseq)))) {
             b = w; bpri = pr; bst = st;
@@ -2496,7 +2501,7 @@ static void core_owner_recheck(thr_t *o) {
     }
     if (!allowed) {
         __atomic_store_n(&o->preempt, 1, __ATOMIC_RELEASE);
-        if (async_preempt_on()) {
+        if (async_preempt_on() && o != me_or_null()) {
             int send = 1;
             if (kick_filter_on()) {
                 volatile uintptr_t *slot = __atomic_load_n(&o->hle_slot, __ATOMIC_ACQUIRE);
@@ -2517,7 +2522,7 @@ static void core_owner_recheck(thr_t *o) {
     for (thr_t *w = g_core_wait; w; w = w->cnext) {
         if (!core_allowed(w, c)) continue;
         int pr = ap ? eff_prio(w) : w->prio;
-        if (pr >= op) continue;
+        if (allowed && pr >= op) continue;
         if (!b || pr < bpri || (pr == bpri && w->cseq < b->cseq)) { b = w; bpri = pr; }
     }
     if (b) {
@@ -2530,10 +2535,13 @@ static void core_owner_recheck(thr_t *o) {
     }
     if (!allowed) {
         __atomic_store_n(&o->preempt, 1, __ATOMIC_RELEASE);
-        if (ap) {
+        volatile uint16_t *tlr = __atomic_load_n(&o->tlr16, __ATOMIC_ACQUIRE);
+        if (tlr && tlr[0x100 / 2]) {
+            tlr[0x102 / 2] = 1;
+            if (ap) g_ap_skip_disabled++;
+        } else if (ap && o != me_or_null()) {
             volatile uintptr_t *slot = __atomic_load_n(&o->hle_slot, __ATOMIC_ACQUIRE);
             if (slot && !*slot) g_ap_skip_host++;
-            else if (slot && o->tlr16 && o->tlr16[0x100 / 2]) { o->tlr16[0x102 / 2] = 1; g_ap_skip_disabled++; }
             else {
                 uint64_t now = now_ns();
                 if (o->ap_sig_ns && now - o->ap_sig_ns < AP_RESIGNAL_NS) g_ap_skip_recent++;
@@ -2557,7 +2565,8 @@ static void pi_recheck_owner(uint64_t addr) {
     for (int c = 0; c < NCORE; c++) {
         thr_t *o = g_core_owner[c];
         if (o && o->handle == owner_h) {
-            if (o != me || (o->tlr16 && o->tlr16[0x100 / 2])) core_owner_recheck(o);
+            volatile uint16_t *tlr = __atomic_load_n(&o->tlr16, __ATOMIC_ACQUIRE);
+            if (o != me || (tlr && tlr[0x100 / 2])) core_owner_recheck(o);
             break;
         }
     }
@@ -2928,7 +2937,7 @@ static void preempt_signal(int sig, siginfo_t *si, void *context) {
     (void)sig; (void)si;
     thr_t *t = me_or_null();
     if (t) __atomic_store_n(&t->ap_sig_ns, 0, __ATOMIC_RELEASE);   // handled: core_kick may signal it again
-    if (!t || !__atomic_load_n(&t->preempt, __ATOMIC_ACQUIRE) || t->cur_core < 0) return;
+    if (!t || !__atomic_load_n(&t->preempt, __ATOMIC_ACQUIRE) || __atomic_load_n(&t->cur_core, __ATOMIC_ACQUIRE) < 0) return;
     uint64_t pc = (uint64_t)((ucontext_t *)context)->uc_mcontext->__ss.__pc;
     uintptr_t tp; __asm__ volatile("mrs %0, tpidrro_el0" : "=r"(tp));
     if (!runtime_hle_tsd_off || !*(volatile uintptr_t *)(tp + runtime_hle_tsd_off) || !runtime_guest_code_pc(pc)) {
@@ -3199,7 +3208,8 @@ void runtime_core_checkpoint(void) {
     if (t && !t->hle_slot) totk_note_self(t);   // once, at its first SVC (its slots are set by then)
     if (!t || !__atomic_load_n(&t->preempt, __ATOMIC_ACQUIRE)) return;
 #ifdef SCHED_OPT_SUPPORTED
-    if (sched_opt_on() && t->tlr16 && t->tlr16[0x100 / 2]) { t->tlr16[0x102 / 2] = 1; return; }   // preemption disabled: SVC 0x36 switches
+    volatile uint16_t *tlr = __atomic_load_n(&t->tlr16, __ATOMIC_ACQUIRE);
+    if (sched_opt_on() && tlr && tlr[0x100 / 2]) { tlr[0x102 / 2] = 1; return; }   // preemption disabled: SVC 0x36 switches
     wake_batch_t wb = {0}, *prev_wb = g_wb_cur;
     pthread_mutex_lock(&G);
     g_wb_cur = &wb;
@@ -3222,7 +3232,11 @@ void runtime_core_checkpoint(void) {
 #endif
 #endif
 }
-int runtime_current_core(void) { thr_t *t = me_or_null(); return t ? (t->cur_core >= 0 ? t->cur_core : t->core) : -1; }
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+int runtime_current_core(void) { thr_t *t = me_or_null(); if (!t) return -1; int c = atomic_load_explicit(&t->cur_core, memory_order_acquire); return c >= 0 ? c : t->core; }
+#else
+int runtime_current_core(void) { thr_t *t = me_or_null(); if (!t) return -1; int c = __atomic_load_n(&t->cur_core, __ATOMIC_ACQUIRE); return c >= 0 ? c : t->core; }
+#endif
 
 static int64_t block(thr_t *t,int kind,int64_t ns) {
     if (ns == 0) return block_inner(t, kind, ns);
@@ -8773,13 +8787,15 @@ int svc_thread(int num, uint64_t *regs) {
             if (t->cqueued) core_waiter_recheck(t);
             if (t->wkind == 1 && t->waddr) pi_recheck_owner(t->waddr);
             thr_t *me = me_or_null();
-            if (me && me->cur_core >= 0 && !(me->tlr16 && me->tlr16[0x100 / 2]) && core_owner_beaten(me)) {
+            if (t != me && t->cur_core >= 0) core_owner_recheck(t);
+            volatile uint16_t *me_tlr = me ? __atomic_load_n(&me->tlr16, __ATOMIC_ACQUIRE) : NULL;
+            if (me && me->cur_core >= 0 && !(me_tlr && me_tlr[0x100 / 2]) && core_owner_beaten(me)) {
                 regs[0] = 0;
                 core_put(me);
                 core_take_and_unlock(me, &wb, prev_wb);
                 return 1;
             }
-            if (t->cur_core >= 0) core_owner_recheck(t);
+            if (t == me && t->cur_core >= 0) core_owner_recheck(t);
         }
         regs[0] = t ? 0 : R_BAD_HANDLE;
         g_wb_cur = prev_wb;
@@ -8863,12 +8879,14 @@ int svc_thread(int num, uint64_t *regs) {
         return 1;
     }
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
-    case 0x10: { thr_t *t = cur(); regs[0] = (uint64_t)(uint32_t)(t->cur_core >= 0 ? t->cur_core : t->core); return 1; }   // GetCurrentProcessorNumber
+    case 0x10: { thr_t *t = cur(); int c = __atomic_load_n(&t->cur_core, __ATOMIC_ACQUIRE); regs[0] = (uint64_t)(uint32_t)(c >= 0 ? c : t->core); return 1; }   // GetCurrentProcessorNumber
 #else
 #if defined(GAME_ACNH)
-    case 0x10: { thr_t *t = cur(); regs[0] = (uint64_t)(uint32_t)(t->cur_core >= 0 ? t->cur_core : t->core); ACNH_CORE_EV(t, (int)regs[0], 'R'); return 1; }   // GetCurrentProcessorNumber
+    case 0x10: { thr_t *t = cur(); int c = atomic_load_explicit(&t->cur_core, memory_order_acquire); regs[0] = (uint64_t)(uint32_t)(c >= 0 ? c : t->core); ACNH_CORE_EV(t, (int)regs[0], 'R'); return 1; }   // GetCurrentProcessorNumber
+#elif defined(GAME_KIRBY)
+    case 0x10: { thr_t *t = cur(); int c = atomic_load_explicit(&t->cur_core, memory_order_acquire); regs[0] = (uint64_t)(uint32_t)(c >= 0 ? c : t->core); return 1; }   // GetCurrentProcessorNumber
 #else
-    case 0x10: { thr_t *t = cur(); regs[0] = (uint64_t)(uint32_t)(t->cur_core >= 0 ? t->cur_core : t->core); return 1; }   // GetCurrentProcessorNumber
+    case 0x10: { thr_t *t = cur(); int c = __atomic_load_n(&t->cur_core, __ATOMIC_ACQUIRE); regs[0] = (uint64_t)(uint32_t)(c >= 0 ? c : t->core); return 1; }   // GetCurrentProcessorNumber
 #endif
 #endif
     case 0x25: {
