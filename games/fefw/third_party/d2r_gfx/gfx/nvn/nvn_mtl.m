@@ -15258,7 +15258,7 @@ static void pool_inputs_wait(uint64_t fence) {
         // Metal commit feedback may arrive after unrelated later work; wait on
         // the queue's real GPU event without advancing the CPU post-op fence.
         while(![g_ev waitUntilSignaledValue:fence timeoutMS:100]){
-            if(atomic_load(&g_last_commit_error))MDIE("descriptor input writer failed");
+            if(atomic_load(&g_last_commit_error))gpu_failure_stop("descriptor input writer failed");
             if(__atomic_load_n(&g_done,__ATOMIC_ACQUIRE)>=fence)break;
         }
         g_pool_wait_prior++;
@@ -15269,7 +15269,7 @@ static void pool_inputs_wait(uint64_t fence) {
         mtl_sub_split_done(ready);dispatch_semaphore_wait(ready,DISPATCH_TIME_FOREVER);
         g_pool_safe_epoch=g_pool_write_epoch;g_pool_wait_current++;
     }
-    if(atomic_load(&g_last_commit_error))MDIE("descriptor input synchronization failed");
+    if(atomic_load(&g_last_commit_error))gpu_failure_stop("descriptor input synchronization failed");
     g_pool_wait_ns+=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-begin;g_pool_demand_waits++;
 }
 static void pool_inputs_wait_range(const p_bind_buf *u) {
@@ -15284,7 +15284,7 @@ static void pool_inputs_wait_range(const p_bind_buf *u) {
     if(unknown||!ticket){pool_inputs_wait(fence);return;}
     if(g_pool_wait_probe_negative==9)return; // GPU-output negative control only
     uint64_t begin=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    while(![g_writer_event waitUntilSignaledValue:ticket timeoutMS:100])if(atomic_load(&g_last_commit_error))MDIE("descriptor writer boundary failed");
+    while(![g_writer_event waitUntilSignaledValue:ticket timeoutMS:100])if(atomic_load(&g_last_commit_error))gpu_failure_stop("descriptor writer boundary failed");
     g_writer_wait_ns+=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-begin;g_writer_waits++;
     // Only this exact range is safe. Later writers retain their own tickets.
 }

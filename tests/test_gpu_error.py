@@ -90,6 +90,30 @@ class GpuError(unittest.TestCase):
             run = subprocess.run([str(exe), '--guard'], capture_output=True, text=True, timeout=30)
             self.assertEqual((run.returncode, run.stdout), (0, 'guard: 7 checks passed\n'), run.stderr[-900:])
 
+    def test_a_thread_that_waits_says_why_the_work_failed(self):
+        """Reports 2143, 2150 and 2151 (December 2026, Ocarina of Time on Macs with 8 GB): "descriptor input writer failed"
+        and no notice, when Metal had just said that the GPU had no memory left."""
+        for game in ('totk', 'cp77'):
+            with self.subTest(game=game), tempfile.TemporaryDirectory() as folder:
+                exe = Path(folder) / 'probe'
+                build = subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+                                        f'-I{ROOT / "games" / game / "third_party/d2r_gfx/gfx/nvn"}', str(ROOT / 'tests/gpu_error_probe.m'),
+                                        '-framework', 'Metal', '-framework', 'Foundation', '-o', str(exe)],
+                                       capture_output=True, text=True, timeout=120)
+                self.assertEqual(build.returncode, 0, build.stderr)
+                run = subprocess.run([str(exe), '--waiter'], capture_output=True, text=True, timeout=30,
+                                     env={**os.environ, 'OOT_GPU_ERROR_LOG': str(Path(folder) / 'log')})
+                self.assertEqual((run.returncode, run.stdout), (0, 'waiter: 4 checks passed\n'), run.stderr[-900:])
+
+    def test_no_renderer_ends_the_game_on_the_bare_flag(self):
+        files = sorted({p.resolve() for p in ROOT.glob('games/*/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m')})
+        asking = 0
+        for path in files:
+            text = path.read_text()
+            self.assertNotRegex(text, r'if ?\(atomic_load\(&g_last_commit_error\)\) ?MDIE', path)
+            asking += 'if(atomic_load(&g_last_commit_error))gpu_failure_stop(' in text
+        self.assertGreater(asking, 3)
+
     def test_every_renderer_asks_the_one_guard(self):
         """Until December 2026 the renderers of 25 ports wrote a line for each submission the GPU failed and went on."""
         folders = [p.parent for p in sorted(ROOT.glob('games/*/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m'))]
