@@ -659,9 +659,35 @@ static void bw2_patch_phys_tick(Module *m, uint64_t page, uint64_t block) {
 #include "botw_mouse_camera.h"
 _Static_assert(BW2_MOUSE_WORDS == BW2_MOUSE_CAMERA_VENEER_WORDS, "bw2 mouse camera veneer word count mismatch");
 
+/* Pre-rendered movies (the memories, the intro; 30 WebM files in Movie/, all 1920x1080 at 30.000 fps): as in 1.9.0
+   (game_patches_botw.c:2585), the movie player advances one movie frame per game frame, and MoviePlayer::start
+   (main+0x12a6dc0) sets ksys::VFR's fixed interval to 2 (30 fps = 60/2, main+0x12a6fd4 -> bl main+0x13cc858) and
+   clears it on stop (main+0x12a6ff0 -> bl main+0x13cc874). main+0x1f51f30 (.bss; GOT main+0x1e96bc0) holds the
+   movie player singleton pointer (a 0x30-byte object whose +0x20 is the decoder and +0x28 its heap): createInstance
+   (main+0x12a74d0) stores it at main+0x12a752c (str x19, [x21, #0xf30]), and destroyInstance (main+0x12a7544)
+   clears it at main+0x12a7580 (str xzr, [x19, #0xf30]) after operator delete. While it is non-zero the frame pacing
+   holds the game at 30 fps (hle_nvn.c game_hold_fps); shared/runtime/movie_host.c hands it every movie frame
+   (MOVIE_PACE_DEFAULT 0). TOTK_MOVIE_30=0 turns the 30 fps hold off. */
+enum { BW2_MOVIE_WORD = 0x1f51f30 };
+static _Atomic(const uint8_t *) g_bw2_main;
+int runtime_game_fps_limit(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("TOTK_MOVIE_30"); on = !(e && !strcmp(e, "0")); }
+    const uint8_t *base = atomic_load_explicit(&g_bw2_main, memory_order_acquire);
+    if (!on || !base) return 0;
+    uint64_t movie = atomic_load_explicit((const _Atomic uint64_t *)(const void *)(base + BW2_MOVIE_WORD), memory_order_relaxed);
+    static int was;
+    if (!!movie != was) {
+        was = !!movie;
+        fprintf(stderr, "[botw] movie %s: frame pacing %s\n", was ? "starts" : "ends", was ? "held at 30 fps" : "back to normal");
+    }
+    return movie ? 30 : 0;
+}
+
 static void bw2_patches(Module *m) {
     const uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL;
     if (page + 0x4000 != m->size) runtime_fail(EDITION_NAME ": data page layout");
+    if (BW2_MOVIE_WORD + 8 <= m->size) atomic_store_explicit(&g_bw2_main, m->base, memory_order_release);
     bw2_patch_canvas(m, page);
     bw2_patch_shadow_res(m);
     botw_aspect_install(m);

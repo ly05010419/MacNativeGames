@@ -178,23 +178,6 @@ void botw_ashot_poll(const void *t, long cur);
    real-time frame step keeps the game's speed (botw.md). TOTK_UNCAPPED_INTERVAL=0 keeps the interval where a clock
    divides it (TOTK_UNCAPPED_HZ, or the display rate on a phone). */
 #define UNCAPPED_INTERVAL_FROM_ENV(e) ((e) ? atoi(e) != 0 : 1)
-/* TOTK_T2B_LOG=1 (diagnostics, the black save thumbnail): every texture-to-buffer copy is logged with its source
-   texture and destination, and after the GPU is done with how many destination bytes are not zero (end of nvn_mtl.m) */
-void botw_t2b_note(const void *c, const void *tex, const void *mb, uint64_t mo, size_t n);
-#define BOTW_T2B_NOTE(c, t, mb, mo, n) botw_t2b_note((c), (__bridge const void *)(t), (mb), (mo), (n));
-/* A GPU copy into pool memory is newer than an earlier GPU rendering of a texture over the same bytes: that rendering's
-   write-back record (wb_note, written back at nvnMemoryPoolInvalidateMappedRange) is dropped, else it overwrote the copy
-   (the black save thumbnail, botw.md; end of nvn_mtl.m). Shared by GAME_BOTW and GAME_BOTW2 below. */
-void botw_serial_note(uint64_t serial, const char *what);
-#define BOTW_SERIAL_NOTE(k, what) botw_serial_note((k), (what));
-#define BOTW_TILELOG_NOTE(t) if (tilelog_match(t)) botw_serial_note((t)->serial, NULL);
-void botw_tex_follow(const void *t);
-#define BOTW_TEX_FOLLOW(t) botw_tex_follow(t);
-int botw_dead_keep(uint64_t serial);
-#define BOTW_DEAD_KEEP(k) if (botw_dead_keep(k)) continue;
-#define BOTW_TEX_RELEASE_KEEP(k) if (!botw_dead_keep(k))
-void botw_dead_forget(const uint64_t *serials, size_t n);
-#define BOTW_DEAD_FORGET(s, n) botw_dead_forget((s), (n));
 /* Key 3 (MetalFX 2K): Breath of the Wild's own upscale of the finished 1600x900 picture into the 1920x1080 canvas is the
    fragment shader bd7ffdd4 (a 3-vertex triangle: texel reads around the fragment's own coordinates, an edge-directed
    sharpening of the sampled colour; no dynamic resolution, so the valid region is the whole source). MetalFX replaces the
@@ -331,13 +314,6 @@ void oot_mfx_no_ui_scene(void);   /* as Breath of the Wild's botw_mfx_no_ui_scen
 #define BOTW_AND_NOT_DOCK
 #define BOTW_MFXUP_DOCK_REGION(cw, ch, src)
 #endif
-#define BOTW_T2B_NOTE(c, t, mb, mo, n)
-#define BOTW_SERIAL_NOTE(k, what)
-#define BOTW_TILELOG_NOTE(t)
-#define BOTW_TEX_FOLLOW(t)
-#define BOTW_DEAD_KEEP(k)
-#define BOTW_TEX_RELEASE_KEEP(k)
-#define BOTW_DEAD_FORGET(s, n)
 /* TOTK: targets the CPU polls without an invalidate (the grass cut map) are written back after the fence wait that
    follows their rendering (mtl_wb_fence_done, nvn_mtl.m; upstream issue #49). */
 /* Write-back staging, as Breath of the Wild's (docs/botw-v1.9.0-port.md; nvn_mtl.m "Write-back staging"): the submission
@@ -427,9 +403,25 @@ void botw_ashot_poll(const void *t, long cur);   /* OOT (2026-11-09): "ashot" / 
 #define BOTW_REUP_TRACKED(pk, t)
 #endif
 #endif
-/* Breath of the Wild (Switch 1 and Switch 2 Edition): GPU copy superseding, tiny completion write-back,
-   grass-mask late write-back, and pending-rendering / landed-writeback sampled-copy coherence. */
+/* Breath of the Wild (Switch 1 and Switch 2 Edition): save-thumbnail recording follow / finalized-serial keep,
+   GPU copy superseding, tiny completion write-back, grass-mask late write-back, and pending-rendering /
+   landed-writeback sampled-copy coherence. */
 #if defined(GAME_BOTW) || defined(GAME_BOTW2)
+/* TOTK_T2B_LOG=1 (diagnostics, the black save thumbnail): every texture-to-buffer copy is logged with its source
+   texture and destination, and after the GPU is done with how many destination bytes are not zero (end of nvn_mtl.m) */
+void botw_t2b_note(const void *c, const void *tex, const void *mb, uint64_t mo, size_t n);
+#define BOTW_T2B_NOTE(c, t, mb, mo, n) botw_t2b_note((c), (__bridge const void *)(t), (mb), (mo), (n));
+/* Finalized texture follow & pin-backed lifetime (the black 2nd+ save thumbnail, botw.md; end of nvn_mtl.m). */
+void botw_serial_note(uint64_t serial, const char *what);
+#define BOTW_SERIAL_NOTE(k, what) botw_serial_note((k), (what));
+#define BOTW_TILELOG_NOTE(t) if (tilelog_match(t)) botw_serial_note((t)->serial, NULL);
+void botw_tex_follow(const void *t);
+#define BOTW_TEX_FOLLOW(t) botw_tex_follow(t);
+int botw_dead_keep(uint64_t serial);
+#define BOTW_DEAD_KEEP(k) if (botw_dead_keep(k)) continue;
+#define BOTW_TEX_RELEASE_KEEP(k) if (!botw_dead_keep(k))
+void botw_dead_forget(const uint64_t *serials, size_t n);
+#define BOTW_DEAD_FORGET(s, n) botw_dead_forget((s), (n));
 void botw_gpu_copy_supersedes(const void *mb, uint64_t mo, size_t n);
 void botw_gpu_copy_supersedes_strided(const void *mb, uint64_t mo, size_t packed_row, size_t row_stride, size_t rows, size_t img_stride, size_t nz);
 #define BOTW_GPU_COPY_SUPERSEDES(mb, mo, n) botw_gpu_copy_supersedes((mb), (mo), (n));
@@ -478,6 +470,13 @@ extern _Thread_local int botw_bra_attach;   /* tex_mtl for a render target: its 
 #define BOTW_ATTACH_TEX_U(t) ((__bridge id<MTLTexture>)({ botw_bra_attach = 1; void *r_ = tex_mtl_p(t); botw_bra_attach = 0; r_; }))
 #define BOTW_PKG_RENDER_ALIAS(pk, t) if (pk && pk->tex && !pk->owned && !botw_bra_attach) { void *a_ = botw_render_alias(t, (__bridge const void *)pk->tex); if (a_) return a_; }
 #else
+#define BOTW_T2B_NOTE(c, t, mb, mo, n)
+#define BOTW_SERIAL_NOTE(k, what)
+#define BOTW_TILELOG_NOTE(t)
+#define BOTW_TEX_FOLLOW(t)
+#define BOTW_DEAD_KEEP(k)
+#define BOTW_TEX_RELEASE_KEEP(k)
+#define BOTW_DEAD_FORGET(s, n)
 #define BOTW_GPU_COPY_SUPERSEDES(mb, mo, n)
 #define BOTW_GPU_COPY_SUPERSEDES_STRIDED(mb, mo, pr, rs, rows, is, nz)
 #define BOTW_TINY_NOTE(t, o)

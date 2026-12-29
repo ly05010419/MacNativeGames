@@ -1452,5 +1452,8 @@ void runtime_game_patches(Module *m) {
     } else fprintf(stderr, "[totk] exclusive loads as shipped (TOTK_EXCL_ACQUIRE=0)\n");
 }
 
-/* The game paces itself (its own present interval and frame-rate controller): no host frame limit. */
+/* The game paces itself (its own present interval and frame-rate controller): no host frame limit.
+   Breath of the Wild NS2 (GAME_BOTW2) defines runtime_game_fps_limit() in bw2_patches.h (30 fps hold for movies). */
+#ifndef GAME_BOTW2
 int runtime_game_fps_limit(void) { return 0; }
+#endif

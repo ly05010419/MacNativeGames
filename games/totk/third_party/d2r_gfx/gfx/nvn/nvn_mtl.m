@@ -26938,7 +26938,7 @@ int mtl_probe_reg_follow(void) {
     mtl_tex_release(&next);                                                                      /* (the live table names `again`) */
     checked += probe_reg_follow_read(ps, SLOT, W * H, own, "the next frame's sampled object living at the storage");
     if (g_reg_follow_other != others + 1) MDIE("reg-follow probe: an object with the slot's own selectors counted as other"); checked++;
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     { tex_t command = sampled; command.serial = target.serial + 4;                               /* the description a recorded command holds */
       mtl_reg_tex(SLOT + 1, &command, NULL);                                                     /* something still names the serial, so its finalize is remembered (a recording's copy in the game) */
       mtl_tex_release(&command); tex_t plain = target; plain.serial = target.serial + 5; live_put_x(&plain);
@@ -28390,7 +28390,7 @@ void oot_mfx_no_ui_scene(void) {
     if (canvas && canvas->serial == g_ui_canvas) mfx_scene_without_ui(canvas);
 }
 #endif
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* TOTK_T2B_LOG=1 (botw.md, the black save thumbnail: the game copies a texture into a buffer on a CPU-visible pool with
    nvnCommandBufferCopyTextureToBuffer and JPEG-encodes the pool bytes): each copy's source texture and destination, and
    once the GPU is done, how many destination bytes are not zero (first 4 MiB). Zero: the source was black; not zero
@@ -28679,7 +28679,7 @@ void botw_gpu_copy_supersedes_strided(const void *mbv, uint64_t mo, size_t packe
     botw_gpu_copy_supersedes_impl(mbv, mo, packed_row, row_stride, rows, img_stride, nz);
 }
 #endif
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* botw.md, the black save thumbnail: the game records the caption rendering and its copy into a buffer once and replays
    the recording at every save, while it finalises and re-initialises the 256x144 NVNtexture between saves. The recording's
    texture copy kept the finalised serial, so each use made a texture for a dead serial that was deleted when the
@@ -28783,7 +28783,7 @@ __attribute__((weak)) int runtime_fov_scale_locked(void) { return 0; }
 __attribute__((weak)) int runtime_fov_available(void) { return 0; }
 #endif
 #endif
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* DM_NVN_TILELOG diagnostics: serials a [tile] line was logged for are remembered (what == NULL), and the serial table's
    deletions of them are logged with the reason (what), to see who drops a watched texture's host record. */
 static uint64_t g_bsn_seen[64]; static _Atomic int g_bsn_n;
