@@ -128,6 +128,8 @@ int main(int argc, char **argv) { @autoreleasepool {
     load_mouse_mode(); mouse_auto_update(); check(!mouseAuto && !runtime_mouse_enabled(), "and at the next start");
     remove(saved); setenv("TOTK_SLOT_OWNER", "claude", 1); load_mouse_mode(); mouse_auto_update();
     check(!runtime_mouse_enabled(), "an agent's test run does not take the pointer");
+    setenv("TOTK_MOUSE_AUTO", "1", 1); load_mouse_mode(); mouse_auto_update();
+    check(runtime_mouse_enabled(), "unless the run tests this start"); unsetenv("TOTK_MOUSE_AUTO"); runtime_mouse_set(0); remove(saved);
     setenv("TOTK_SLOT_OWNER", "user", 1); setenv("TOTK_VR_CONTROL", "x", 1); load_mouse_mode(); mouse_auto_update();
     check(!runtime_mouse_enabled(), "nor does VR"); unsetenv("TOTK_VR_CONTROL");
     unsetenv("TOTK_CONTROLS"); load_mouse_mode(); mouse_auto_update(); check(!runtime_mouse_enabled(), "no settings folder: off");

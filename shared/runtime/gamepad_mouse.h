@@ -141,8 +141,9 @@ static void mouse_apply(int on) {   /* start or stop the ticks and the gyro take
    headset's controllers), and not without a settings folder, where a pick could not be kept. */
 static int mouse_auto_allowed(void) {
 #if TARGET_OS_OSX && GAMEPAD_MOUSE_AUTO
-    const char *owner = getenv("TOTK_SLOT_OWNER"), *vr = getenv("TOTK_VR_CONTROL"), *controls = getenv("TOTK_CONTROLS");
-    return controls && *controls && !(vr && *vr) && !(owner && *owner && strcmp(owner, "user"));
+    const char *owner = getenv("TOTK_SLOT_OWNER"), *vr = getenv("TOTK_VR_CONTROL"), *controls = getenv("TOTK_CONTROLS"), *test = getenv("TOTK_MOUSE_AUTO");
+    int agent = owner && *owner && strcmp(owner, "user") && !(test && !strcmp(test, "1"));   /* TOTK_MOUSE_AUTO=1: a run that tests this */
+    return controls && *controls && !(vr && *vr) && !agent;
 #else
     return 0;
 #endif
