@@ -950,7 +950,7 @@ void runtime_front_run(void(*callback)(void)){
  @autoreleasepool{
   bootStartNS=runtime_now_ns();
   {const char *commit=getenv("TOTK_SOURCE_COMMIT");fprintf(stderr,"[totk] built from commit %s\n",commit&&*commit?commit:"(not recorded)");}
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
   if(totk_sr_start)totk_sr_start("botw",TOTK_GAME_VERSION);   /* TOTK_STATE_REPORTING=1: starting */
 #else
   if(totk_sr_start)totk_sr_start("totk",TOTK_GAME_VERSION);

@@ -10,6 +10,10 @@
 #include "romfs_path.h"
 #include "romfs_mounts.h"
 #include "romfs_heap.h"
+#include "manifest_read.h"
+#ifdef GAME_BOTW2
+#include "bw2_overlay_guard.h"
+#endif
 #include <CommonCrypto/CommonDigest.h>
 #include <TargetConditionals.h>
 #include <fcntl.h>
@@ -260,9 +264,11 @@ static void mods_proof_write(const uint8_t key[32]) {
 }
 #endif
 static void overlay_load(const char *dir,int required,int mods) {
- char path[4096];need(snprintf(path,sizeof(path),"%s/manifest.tsv",dir)<(int)sizeof(path),"RomFS overlay path");FILE *m=fopen(path,"r");
+ char path[4096];need(snprintf(path,sizeof(path),"%s/manifest.tsv",dir)<(int)sizeof(path),"RomFS overlay path");errno=0;FILE *m=fopen(path,"r");
  if(!m&&required){fprintf(stderr,"[totk] RomFS overlay: %s missing; build it with scripts/make_output_res_overlay.py <w>x<h>\n",path);runtime_fail("true-2K HeapDef overlay missing (make romfs-patches-out OUTPUT_RES=<w>x<h>)");}
- if(!m){fprintf(stderr,"[totk] RomFS overlay: none (%s)\n",path);return;}
+ if(!m){
+  if(errno!=ENOENT){fprintf(stderr,"[totk] RomFS overlay: cannot open %s (%s)\n",path,strerror(errno));runtime_fail("RomFS overlay manifest cannot be opened");}
+  fprintf(stderr,"[totk] RomFS overlay: none (%s)\n",path);return;}
  char line[8192];size_t first=noverlay,replaced=0,packs=0;uint64_t hashed=0,t0=runtime_now_ns();
 #if !TARGET_OS_IPHONE && (!defined(GAME_NS2) || defined(GAME_TOTK2))
  /* only the player's mods folder: the button icons (TOTK_ROMFS_BUTTON_ICONS) are also loaded as a mod, and a second record
@@ -272,26 +278,46 @@ static void overlay_load(const char *dir,int required,int mods) {
 #else
  const int trusted=0;
 #endif
- while(fgets(line,sizeof(line),m)){
-  if(line[0]=='#'||line[0]=='\n')continue;char name[4096],sha[65],orig[65];unsigned long long size=0;
-  need(sscanf(line,"%4095[^\t]\t%llu\t%64[0-9a-f]\t%64[0-9a-f-]",name,&size,sha,orig)==4&&strlen(sha)==64&&(strlen(orig)==64||!strcmp(orig,"-")),"RomFS overlay manifest line");
-  need(path_ok(name),"RomFS overlay path");uint64_t i=lower(name);int known=i<file_count&&!strcmp(entry_name(entry(i)),name),add=!strcmp(orig,"-");
+ ManifestReader mr;manifest_reader_init(&mr,m);
+ for(;;){
+  ManifestLineStatus st_line=manifest_reader_next(&mr,line,sizeof line);
+  if(st_line==MANIFEST_LINE_EOF)break;
+  if(st_line==MANIFEST_LINE_ERR_IO){fclose(m);runtime_fail("RomFS overlay manifest read error");}
+  if(st_line==MANIFEST_LINE_ERR_NUL){fclose(m);runtime_fail("RomFS overlay manifest line contains NUL byte");}
+  if(st_line==MANIFEST_LINE_ERR_LONG){fclose(m);runtime_fail("RomFS overlay manifest line too long");}
+  if(!line[0]||line[0]=='#')continue;
+  const char *name=NULL,*sha=NULL,*orig=NULL;uint64_t size=0;
+  if(!manifest_parse_line(line,&name,&size,&sha,&orig)){fclose(m);runtime_fail("RomFS overlay manifest line");}
+  if(!path_ok(name)){fclose(m);runtime_fail("RomFS overlay path");}
+#ifdef GAME_BOTW2
+  if(mods&&bw2_overlay_path_blocked(name)){fprintf(stderr,"[totk] RomFS overlay: skipping protected NS2 file %s\n",name);continue;}
+#endif
+  uint64_t i=lower(name);int known=i<file_count&&!strcmp(entry_name(entry(i)),name),add=!strcmp(orig,"-");
   if(!known&&!add){fprintf(stderr,"[totk] RomFS overlay: %s/manifest.tsv names %s, which the RomFS lacks; a new file has \"-\" as its original's SHA-256\n",dir,name);runtime_fail("RomFS overlay names a file the RomFS lacks");}
   if(known&&add){fprintf(stderr,"[totk] RomFS overlay: %s/manifest.tsv adds %s, which the RomFS already has; give its original's SHA-256\n",dir,name);runtime_fail("RomFS overlay adds a file the RomFS already has");}
   size_t over=SIZE_MAX;if(mods&&known)for(size_t k=0;k<first;k++)if(overlays[k].index==i&&(k<pack_files||!strcmp(overlays[k].sha,orig))){over=k;break;}
   int build=over!=SIZE_MAX&&over>=pack_files;   /* its original is the build's file */
   Entry e={0};if(known){e=entry(i);if(!build&&!trusted)sha_range(image_fd,e.offset,e.size,orig,"original");}else i=ADDED;
   char file[8200];need(snprintf(file,sizeof(file),"%s/%s",dir,name)<(int)sizeof(file),"RomFS overlay file path");struct stat st;int fd=overlay_file_check(file,size,&st);
-  if(!trusted)sha_range(fd,0,size,sha,name);close(fd);
+  if(!trusted)sha_range(fd,0,size,sha,name);
+#ifdef GAME_BOTW2
+  if(mods){
+   char why[256]="";
+   if(bw2_overlay_fd_blocked(name,fd,size,known?image_fd:-1,known?e.offset:0,known?e.size:0,src_pread,why,sizeof why)){
+    close(fd);fprintf(stderr,"[totk] RomFS overlay: skipping protected NS2 archive %s (%s)\n",name,why);continue;
+   }
+  }
+#endif
+  close(fd);
   if(!trusted)hashed+=(build?0:e.size)+size;
   if(noverlay==overlay_cap){overlay_cap=overlay_cap?overlay_cap*2:16;overlays=realloc(overlays,overlay_cap*sizeof(*overlays));need(overlays!=NULL,"RomFS overlay table");}
   char *copy=strdup(file),*rel=strdup(name);need(copy&&rel,"RomFS overlay path copy");Overlay o={i,size,copy,st.st_dev,st.st_ino,st.st_mtimespec,rel,{0}};memcpy(o.sha,sha,65);
   if(over!=SIZE_MAX){
-   if(build)fprintf(stderr,"[totk] RomFS overlay: %s (%llu bytes) replaces the build's overlay %s (the mod holds its edit)\n",name,size,overlays[over].path);
+   if(build)fprintf(stderr,"[totk] RomFS overlay: %s (%llu bytes) replaces the build's overlay %s (the mod holds its edit)\n",name,(unsigned long long)size,overlays[over].path);
    else packs++;
    free(overlays[over].path);free(overlays[over].name);overlays[over]=o;replaced++;continue;}
   overlays[noverlay++]=o;
-  if(noverlay-first<=16)fprintf(stderr,"[totk] RomFS overlay: %s (%llu bytes) %s\n",name,size,add?"is added":"replaces the original");
+  if(noverlay-first<=16)fprintf(stderr,"[totk] RomFS overlay: %s (%llu bytes) %s\n",name,(unsigned long long)size,add?"is added":"replaces the original");
  }
  fclose(m);
  if(packs)fprintf(stderr,"[totk] RomFS overlay: %zu files from %s replace the texture pack's\n",packs,dir);

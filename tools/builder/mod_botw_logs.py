@@ -84,6 +84,10 @@ def _replace(container, rest, data):
 
 
 def put_nested(merge, chain, data):
+    if getattr(getattr(merge, 'game', None), 'version', None) == 'bw2':
+        from tools.builder import mod_botw
+        if any(mod_botw.is_protected_ns2(part) for part in chain):
+            raise mod_botw.MergeFailed(f'{"//".join(chain)}: log edit targets protected NS2 file')
     if len(chain) > 1 and merge.current(chain[0]) is None:
         raise F.FormatError(f'{chain[0]} is not in the game')
     merge.files[chain[0]] = _replace(merge.current(chain[0]), list(chain[1:]), data)
@@ -295,6 +299,10 @@ class Logs:
             files, align = dict(archive.files), dict(archive.align)
             for file, entries in self.texts[source].items():
                 name = file[:-len('.msyt')] + '.msbt' if file.endswith('.msyt') else file
+                if getattr(getattr(merge, 'game', None), 'version', None) == 'bw2':
+                    from tools.builder import mod_botw
+                    if mod_botw.is_protected_ns2(name):
+                        raise mod_botw.MergeFailed(f'texts.json: protected NS2 member {name} cannot be written into {chain[0]}')
                 files[name] = _messages(files.get(name), entries)
                 align.setdefault(name, NEW_ALIGN)
             put_nested(merge, chain, _packed(F.sarc_write(F.Sarc(files, align, archive.big_endian)), data))

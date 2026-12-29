@@ -45,8 +45,8 @@ import struct
 import sys
 
 VERSIONS = ('v0', 'v121', 'v143')
-APP_VERSIONS = VERSIONS + ('botw160', 'botw190', 'tk2')   # the folders an app's RomFS can sit in (VERSIONS: Tears of the Kingdom only;
-# tk2: its Nintendo Switch 2 Edition, the 1.4.3 data with its own platform's files beside them)
+APP_VERSIONS = VERSIONS + ('botw160', 'botw190', 'tk2', 'bw2')   # the folders an app's RomFS can sit in (VERSIONS: Tears of the Kingdom only;
+# tk2 / bw2: the Nintendo Switch 2 Editions, the Switch 1 game's data with their own platform's files beside them)
 CHUNK = 8 << 20
 # Windows/macOS droppings that mod managers (TKMM, Ryujinx output folders) leave in a RomFS tree: never a game file.
 JUNK = {'desktop.ini', 'thumbs.db', '.ds_store'}
@@ -57,6 +57,11 @@ IMAGE_DIR = None   # the folder of romfs.bin when it is not beside the index: --
 
 def image_file(romfs):
     return (IMAGE_DIR or romfs)/'romfs.bin'
+
+
+def _read_romfs_index(romfs):
+    img = image_file(romfs)
+    return read_index(romfs/'runtime-index.bin', image_size=img.stat().st_size if img.is_file() else None)
 
 
 def app_image_dir(app, version):
@@ -70,10 +75,17 @@ def app_image_dir(app, version):
         info = {}
     chosen = subprocess.run(['defaults', 'read', info['CFBundleIdentifier'], f'MNGGameDataFolder.{version}'], capture_output=True,
                             text=True).stdout.strip() if info.get('CFBundleIdentifier') else ''
-    game = 'BotW' if version.startswith('botw') else 'BotW2' if version == 'bw2' else 'TOTK2' if version == 'tk2' else 'TOTK'
-    folders = [Path(f) for f in (chosen, info.get('MNGGameDataFolder')) if f]
+    game = ('BotW' if version.startswith('botw') else
+            'BotW2' if version == 'bw2' else
+            'TOTK2' if version == 'tk2' else 'TOTK')
+    explicit = [Path(f) for f in (chosen, info.get('MNGGameDataFolder')) if f]
+    folders = list(explicit)
     folders.append(Path.home()/f'Library/Application Support/MacNativeGames/{game}/GameData')
     places = [place for folder in folders for place in (folder/version, folder)]
+    if version == 'tk2' and not explicit:
+        legacy = Path.home()/'Library/Application Support/MacNativeGames/TOTK/GameData'/version
+        if not (places[0]/'romfs.bin').is_file() and (legacy/'romfs.bin').is_file():
+            places.append(legacy)
     return next((place for place in places if (place/'romfs.bin').is_file()), places[0])
 
 # What manifest() finds in a mod folder, read by name: a caller that only needs the lines does not break when a field is
@@ -90,16 +102,29 @@ Manifest.__doc__ = """The manifest of one mod folder.
     heap       the heap table's path when the mod changes it (its sizes go to HEAP_FOLDER, heap_tables), else None"""
 
 
-def read_index(path):
+def read_index(path, image_size=None):
     """RomFS path -> (offset, size) from runtime-index.bin (scripts/prepare_romfs_backend.py writes it)."""
-    data = path.read_bytes()
+    data = Path(path).read_bytes()
+    if len(data) < 24:
+        raise ValueError(f'{path}: truncated RomFS index header')
     magic, count, strings = struct.unpack_from('<8sQQ', data, 0)
-    if magic != b'TOTKRFS1' or strings != 24 + count*24 or strings > len(data):
+    if magic != b'TOTKRFS1' or count >= 1_000_000 or strings != 24 + count*24 or strings > len(data):
         raise ValueError(f'{path}: not a RomFS index')
+    string_bytes = len(data) - strings
     files = {}
     for i in range(count):
         offset, size, name, length = struct.unpack_from('<QQII', data, 24 + i*24)
-        files[data[strings+name:strings+name+length-1].decode()] = (offset, size)
+        if name >= string_bytes or length < 2 or length > string_bytes - name:
+            raise ValueError(f'{path}: RomFS index name out of bounds')
+        raw = data[strings+name:strings+name+length]
+        if raw[-1] != 0 or b'\0' in raw[:-1]:
+            raise ValueError(f'{path}: RomFS index name not NUL-terminated')
+        key = raw[:-1].decode('utf-8')
+        if key in files:
+            raise ValueError(f'{path}: duplicate RomFS index entry {key}')
+        if image_size is not None and (offset > image_size or size > image_size - offset):
+            raise ValueError(f'{path}: RomFS entry {key} exceeds image size')
+        files[key] = (offset, size)
     return files
 
 
@@ -273,7 +298,7 @@ def font_growth(mod, romfs, found, heap, version):
         return 0, []
     from compression import zstd                       # Python 3.14
     from font_memory import ENGINES, font_memory
-    index, engines = read_index(romfs/'runtime-index.bin'), ENGINES.get(version, 3)
+    index, engines = _read_romfs_index(romfs), ENGINES.get(version, 3)
     dictionaries = zstd_dictionaries(romfs, index)
     most, unread = 0, []
     for name in names:
@@ -322,7 +347,7 @@ def heap_tables(mod, app, version, romfs, found, heap, fonts=0):
         return {}
     from compression import zstd                       # Python 3.14
     from texture_pack_tables import resolution_heap
-    original_raw = original_file(romfs, read_index(romfs/'runtime-index.bin'), heap)
+    original_raw = original_file(romfs, _read_romfs_index(romfs), heap)
     original_sha = hashlib.sha256(original_raw).hexdigest()
     mod_raw = (mod/heap).read_bytes() if found.heap else original_raw
     original, table = zstd.decompress(original_raw), zstd.decompress(mod_raw)
@@ -416,7 +441,7 @@ def pack_tables(mod, romfs, sources, pack):
     except ImportError:
         raise ValueError('this copy of the script cannot merge the texture pack\'s size table with the mods\'; run '
                          'games/totk/scripts/make_mod_manifest.py of the source folder the app was built from') from None
-    original = original_file(romfs, read_index(romfs/'runtime-index.bin'), name)
+    original = original_file(romfs, _read_romfs_index(romfs), name)
     try:
         merged = restbl_merge.merge(original, [raw, (mod/name).read_bytes()])
     except restbl_merge.TableError as error:
@@ -502,12 +527,13 @@ def manifest(mod, romfs, excludes=(), app_replaced=None, merged=None, heap=None)
     the RomFS path that differs only in case; taken maps a left-out path to the app's own replacement of it. `heap`
     (app_heap_table) is the heap table: left out too, but a mod's own table is no taken path, it is the record's heap
     (its sizes go to HEAP_FOLDER, heap_tables)."""
-    index = read_index(romfs/'runtime-index.bin')
+    img = image_file(romfs)
+    index = read_index(romfs/'runtime-index.bin', image_size=img.stat().st_size)
     folded = {name.lower(): name for name in index}
     app_replaced = app_replaced or {}
     merged = merged or {}
     lines, same, added, misspelt, excluded, taken, changed_heap = [], [], [], [], [], {}, None
-    with image_file(romfs).open('rb') as image:
+    with img.open('rb') as image:
         for file in sorted(p for p in mod.rglob('*') if p.is_file()):
             name = file.relative_to(mod).as_posix()
             if name == 'manifest.tsv' or name.endswith(KEPT) or any(part.startswith('.') for part in file.relative_to(mod).parts):
@@ -681,7 +707,7 @@ def main():
     romfs = args.romfs
     if args.app:
         if not version:
-            parser.error('name the game version with --version (or name the mod folder v0, v121, v143, botw160, botw190 or tk2)')
+            parser.error('name the game version with --version (or name the mod folder v0, v121, v143, botw160, botw190, tk2 or bw2)')
         romfs = args.app/f'Contents/Resources/totk/extracted/{version}/romfs'
     global IMAGE_DIR
     IMAGE_DIR = args.romfs_data
@@ -695,7 +721,7 @@ def main():
     replaced = app_overlays(args.app, version) if args.app else {}
     # A file the build's own overlay replaces is merged with the build's edit rather than left out (issue #73). --check
     # writes nothing, so there it only says what it would merge, and counts the file as one the mod changes.
-    index = read_index(romfs/'runtime-index.bin')
+    index = read_index(romfs/'runtime-index.bin', image_size=image_file(romfs).stat().st_size)
     if args.check:
         merged = {}
         for name, build_sha in build_patches(romfs)[1].items():
