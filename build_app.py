@@ -2382,7 +2382,6 @@ def install_app(new, out, *, verify=None, remove=None):
                              f'{seal_problem(new) or "it verified when asked again"}); the installed app is unchanged')
         leftovers = sorted(out.parent.glob(f'{glob.escape(out.name)}.replaced-*'))
         if out.exists():
-            app_strays.move_out(out)   # what the folder holds is deleted below, and those are not the app's
             # The .app folder itself stays: macOS keeps its first-run check of an app (Gatekeeper / XProtect read the whole
             # bundle, 185-200 s for the 17 GB one) with the folder. A new folder with the same contents was scanned again,
             # new Contents in the same folder were not (2026-10-22). Everything in it moves out, the new Contents move in.
@@ -2397,7 +2396,10 @@ def install_app(new, out, *, verify=None, remove=None):
             new.rmdir()
             leftovers.append(old)
         else:
+            old = None
             moves.move(new, out)
+    if old:
+        app_strays.move_out(out, replaced=old)   # the rest of it is deleted here, and those are not the app's
     for path in leftovers:
         remove(path)
     return kept

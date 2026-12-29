@@ -9,13 +9,15 @@ from pathlib import Path
 PASS = ('Contents', '.DS_Store', 'Icon\r')
 
 
-def move_out(app, say=print):
+def move_out(app, say=print, *, replaced=None):
     """Move everything of that kind out of the app, to a folder beside it: it is somebody's file, so it is not deleted.
-    Returns the folder, None when there was nothing."""
+    Returns the folder, None when there was nothing. `replaced`: the folder an installation put the app's old contents in;
+    they are taken from there, once the new app is in place, so an installation that fails puts the app back whole."""
     app = Path(app)
-    if app.is_symlink() or not (app / 'Contents').is_dir():
+    source = Path(replaced or app)
+    if source.is_symlink() or not (replaced or (app / 'Contents').is_dir()):
         return None
-    found = sorted(name for name in os.listdir(app) if name not in PASS)
+    found = sorted(name for name in os.listdir(source) if name not in PASS)
     if not found:
         return None
     folder, n = app.with_name(f'{app.stem} - files from inside the app'), 1
@@ -24,7 +26,7 @@ def move_out(app, say=print):
         folder = app.with_name(f'{app.stem} - files from inside the app {n}')
     folder.mkdir()
     for name in found:
-        os.rename(app / name, folder / name)
+        os.rename(source / name, folder / name)
     say(f'   {app.name} had files in it that are not the app\'s, and macOS signs no app with them: {", ".join(found)}. '
         f'They are in "{folder.name}" beside it now')
     return folder

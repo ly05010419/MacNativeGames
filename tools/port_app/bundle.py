@@ -198,7 +198,6 @@ def install_app(stage, output, *, check=False, verify=None, remove=None):
         return 0
     if output.is_symlink() or not output.is_dir():
         raise ValueError(f'{output} is not an app folder: give the path of the app itself')
-    app_strays.move_out(output)   # what is not in the new app is deleted at the end, and those are not the app's
     replaced = output.with_name(f'{output.name}.replaced-{os.getpid()}')
     leftovers = [p for p in sorted(output.parent.glob(f'{glob.escape(output.name)}.replaced-*')) if p != replaced]
     if replaced.exists() or replaced.is_symlink():
@@ -229,6 +228,7 @@ def install_app(stage, output, *, check=False, verify=None, remove=None):
     if kept[0]:
         print(f'App: kept the folder and {kept[0]:,} unchanged files ({kept[1] / 1e9:.1f} GB) of the installed app; '
               f'seal checked in {sealed:.0f} s')
+    app_strays.move_out(output, replaced=replaced)   # the rest of it is deleted here, and those are not the app's
     stage.rename(replaced / '.new-copies')   # the new app's copies of the files kept
     for path in (*leftovers, replaced):
         remove(path)

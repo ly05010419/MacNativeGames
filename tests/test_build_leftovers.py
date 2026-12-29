@@ -162,6 +162,22 @@ class FilesInTheApp(Temp):
                 self.assertEqual(sorted(os.listdir(out)), ['Contents'])
                 self.assertEqual([p.read_text() for p in self.work.glob(f'{out.stem} - */notes.txt')], ['mine'])
 
+    def test_an_install_that_fails_leaves_them_in_the_app(self):
+        def refuse(*args):
+            raise OSError('stopped')
+        for name, install in (('Zelda.app', lambda new, out: build_app.install_app(new, out, verify=refuse, remove=shutil.rmtree)),
+                              ('Port.app', lambda new, out: bundle.install_app(new, out, check=True, verify=refuse, remove=shutil.rmtree))):
+            with self.subTest(name), contextlib.redirect_stdout(io.StringIO()):
+                out, new = self.app(name), self.app(name + '.new')
+                (out / 'notes.txt').write_text('mine')
+                (out / 'mods').mkdir()
+                (out / 'mods/a.txt').write_text('a mod')
+                with self.assertRaises(OSError):
+                    install(new, out)
+                self.assertEqual(sorted(os.listdir(out)), ['Contents', 'mods', 'notes.txt'])
+                self.assertEqual((out / 'mods/a.txt').read_text(), 'a mod')
+                self.assertEqual(list(self.work.glob(f'{out.stem} - *')), [])
+
     def test_an_update_moves_them_before_it_copies_the_app(self):
         source = (ROOT / 'update_runtime.py').read_text()
         self.assertLess(source.index('app_strays.move_out(app)'), source.index('build_app.clone_app_except(app, tmp, skips)'))
