@@ -1951,7 +1951,8 @@ static int bias_mode = -1, bias_known;   /* mode: -1 unread, 0 off, 1 learned, 2
 static uint64_t win_start, win_last;
 static int win_n;
 static double win_g[3], win_a[3], win_gmin[3], win_gmax[3], win_amin[3], win_amax[3];
-static int mouse_owns, controller_live, phone_live;
+static int mouse_owns, tilt_owns, controller_live, phone_live;
+static inline int virtual_owns(void) { return mouse_owns || tilt_owns; }
 
 /* TOTK_GYRO_AXES: reference axis i = sign * controller axis from[i]. 0 if unset, -1 if malformed. */
 int runtime_motion_axes(const char *spec) {
@@ -1991,7 +1992,7 @@ static void align_to(const double acc[3]) {
 }
 static void integrate(const double gyro[3], const double acc[3], double dt) {
     double w[3] = {gyro[0], gyro[1], gyro[2]}, n = norm3(acc);
-    if (!mouse_owns && fabs(n - 1) < 0.15) {   /* not being accelerated: turn the estimated down toward the measured one */
+    if (!virtual_owns() && fabs(n - 1) < 0.15) {   /* not being accelerated: turn the estimated down toward the measured one */
         const double kp = 0.5;
         double measured[3] = {acc[0] / n, acc[1] / n, acc[2] / n}, estimated[3] = {-R[2][0], -R[2][1], -R[2][2]}, e[3];
         cross3(measured, estimated, e);
@@ -2023,7 +2024,7 @@ static void push_state(double step) {
     *s = (RuntimeMotionState){.sampling = produced + 1, .delta_ns = (uint64_t)(step * 1e9)};
     for (int i = 0; i < 3; i++) {
         double rps = cur_gyro[i] / (2 * M_PI); angle[i] += rps * step;
-        s->acc[i] = (float)(mouse_owns ? -R[2][i] : cur_acc[i]); s->gyro[i] = (float)rps; s->angle[i] = (float)angle[i];
+        s->acc[i] = (float)(virtual_owns() ? -R[2][i] : cur_acc[i]); s->gyro[i] = (float)rps; s->angle[i] = (float)angle[i];
         for (int j = 0; j < 3; j++) s->dir[i * 3 + j] = (float)R[j][i];   /* direction i = controller axis i in the reference frame */
     }
     produced++;
@@ -2093,7 +2094,7 @@ void runtime_motion_feed(const double raw_acc[3], const double raw_gyro[3], uint
     }
     double rate = norm3(gyro), keep = rate > deadzone ? (rate - deadzone) / rate : 0;
     for (int i = 0; i < 3; i++) gyro[i] *= keep;
-    if (mouse_owns) { pthread_mutex_unlock(&lock); return; }
+    if (virtual_owns()) { pthread_mutex_unlock(&lock); return; }
     feed_locked(acc, gyro, now);
     pthread_mutex_unlock(&lock);
 }
@@ -2115,7 +2116,12 @@ static void feed_locked(const double acc[3], const double gyro[3], uint64_t now)
 }
 void runtime_motion_feed_mouse(const double acc[3], const double gyro[3], uint64_t now) {
     pthread_mutex_lock(&lock);
-    if (mouse_owns) feed_locked(acc, gyro, now);
+    if (mouse_owns && !tilt_owns) feed_locked(acc, gyro, now);
+    pthread_mutex_unlock(&lock);
+}
+void runtime_motion_feed_tilt(const double acc[3], const double gyro[3], uint64_t now) {
+    pthread_mutex_lock(&lock);
+    if (tilt_owns) feed_locked(acc, gyro, now);
     pthread_mutex_unlock(&lock);
 }
 int runtime_motion_read(RuntimeMotionState *out, int max) {
@@ -2140,21 +2146,28 @@ void runtime_motion_deadzone_default(double deg) {
     pthread_mutex_unlock(&lock);
 }
 void runtime_motion_live(int on) {
-    pthread_mutex_lock(&lock); controller_live = on; live = controller_live || phone_live || mouse_owns;
+    pthread_mutex_lock(&lock); controller_live = !!on; live = controller_live || phone_live || virtual_owns();
     if (!live) { buffered = 0; last_ns = 0; }   /* no source left: the next one's reader starts without the old states */
-    if (on && !mouse_owns) restart = 1; pthread_mutex_unlock(&lock);
+    if (on && !virtual_owns()) restart = 1; pthread_mutex_unlock(&lock);
 }
+int runtime_motion_controller_live(void) { pthread_mutex_lock(&lock); int on = controller_live; pthread_mutex_unlock(&lock); return on; }
 /* The iPhone's own sensor is a second source: it feeds the same ring, and only one source is live at a time (phone_motion
    starts only when no controller is attached). Stopping it drops its samples at once so the game cannot read the phone's
    last states through a controller that just took over. */
 void runtime_motion_phone(int on) {
-    pthread_mutex_lock(&lock); phone_live = on; live = controller_live || phone_live || mouse_owns;
-    if (on && !mouse_owns) restart = 1; else if (!live) last_ns = 0;
+    pthread_mutex_lock(&lock); phone_live = !!on; live = controller_live || phone_live || virtual_owns();
+    if (on && !virtual_owns()) restart = 1; else if (!live) last_ns = 0;
     pthread_mutex_unlock(&lock);
 }
 void runtime_motion_mouse(int on) {
-    pthread_mutex_lock(&lock); mouse_owns = on; live = mouse_owns || controller_live || phone_live;
-    restart = 1; last_ns = 0; pthread_mutex_unlock(&lock);
+    pthread_mutex_lock(&lock); mouse_owns = !!on; live = virtual_owns() || controller_live || phone_live;
+    if (!tilt_owns) { restart = 1; last_ns = 0; if (!live) buffered = 0; }
+    pthread_mutex_unlock(&lock);
+}
+void runtime_motion_tilt(int on) {
+    pthread_mutex_lock(&lock); tilt_owns = !!on; live = virtual_owns() || controller_live || phone_live;
+    restart = 1; last_ns = 0; if (!live) buffered = 0;
+    pthread_mutex_unlock(&lock);
 }
 #endif
 #endif
