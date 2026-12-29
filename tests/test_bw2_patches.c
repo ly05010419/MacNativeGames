@@ -268,7 +268,8 @@ static void check_canvas(int five_k) {
     CHECK(runtime_output_res_extra_bytes() == (uint64_t)more << 20, "the pool grows by %llu", (unsigned long long)runtime_output_res_extra_bytes());
     CHECK((word_at(0x8f990c) >> 5 & 0xffff) == cw && (word_at(0x8f9918) >> 5 & 0xffff) == ch && word_at(0x8f9940) == word_at(0x8f990c) && word_at(0x8f994c) == word_at(0x8f9918), "swapchain");
     CHECK(runtime_output_res(&w, &h) && w == cw && h == ch, "capacity %ux%u", w, h);
-    const int want = 1 << OUTPUT_MODE_OFF | 1 << OUTPUT_MODE_METALFX | 1 << OUTPUT_MODE_720P | 1 << OUTPUT_MODE_720P_METALFX | 1 << OUTPUT_MODE_NATIVE_4K |
+    const int want = 1 << OUTPUT_MODE_OFF | 1 << OUTPUT_MODE_METALFX | 1 << OUTPUT_MODE_720P | 1 << OUTPUT_MODE_720P_METALFX |
+                     1 << OUTPUT_MODE_1080P | 1 << OUTPUT_MODE_1080P_METALFX | 1 << OUTPUT_MODE_NATIVE_4K |
                      1 << OUTPUT_MODE_4K_TO_5K_METALFX | (five_k ? 1 << OUTPUT_MODE_NATIVE_5K : 0);
     CHECK(runtime_output_modes() == want, "modes %#x, not %#x", runtime_output_modes(), want);   /* no second row for the game's own 2560x1440 */
     CHECK(runtime_output_native(OUTPUT_MODE_OFF, &w, &h) && w == 2560 && h == 1440 && runtime_output_mode() == OUTPUT_MODE_OFF, "the game's own size");
@@ -286,6 +287,8 @@ static void check_canvas(int five_k) {
     gfx[0x11be] = 0; gfx[0x11bd] = 2; present(); CHECK(gfx[0x11bd] == 2, "the game's own request was replaced");
     gfx[0x11bd] = 0xff; present(); CHECK(gfx[0x11bd] == 0, "the early pick was not applied once docked");
     game_applies_mode(); expect_drawn(1280, 720, "the early pick");
+    pick(OUTPUT_MODE_1080P, 1920, 1080, "1080p"); CHECK(!mfx_output_flag && !mfx_target_flag, "MetalFX on at 1080p");
+    pick(OUTPUT_MODE_1080P_METALFX, 1920, 1080, "1080p + MetalFX"); CHECK(mfx_output_flag && !mfx_target_flag, "MetalFX off at 1080p + MetalFX");
     pick(OUTPUT_MODE_OFF, 2560, 1440, "the game's own");
     pick(OUTPUT_MODE_METALFX, 2560, 1440, "the game's own + MetalFX"); CHECK(mfx_output_flag, "MetalFX off");
     pick(OUTPUT_MODE_NATIVE_4K, 3840, 2160, "4K"); CHECK(!mfx_output_flag && !mfx_target_flag, "MetalFX on at 4K");
