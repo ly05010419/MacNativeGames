@@ -2687,7 +2687,7 @@ and b3f25a09 (texture gather with register offsets as four gathers). Translation
 +
 +            if (vote != null)
 +            {
-+                ASetPred(context, x.Bits(81, 84), vote);
++                ASetPred(context, x.Bits(81, 84), vote, toUniform);
 +            }
 +
 +            int rd = ARd(x, toUniform);
