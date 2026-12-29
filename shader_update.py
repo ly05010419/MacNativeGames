@@ -241,6 +241,11 @@ def can_translate(app, version, tree):
     if ns2:
         if not (tree / f'extracted/{version}/elf/main.elf').is_file():
             return f'the work folder lacks extracted/{version}/elf/main.elf'
+        pins = ba.VERSIONS.get(version, {}).get('aoc') or {}
+        for idx, pin in sorted(pins.items()):
+            if pin.get('required') and not ba.dlc_pack_valid(tree / f'extracted/{version}/aoc/{idx}', pin):
+                return (f'the work folder lacks the verified required add-on pack '
+                        f'extracted/{version}/aoc/{idx} ({pin.get("title_id", idx)})')
         want_rule = manifest.get('shader_key_rule')
         if want_rule and tree_key_rule(tree) != want_rule:
             return f'the work folder uses shader key rule {tree_key_rule(tree)}, the app\'s shaders are of {want_rule}: update the app first'

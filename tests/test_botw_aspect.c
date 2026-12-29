@@ -112,12 +112,40 @@ int main(void) {
     step_camera_frame();
     CHECK(near(runtime_aspect_now(), 1.6), "auto effective 16:10 again");
 
-    /* Picking an explicit ratio (21:9 or 16:9) leaves Auto; fullscreen transitions no longer override it. */
+    /* Switching from one confirmed wide ratio (21:9) to another wide ratio (16:10) or Auto must NOT report the
+       new target ratio via runtime_aspect_now() before botw_aspect_apply() confirms the camera actually wrote it. */
     CHECK(runtime_aspect_set_ratio((float)(21.0 / 9.0)) == 1 && !runtime_aspect_auto(), "set_ratio 21:9 leaves Auto");
     CHECK(near(word_ratio(), 21.0 / 9.0), "explicit 21:9");
+    CHECK(runtime_aspect_now() == 0.0f, "21:9 not effective before camera frame: %g", runtime_aspect_now());
+    step_camera_frame();
+    CHECK(near(runtime_aspect_now(), 21.0 / 9.0), "21:9 effective after camera frame: %g", runtime_aspect_now());
+
+    /* 21:9 -> explicit 16:10: runtime_aspect_now() must drop to 0 until botw_aspect_apply() confirms 16:10. */
+    CHECK(runtime_aspect_set_ratio(1.6f) == 1 && !runtime_aspect_auto(), "switch 21:9 -> 16:10");
+    CHECK(near(word_ratio(), 1.6), "word_ratio now 16:10");
+    CHECK(runtime_aspect_now() == 0.0f, "16:10 must not report effective before botw_aspect_apply: %g", runtime_aspect_now());
+    step_camera_frame();
+    CHECK(near(runtime_aspect_now(), 1.6), "16:10 effective after botw_aspect_apply: %g", runtime_aspect_now());
+
+    /* Re-confirm 21:9, then switch 21:9 -> Auto (fullscreen on 16:10 display): must drop to 0 until confirmed. */
+    CHECK(runtime_aspect_set_ratio((float)(21.0 / 9.0)) == 1, "re-set 21:9");
+    step_camera_frame();
+    CHECK(near(runtime_aspect_now(), 21.0 / 9.0), "21:9 confirmed again");
+    runtime_aspect_view(1600, 1000);
+    runtime_aspect_fullscreen(1);
+    CHECK(runtime_aspect_set_auto() == 1 && runtime_aspect_auto(), "switch 21:9 -> Auto (16:10 fullscreen)");
+    CHECK(near(word_ratio(), 1.6), "auto target 16:10");
+    CHECK(runtime_aspect_now() == 0.0f, "auto 16:10 must not report effective before botw_aspect_apply: %g", runtime_aspect_now());
+    step_camera_frame();
+    CHECK(near(runtime_aspect_now(), 1.6), "auto 16:10 effective after botw_aspect_apply: %g", runtime_aspect_now());
+
+    /* Picking an explicit ratio (21:9 or 16:9) leaves Auto; fullscreen transitions no longer override it. */
+    CHECK(runtime_aspect_set_ratio((float)(21.0 / 9.0)) == 1 && !runtime_aspect_auto(), "set_ratio 21:9 leaves Auto again");
+    CHECK(near(word_ratio(), 21.0 / 9.0), "explicit 21:9 again");
     runtime_aspect_fullscreen(0);
     CHECK(near(word_ratio(), 21.0 / 9.0) && !runtime_aspect_auto(), "explicit 21:9 kept in window");
     CHECK(runtime_aspect_set_ratio((float)ASPECT_GAME) == 1 && !runtime_aspect_auto() && word_ratio() == 0.0f, "set_ratio 16:9");
+    CHECK(runtime_aspect_now() == 0.0f, "16:9 not effective");
     runtime_aspect_fullscreen(1);
     CHECK(word_ratio() == 0.0f && !runtime_aspect_auto(), "explicit 16:9 stays 16:9 in fullscreen");
 

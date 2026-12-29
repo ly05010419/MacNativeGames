@@ -261,7 +261,51 @@ class Bw2ShaderUpdate(unittest.TestCase):
             self.assertIn('main.elf', su.can_translate(app, 'bw2', tree))
             (tree / 'extracted/bw2/elf').mkdir(parents=True)
             (tree / 'extracted/bw2/elf/main.elf').write_bytes(b'elf')
-            self.assertEqual(su.can_translate(app, 'bw2', tree), '')
+            # Missing Upgrade Pack (aoc/3) must be caught before entering translation
+            missing_reason = su.can_translate(app, 'bw2', tree)
+            self.assertIn('aoc/3', missing_reason)
+            # Invalid aoc/3 (failed/unverified report) must also be rejected
+            aoc3 = tree / 'extracted/bw2/aoc/3'
+            aoc3.mkdir(parents=True)
+            (aoc3 / 'index.json').write_text(json.dumps({'status': 'fail', 'romfs_sha256': 'wrong'}))
+            self.assertIn('aoc/3', su.can_translate(app, 'bw2', tree))
+            # Verified aoc/3 passes dlc_pack_valid and allows translation
+            fake_pin = {'title_id': 'test-upgrade', 'size': 4, 'sha256': 'abcd' * 16, 'required': True}
+            (aoc3 / 'index.json').write_text(json.dumps({'status': 'pass', 'romfs_sha256': fake_pin['sha256']}))
+            (aoc3 / 'runtime-index.bin').write_bytes(b'idx')
+            (aoc3 / 'romfs.bin').write_bytes(b'1234')
+            with mock.patch.dict(ba.VERSIONS['bw2']['aoc'], {'3': fake_pin}):
+                self.assertEqual(su.can_translate(app, 'bw2', tree), '')
+
+    def test_bw2_express_make_seed_forwards_shader_list_to_step_shaders_ns2(self):
+        """update_runtime.make_seed() forwards a newer detected shader_list to build_app.step_shaders_ns2(),
+        which passes it via --list to scripts/prepare_ns2_seed.py (and defaults to the repo copy when omitted)."""
+        ba, ur = su.tools()
+        work = self.tmp / 'work'
+        tree = work / 'totk'
+        logs = self.tmp / 'logs'
+        (tree / 'build/spirv-cross').mkdir(parents=True)
+        (tree / 'build/spirv-cross/spirv-cross').write_bytes(b'sc')
+        custom_list = self.tmp / 'downloaded/shader_list.tsv'
+        custom_list.parent.mkdir(parents=True)
+        custom_list.write_text('# newest\n')
+
+        with mock.patch.object(ba, 'step_shaders_ns2') as ns2_step, \
+             mock.patch.object(ba, 'step_shader_libs'), \
+             mock.patch.object(ba, 'build_warm_tool'):
+            ur.make_seed(tree, work, 'bw2', 'bw2', logs, {}, shader_list=custom_list)
+        ns2_step.assert_called_once()
+        self.assertEqual(ns2_step.call_args.kwargs['shader_list'], custom_list)
+
+        ns2 = ba.ns2_game('bw2')
+        calls = []
+        with mock.patch.object(ba, 'check_translator', return_value=work / 'botw2/prebuilt/macos-arm64/totk_xlate'), \
+             mock.patch.object(ba, 'run', side_effect=lambda cmd, log, **kw: calls.append([str(c) for c in cmd])):
+            ba.step_shaders_ns2(tree, ns2, logs, shader_list=custom_list)
+            ba.step_shaders_ns2(tree, ns2, logs)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][calls[0].index('--list') + 1], str(custom_list.resolve()))
+        self.assertEqual(calls[1][calls[1].index('--list') + 1], str(work / 'botw2/assets/shader_list.tsv'))
 
     def test_bw2_update_invokes_ns2_translation_not_switch1_botw(self):
         app = self._fake_bw2_app()

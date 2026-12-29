@@ -3545,9 +3545,10 @@ def step_code_ns2(tree, dump, g, env, logs, app=None, mod=None):
     path.write_text(json.dumps(report, indent=2) + '\n')
 
 
-def step_shaders_ns2(tree, g, logs):
+def step_shaders_ns2(tree, g, logs, *, shader_list=None):
     """The game's shader seed (scripts/prepare_ns2_seed.py: every shader it ships, translated by its own binary for the
-    default bind state and for the bind states its shared list names). Needs the game binary, so it runs after make."""
+    default bind state and for the bind states its shared list names). Needs the game binary, so it runs after make.
+    shader_list: another shared list than the work folder's copy (update_runtime.py: the newest from GitHub)."""
     v = g['version']
     if g['depth_mode'] not in ('minus-w', 'zero'):   # docs/ns2-port.md "Offline shader depth mode": never a guess
         raise BuildError(f'{APPS[v][0]}: its NVN depth mode is not recorded yet (NS2 depth_mode): run build/totk-native-{v} '
@@ -3557,8 +3558,9 @@ def step_shaders_ns2(tree, g, logs):
         build_spirv_cross(tree, logs)
     translator = check_translator(tree, v)
     say('3/4 shaders: finding and translating every shader of the game (a minute or two)')
+    list_path = Path(shader_list).resolve() if shader_list else tree.parent / g['folder'].name / 'assets/shader_list.tsv'
     run([tree / '.venv/bin/python', 'scripts/prepare_ns2_seed.py', '--version', v, '--binary', f'build/totk-native-{v}',
-         '--depth-mode', g['depth_mode'], '--list', tree.parent / g['folder'].name / 'assets/shader_list.tsv', '--logs', logs,
+         '--depth-mode', g['depth_mode'], '--list', list_path, '--logs', logs,
          '--translator', translator], logs / f'prepare-ns2-seed-{v}.log', cwd=tree)
 
 

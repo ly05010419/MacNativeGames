@@ -357,7 +357,7 @@ def make_seed(tree, work, game, version, logs, env, shader_list=None, *, app=Non
     say('making the startup shaders from the work folder\'s game files (no game file or keys)')
     ns2 = build_app.ns2_game(version)
     if ns2:   # every shader the game ships, translated by its new binary (prepare_ns2_seed.py)
-        build_app.step_shaders_ns2(tree, ns2, logs)
+        build_app.step_shaders_ns2(tree, ns2, logs, shader_list=shader_list)
     elif game == 'botw':
         build_app.step_shaders_botw(tree, work / 'botw', logs, version=version, shader_list=shader_list)
     else:

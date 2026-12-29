@@ -12,7 +12,7 @@ static float g_uw_start;   /* TOTK_ASPECT's ratio, 0 without it */
 static _Atomic(uint32_t) g_uw_on;
 static int g_uw_written;        /* the field holds the wide ratio this code wrote (present thread only) */
 static float g_uw_written_val;  /* the wide ratio written to the projection field (present thread only) */
-static _Atomic int g_uw_effective;   /* the wide ratio stayed in the field from one present to the next: the picture is wide */
+static _Atomic(uint32_t) g_uw_effective_bits;   /* float bits of the wide ratio confirmed in the camera field; 0 = not effective */
 static _Atomic(uint32_t) g_uw_view_bits;     /* runtime_aspect_view: the drawable's width / height, float bits */
 #if !TARGET_OS_IPHONE
 static _Atomic int g_uw_auto;   /* Mac Auto (PR #2280): the screen's shape in full screen, 16:9 in a window */
@@ -28,6 +28,7 @@ static float aspect_requested(void) {   /* TOTK's parser (aspect_math.h); "displ
 static void botw_aspect_word(int on) {
     uint32_t wb = botw_aspect_float_bits(g_uw_wide);
     atomic_store(&g_uw_wide_bits, wb);
+    if (!on || atomic_load(&g_uw_effective_bits) != wb) atomic_store(&g_uw_effective_bits, 0);
     if (g_uw_word) atomic_store(g_uw_word, on ? wb : 0u);
 }
 #if TARGET_OS_IPHONE
@@ -60,6 +61,7 @@ static void botw_aspect_install(Module *m) {
     atomic_store(&g_uw_auto, 0);   /* Auto is a choice, not the start: start stays 16:9 (commit 66671520) */
 #endif
     atomic_store(&g_uw_on, start != 0);
+    atomic_store(&g_uw_effective_bits, 0);
     botw_aspect_writer(m); botw_aspect_word(start != 0);
     fprintf(stderr, "[botw] ultrawide: the settings panel picks Auto / 16:9 / 16:10 / 21:9 / 32:9, starts %s (%.4f)\n",
             start ? "wide" : "at 16:9", g_uw_wide);
@@ -79,26 +81,31 @@ static void botw_aspect_apply(void) {
     const float game = 16.0f / 9.0f;
     float wide = botw_aspect_bits_float(atomic_load(&g_uw_wide_bits));
     if (atomic_load(&g_uw_on)) {
-        if (now == wide) { atomic_store(&g_uw_effective, 1); g_uw_written_val = wide; return; }
+        if (now == wide) { atomic_store(&g_uw_effective_bits, botw_aspect_float_bits(wide)); g_uw_written_val = wide; return; }
         if (fabsf(now - game) > 1e-4f && !(g_uw_written && now == g_uw_written_val)) {   /* not set up yet (the constructor's 4:3) or another ratio: left as it is */
             static float told; if (now != told) { told = now; fprintf(stderr, "[botw] ultrawide: main camera aspect %g, not 16:9: left as it is\n", now); }
             return;
         }
-        atomic_store(&g_uw_effective, 0);
+        atomic_store(&g_uw_effective_bits, 0);
         memcpy(proj + 0xb0, &wide, 4);
         static unsigned rewrites;   /* the game set 16:9 again after a write of ours: it sets the aspect each frame here */
         if (!g_uw_written && !rewrites) fprintf(stderr, "[botw] ultrawide: main camera %p, aspect %g -> %g\n", (void *)proj, now, wide);
         else if (g_uw_written && fabsf(now - game) <= 1e-4f && (++rewrites == 1 || rewrites % 600 == 0)) fprintf(stderr, "[botw] ultrawide: the game set 16:9 again (%u times)\n", rewrites);
         g_uw_written = 1; g_uw_written_val = wide;
     } else {
+        atomic_store(&g_uw_effective_bits, 0);
         if (!g_uw_written || now != g_uw_written_val) return;   /* only the ratio this code wrote is put back */
-        memcpy(proj + 0xb0, &game, 4); g_uw_written = 0; g_uw_written_val = 0; atomic_store(&g_uw_effective, 0);
+        memcpy(proj + 0xb0, &game, 4); g_uw_written = 0; g_uw_written_val = 0;
     }
     proj[8] = 1;   /* dirty: the matrix is rebuilt from the fields */
 }
-/* The present stretches the canvas only while the camera really draws wide (g_uw_effective): a ratio the game puts back,
-   or a camera not made yet, leaves the picture 16:9 instead of stretching it (2026-10-23, 1.6.0 stretched). */
-float runtime_aspect_now(void) { return g_uw_main && atomic_load(&g_uw_on) && atomic_load(&g_uw_effective) ? botw_aspect_bits_float(atomic_load(&g_uw_wide_bits)) : 0; }
+/* The present stretches the canvas only while the camera really draws the active wide ratio (g_uw_effective_bits == target):
+   a ratio the game puts back, a camera not made yet, or a ratio switch not yet confirmed leaves the picture unstretched (2026-10-23, 1.6.0 stretched). */
+float runtime_aspect_now(void) {
+    if (!g_uw_main || !atomic_load(&g_uw_on)) return 0;
+    uint32_t target = atomic_load(&g_uw_wide_bits);
+    return target && atomic_load(&g_uw_effective_bits) == target ? botw_aspect_bits_float(target) : 0;
+}
 /* The settings panel (frontend.m, which also gives the window that shape): a ratio, 0.5..8; within 1% of 16:9 the
    game's own. The camera writer takes the new ratio from the data page at the next frame, also from one wide ratio to
    another. */

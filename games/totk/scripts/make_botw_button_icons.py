@@ -316,6 +316,12 @@ def layout_plan(controls, version='botw190'):
     return icons_plan.botw_glyphs(inputs, version), icons_plan.botw_diamond(inputs)
 
 
+def default_controls(version):
+    """The game's default controls.txt path: BotW2/ for bw2, BotW/ for Switch 1 Breath of the Wild."""
+    folder = 'BotW2' if version == 'bw2' else 'BotW'
+    return Path.home() / 'Library/Application Support/MacNativeGames' / folder / 'controls.txt'
+
+
 def default_style(kind):
     """playstation when controller-type.txt (kind) says so; else xbox."""
     return 'playstation' if kind.is_file() and kind.read_text().strip() == 'playstation' else 'xbox'
@@ -331,8 +337,8 @@ def main():
                         'runtime-index.bin (auto-detected next to romfs for bw2)')
     parser.add_argument('--version', choices=VERSIONS, help='the game version (default: the one the app was built '
                         'from, botw190 with --romfs)')
-    parser.add_argument('--controls', type=Path, default=DATA/'controls.txt',
-                        help='the layout (default: the game\'s controls.txt; a missing file is the default layout)')
+    parser.add_argument('--controls', type=Path, default=None,
+                        help='the layout (default: the game\'s controls.txt in BotW/ or BotW2/; a missing file is the default layout)')
     parser.add_argument('--plan', type=Path, help='JSON {"glyphs": [[code point, code point shown], ...], "diamond": '
                         '{switch letter: bottom|right|left|top}} (the builder\'s plan; replaces --controls)')
     parser.add_argument('--style', choices=STYLES, help='the button icons: xbox (the font\'s letters) or playstation '
@@ -369,7 +375,8 @@ def main():
         for need in (aocup_image, aocup/'runtime-index.bin'):
             if not need.is_file():
                 parser.error(f'{need} not found')
-    kind = args.controls.with_name('controller-type.txt')
+    controls = args.controls or default_controls(args.version)
+    kind = controls.with_name('controller-type.txt')
     style = args.style or ('xbox' if args.plan else default_style(kind))   # the builder's plan names its style
     if style == 'playstation' and args.version not in ('botw190', 'bw2'):
         sys.exit("the PlayStation icons are drawn for 1.9.0 / bw2's sheet only (1.6.0's cells are smaller and not checked)")
@@ -379,7 +386,7 @@ def main():
     else:
         if kind.is_file() and kind.read_text().strip() == 'switch':
             sys.exit(f'{kind} says switch: a Nintendo controller\'s face buttons go by label, which this does not draw')
-        glyphs, slots = layout_plan(args.controls.read_bytes() if args.controls.is_file() else None, args.version)
+        glyphs, slots = layout_plan(controls.read_bytes() if controls.is_file() else None, args.version)
     assert set(slots) <= set(PARTS) and set(slots.values()) <= set(BUTTON), f'bad diamond plan {slots}'
     index = read_index(romfs/'runtime-index.bin')
     aocup_index = read_index(aocup/'runtime-index.bin') if aocup is not None else {}
