@@ -616,7 +616,7 @@ static void hdr_start(const char *env, const char *file) {
 static void hdr_probe(void) {
     assert(getenv("SETTINGS_TEST_DIR"));
     unsetenv("TOTK_HDR_CONTROL"); unsetenv("TOTK_MFX");
-#if !defined(TOTK_GAME_V143) && !defined(GAME_BOTW190)
+#if !defined(TOTK_GAME_V143) && !defined(GAME_BOTW190) && !defined(GAME_BOTW2)
     /* 1.2.1 and Breath of the Wild 1.6.0 have no HDR: no row, and auto changes nothing */
     hdr_start("auto", "auto"); front_hdr_auto(16, "probe XDR");
     assert(!totk_hdr_available() && front_hdr_choice() == HDR_CHOICE_OFF && !front_hdr_enabled());

@@ -57,6 +57,9 @@ static void hdr_capture(NvProg *pr) {
 #ifdef GAME_BOTW190   /* the canvas copy into the presented image (vertex e4b5b096, fragment ecb4242e: a plain nearest copy) */
     if(strncmp(pr->sh[1]->key,"ecb4242efaf4042be5db42db3b06b93d16e1087c47db79882dc534df9e646f73-",65) ||
        strncmp(pr->sh[0]->key,"e4b5b0967a3cd0b34a651ab97dd905f69265b56fc2adfbe154fcfb65b4287e76-",65))return;
+#elif defined(GAME_BOTW2)   /* BotW NS2 canvas copy into the presented image (vertex 01a7cc4e, fragment d1425740: plain single-texture copy) */
+    if(strncmp(pr->sh[1]->key,"d1425740b8349ab25249ae8c1e87bcb6e57997bba1f0e80421b2b15a5b92fb20-",65) ||
+       strncmp(pr->sh[0]->key,"01a7cc4e4f182b316a07bf0662d61a744dc693a9b7c34cc35d9a0ea08684457c-",65))return;
 #else
     if(strncmp(pr->sh[1]->key,"dd3d1e0ebf73242845970b5655fac199a30f5acf747975c5e771caa49af8b12b-",65) ||
        strncmp(pr->sh[0]->key,"1a40e5f5ff257e13293c01b8e293a619d2ae8cdcffd8e4083e04dd7f59fd2273-",65))return;

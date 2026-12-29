@@ -22,10 +22,10 @@ static int g_hdr_companion_store = 1;
 #else
 static int g_hdr_companion_store;
 #endif
-/* The guest formats a companion stands in for: TOTK's R11G11B10F scene targets; Breath of the Wild 1.9.0's compose
- * and canvas are RGB10A2 unorm (Savage Wind docs/hdr.md, RenoDX botw: the same two targets become RGBA16F). */
+/* The guest formats a companion stands in for: TOTK's R11G11B10F scene targets; Breath of the Wild 1.9.0 and NS2's
+ * compose and canvas use RG11B10Float and RGB10A2Unorm (Savage Wind docs/hdr.md, RenoDX botw: both become RGBA16F). */
 static int hdr_shadow_format(MTLPixelFormat f) {
-#ifdef GAME_BOTW190
+#if defined(GAME_BOTW190) || defined(GAME_BOTW2)
     if(f==MTLPixelFormatRGB10A2Unorm)return 1;
 #endif
     return f==MTLPixelFormatRG11B10Float;

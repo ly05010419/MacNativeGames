@@ -499,7 +499,7 @@ static void settings_restore_start(void) {
  settingsRestoreTimer=[NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t){(void)t;settings_restore_ready();}];
  [NSRunLoop.mainRunLoop addTimer:settingsRestoreTimer forMode:NSRunLoopCommonModes];
 }
-#define SETTINGS_HDR_ROWS 2   /* the effects page's HDR rows on 1.4.3 and BotW 1.9.0 when HDR is available (settings_hdr_rows; PR #1129) */
+#define SETTINGS_HDR_ROWS 2   /* the effects page's HDR rows on 1.4.3, BotW 1.9.0 and BotW NS2 when HDR is available (settings_hdr_rows; PR #1129) */
 #ifdef GAME_SPLR
 extern int runtime_splr_dynamic(void);
 extern int runtime_splr_hybrid_aim(void);
@@ -726,8 +726,8 @@ static TOTKSettingRow *settings_ssao_row(void) {
 }
 /* The effects page: the two distances (1.4.3), then a switch per effect (a greyed "not in this version" when the game's
    shaders are not the ones the switches know). */
-#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190)
-/* HDR / EDR (PR #1129, the RenoDX approach; Mac, TOTK 1.4.3 and Breath of the Wild 1.9.0): the switch and the game's brightness (its white in SDR-white
+#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(GAME_BOTW2)
+/* HDR / EDR (PR #1129, the RenoDX approach; Mac, TOTK 1.4.3, Breath of the Wild 1.9.0 and NS2): the switch and the game's brightness (its white in SDR-white
    units). hdr.txt holds on / off / auto (hdr_auto.h); each tone-mapping value its own hdr-<name>.txt (totk_hdr.h lists all thirteen; the
    others, peak (0: the display's headroom), UI white, exposure, ..., are set in their files; the page has no room). Off leaves every shader, pipeline and texture as without HDR (nvn_mtl.m keeps both compose shaders).
    Frame interpolation runs with it: MetalFX then makes HDR frames from the FP16 canvas (totk_mfx.m). */

@@ -9,8 +9,9 @@
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
-/* The games whose Mac build has the HDR engine: TOTK (1.4.3 checks it at run time, totk_hdr_available) and Breath of
- * the Wild 1.9.0 (its compose f7ee6fe1, botw_hdr_compose_source). BotW 1.6.0 has none. */
+/* The games whose Mac build has the HDR engine: TOTK (1.4.3 checks it at run time, totk_hdr_available), Breath of
+ * the Wild 1.9.0 (its compose f7ee6fe1, botw_hdr_compose_source), and Breath of the Wild NS2 (GAME_BOTW2, compose
+ * 8df2e4b9, bw2_hdr_compose_source). BotW 1.6.0 has none. */
 #if defined(__APPLE__) && TARGET_OS_OSX && (!defined(GAME_BOTW) || defined(GAME_BOTW190))
 #define TOTK_HDR_MAC 1
 #endif
@@ -24,7 +25,7 @@ static inline int totk_hdr_requested(void) {
     return 0;
 #endif
 }
-/* Only the Mac frontend built for TOTK 1.4.3 or BotW 1.9.0 has verified a compose hash and
+/* Only the Mac frontend built for TOTK 1.4.3, BotW 1.9.0, or BotW NS2 has verified a compose hash and
  * source layout. Shared graphics objects must ask it: they serve other versions too. */
 #if defined(TOTK_HDR_MAC) && !defined(TOTK_HDR_FRONTEND)
 extern int front_hdr_supported(void) __attribute__((weak_import));
@@ -33,7 +34,7 @@ extern int front_hdr_enabled(void) __attribute__((weak_import));
 static inline int totk_hdr_available(void) {
 #if defined(TOTK_HDR_MAC)
 #ifdef TOTK_HDR_FRONTEND
-#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190)
+#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(GAME_BOTW2)
     static _Atomic int cached=-1;int v=atomic_load(&cached);
     if(v<0){const char *e=getenv("TOTK_HDR_CONTROL");v=!(e && !strcmp(e,"0"));atomic_store(&cached,v);}return v;
 #else
