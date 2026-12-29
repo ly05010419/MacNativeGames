@@ -117,6 +117,10 @@ int main(int argc, char **argv) { @autoreleasepool {
     remove(saved); unsetenv("TOTK_SLOT_OWNER"); unsetenv("TOTK_VR_CONTROL");
     mouseAutoPads = 1; load_mouse_mode(); check(mouseAuto && !runtime_mouse_enabled(), "nothing picked: waits until the controllers are known");
     mouse_auto_update(); check(!runtime_mouse_enabled(), "a controller is connected: mouse mode stays off");
+    mouseAutoPads = 0; mouseAutoHid = 1; mouse_auto_update();
+    check(!runtime_mouse_enabled(), "a DualSense is plugged in, GameController has not handed it over yet: stays off");
+    mouseAutoHid = 0; mouse_auto_update(); check(runtime_mouse_enabled(), "no pad on either side: on");
+    mouseAutoHid = -1; mouseAutoPads = 1; mouse_auto_update(); spin();
     mouseAutoPads = 0; mouse_auto_update(); check(runtime_mouse_enabled() && motionMouse == 1 && access(saved, F_OK), "no controller: mouse mode on, not saved");
     runtime_mouse_button(1, 1); check(layoutHeld == 2, "its buttons work");
     mouseAutoPads = 1; mouse_auto_update(); spin();

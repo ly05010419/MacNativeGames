@@ -35,6 +35,7 @@ static void (*mouseHook)(void);                /* the window: mouse mode changed
 #endif
 static int mouseAuto;                          /* main thread */
 static int mouseAutoPads = -1;                 /* tests/mouse/probe.m: 0 no controller, 1 one connected; -1 ask */
+static int mouseAutoHid = -1;                  /* the probe too: a pad GameController has yet to hand over; -1 ask */
 static dispatch_source_t mouseAutoTimer;       /* main thread */
 
 #if (defined(GAME_BOTW190) || defined(GAME_BOTW2)) && TARGET_OS_OSX
@@ -149,6 +150,9 @@ static int mouse_auto_allowed(void) {
 #endif
 }
 static int mouse_auto_pad_connected(void) {   /* main thread */
+#if TARGET_OS_OSX
+    if (mouseAutoHid >= 0 ? mouseAutoHid : hid_pad_gamecontroller_attached()) return 1;
+#endif
     if (mouseAutoPads >= 0) return mouseAutoPads;
     int detected = -1;
     runtime_gamepad_type(&detected);   /* GameController, Switch 2 Pro, generic HID */
