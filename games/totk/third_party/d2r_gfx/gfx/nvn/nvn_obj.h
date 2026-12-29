@@ -206,6 +206,7 @@ void botw_mfx_scene_ready(void);   /* the upscale draw happened (or MetalFX repl
    (2026-10-23). 1.9.0 found bd7ffdd4 by its 1600x900 source and 1920x1080 target on the Kakariko route. */
 #define BOTW_MFXUP_KEY "bd7ffdd435c6c3bc997653d5fb9a0cc7f2f411dd51ce88c3cafe6574c8624908-"
 #define BOTW_MFXUP_DOCK_KEY(fs) int botw_ = !strncmp((fs)->key, BOTW_MFXUP_KEY, 65); if (botw_) botw_mfx_scene_ready();
+#define BOTW_MFXUP_DOCK_MARK(fs) if (!strncmp((fs)->key, BOTW_MFXUP_KEY, 65)) botw_mfx_scene_ready();
 #define BOTW_AND_NOT_DOCK && !botw_
 #define BOTW_MFXUP_DOCK_REGION(cw, ch, src) if (botw_ && !why) { (cw) = (src).width; (ch) = (src).height; }
 /* Breath of the Wild's upscale draw writes RGB only (mask 0x7): the canvas keeps its cleared alpha, which nothing reads
@@ -269,6 +270,34 @@ int botw_wb_from_stage(void *e);   /* 1 written back from the stage, 0 failed, W
    nvn_dirty.c); its protect then did nothing, and a kept "tracked" would let the replay's shortcut call it clean next time */
 #define BOTW_REUP_TRACKED(pk, t) (pk)->tracked = nvn_dirty_tracked((t)->mem, (t)->L.size);
 #else
+#ifdef GAME_BOTW2
+/* Breath of the Wild NS2 (GAME_BOTW2): the same scene / UI boundary and camera layout as 1.9.0. Its canvas is
+   RG11B10Float in SDR (RGB10A2Unorm in carried / HDR paths), its Ampere FXAA / upscale draw is a2047493
+   (agl_technique_pfx.sharcb|bahs|2005, RGB-only mask 0x7), its compose draw is 8df2e4b9 (SDR) / e1031201 (native HDR),
+   and its camera block (gsys_context) is vertex uniform 0, 2336 bytes (same 2320-byte shader block layout as 1.9.0). */
+#define MFX_CANVAS_FMT_OK(f) (pf_is_float(f) || (f) == MTLPixelFormatRGB10A2Unorm)
+void botw_mfx_scene_ready(void);
+int botw_mfx_ui_draw(void *prog);
+void botw_mfx_frame_reset(void);
+void botw_mfx_no_ui_scene(void);
+#define BOTW_MFXUP_KEY "a2047493adbd566afca670cd8305c2a6bf52cec94c96cf258aeac267c21fcd5d-"
+#define BOTW_MFXUP_DOCK_KEY(fs) int botw_ = !strncmp((fs)->key, BOTW_MFXUP_KEY, 65);
+#define BOTW_MFXUP_DOCK_MARK(fs) if (!strncmp((fs)->key, BOTW_MFXUP_KEY, 65)) botw_mfx_scene_ready();
+#define BOTW_AND_NOT_DOCK && !botw_
+#define BOTW_MFXUP_DOCK_REGION(cw, ch, src) if (botw_ && !why) { (cw) = (src).width; (ch) = (src).height; }
+#define BOTW_MFXUP_MASK_BAD (botw_ ? (S.chmask.mask & 0x7) != 0x7 : (S.chmask.mask & 0xf) != 0xf)
+#define MFX_UI_DRAW(pr) botw_mfx_ui_draw((__bridge void *)(pr))
+#define BOTW_MFX_FRAME_RESET() botw_mfx_frame_reset();
+#define BOTW_MFX_NO_UI_SCENE() botw_mfx_no_ui_scene();
+#define MFX_CAM_SLOT 0
+#define MFX_CAM_SIZE 2336
+/* Breath of the Wild's Nintendo Switch 2 Edition: the rule of the versions above. Its canvas (2560x1440, R11G11B10) holds
+   the finished scene and the menus' blurred picture as full-screen triangles and nothing else but the UI's 6-index quads
+   (2026-12-16, every draw of a frame in the world, the pouch and the map). */
+#define UW_UI_BEGINS(pr) 1
+int botw_uw_scene_picture(void);   /* end of nvn_mtl.m */
+#define UW_NOT_UI_DRAW(vs, dw, di) ((dw ? dw->count : di ? di->count : 0) != 6 || botw_uw_scene_picture())
+#else
 #define MFX_CANVAS_FMT_OK(f) pf_is_float(f)
 #ifdef GAME_OOT
 /* Ocarina of Time's frame interpolation (2026-11-10, run g44): the scene ends at the first draw into the canvas after the
@@ -281,17 +310,8 @@ int botw_wb_from_stage(void *e);   /* 1 written back from the stage, 0 failed, W
 #else
 #define MFX_UI_DRAW(pr) mfx_ui_vs(pr->sh[0]->key)
 #endif
-#ifdef GAME_BOTW2
-/* Breath of the Wild's Nintendo Switch 2 Edition: the rule of the versions above. Its canvas (2560x1440, R11G11B10) holds
-   the finished scene and the menus' blurred picture as full-screen triangles and nothing else but the UI's 6-index quads
-   (2026-12-16, every draw of a frame in the world, the pouch and the map). */
-#define UW_UI_BEGINS(pr) 1
-int botw_uw_scene_picture(void);   /* end of nvn_mtl.m */
-#define UW_NOT_UI_DRAW(vs, dw, di) ((dw ? dw->count : di ? di->count : 0) != 6 || botw_uw_scene_picture())
-#else
 #define UW_UI_BEGINS(pr) mfx_ui_vs(pr->sh[0]->key)
 #define UW_NOT_UI_DRAW(vs, dw, di) !uw_ui_vs(vs) || (dw ? dw->count : di ? di->count : 0) != 6
-#endif
 #define BOTW_MFX_FRAME_RESET()
 #ifdef GAME_OOT
 void oot_mfx_no_ui_scene(void);   /* as Breath of the Wild's botw_mfx_no_ui_scene (end of nvn_mtl.m) */
@@ -307,8 +327,10 @@ void oot_mfx_no_ui_scene(void);   /* as Breath of the Wild's botw_mfx_no_ui_scen
 #endif
 #define BOTW_MFXUP_MASK_BAD (S.chmask.mask & 0xf) != 0xf
 #define BOTW_MFXUP_DOCK_KEY(fs)
+#define BOTW_MFXUP_DOCK_MARK(fs)
 #define BOTW_AND_NOT_DOCK
 #define BOTW_MFXUP_DOCK_REGION(cw, ch, src)
+#endif
 #define BOTW_T2B_NOTE(c, t, mb, mo, n)
 #define BOTW_SERIAL_NOTE(k, what)
 #define BOTW_TILELOG_NOTE(t)
@@ -519,6 +541,10 @@ void ui_pack_harvest(const char *fs_key, const tex_t *t);
 #else
 #define TAA_COMPOSE(fs) !strncmp(fs->key, "d14b1c38f70d2ed8355a18183099d088e798b831f919c8be4d1f797a3cdc2689-", 65)
 #endif
+#elif defined(GAME_BOTW2)
+/* Breath of the Wild NS2 (uking_pass_shader.sharcb): 8df2e4b9 (bahs|551, SDR counterpart of 1.9.0 f7ee6fe1) and
+   e1031201 (bahs|561, native HDR compose); both sample the linear HDR scene at slot 0 and bloom at slot 1. */
+#define TAA_COMPOSE(fs) (!strncmp((fs)->key, "8df2e4b9effddb1f1a874a09914c37bac8e348df06315925efb3cecc1bddd15c-", 65) || !strncmp((fs)->key, "e10312019a4e8c0ea507142e5e0bc42ae8cd3131c180d5cf769a6e890b4ca9c0-", 65))
 #elif defined(GAME_SPLR)
 /* Linear HDR scene at slot 0; bloom at 1 and color-grading LUT at 2, before the HUD. */
 #define TAA_COMPOSE(fs) !strncmp(fs->key, "497030cc168cca360ac7728b0fb1ca59ae18a4970dce2046b4065fbbac141c01-", 65)
