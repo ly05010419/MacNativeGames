@@ -221,6 +221,8 @@ For 1.4.3 the app also has a set of its own (listed first under "MacNativeGames"
 
 Breath of the Wild 1.9.0 has the same page, with one cheat of its own: weapons, bows and shields never wear out. Use it in place of the two durability cheats of the downloaded file, which cannot be switched on here.
 
+Breath of the Wild Nintendo Switch 2 Edition has the same page, with four cheats of its own: equipment never wears out, invincible including ice water, infinite stamina, and infinite arrows. Each is written only while the word is still the game's own.
+
 A cheat that changes the game's code is put back when you switch it off; a cheat that sets a value (hearts, materials) leaves the value where it is. The app rewrites some of the game's code itself (43,496 words of 1.4.3's main), and a cheat that would write one of those words cannot be switched on: the page says why next to its switch, and so does a cheat with an instruction the interpreter does not know or two cheats changing the same place. An app built before this page has no record of those words; until it is updated once (an express update is enough) cheats that change code cannot be used, cheats that set values still work. Not on iPhone or iPad (the game's code there cannot be changed).
 
 ## Characters (Tears of the Kingdom, Mac)

@@ -13,11 +13,11 @@ static int failures, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); } } while (0)
 
 #ifdef GAME_BOTW2
-enum { AT = 0x428b80, WORDS = 7, MAIN_SIZE = 0x429000 };
+enum { AT = 0x428b80, WORDS = 7, MAIN_SIZE = 0xa40000, EXPECT_CHEATS = 5 };
 #define EXPECT_BID "417ADA05F4C747CD"
 #define PROBE_NAME "botw2-durability"
 #else
-enum { AT = 0x7b09e0, WORDS = 7, MAIN_SIZE = 0x7b1000 };
+enum { AT = 0x7b09e0, WORDS = 7, MAIN_SIZE = 0x7b1000, EXPECT_CHEATS = 2 };
 #define EXPECT_BID "CD57B23FA4BBAD65"
 #define PROBE_NAME "botw190-durability"
 #endif
@@ -54,13 +54,32 @@ static void run(const Cheat *c, uint64_t *saved) {
     char err[160] = "";
     CHECK(cheat_run(c, &env, err, sizeof err) == 1, "the cheat: %s", err);
 }
+#ifdef GAME_BOTW2
+static uint32_t word_at(uint32_t off) { uint32_t w; memcpy(&w, main_mem + off, 4); return w; }
+static void put_word(uint32_t off, uint32_t w) { memcpy(main_mem + off, &w, 4); }
+/* sites: {offset, retail word, written word}. Retail words take the new ones, a second run is idempotent with 0 writes,
+   and mismatched words are left untouched with 0 writes. */
+static void patch_sites(const Cheat *c, const uint32_t sites[][3], int n, uint64_t *saved, const char *name) {
+    for (int i = 0; i < n; i++) put_word(sites[i][0], sites[i][1]);
+    writes = 0; run(c, saved);
+    CHECK(writes == n, "%s: expected %d writes, got %d", name, n, writes);
+    for (int i = 0; i < n; i++) CHECK(word_at(sites[i][0]) == sites[i][2], "%s: site %d not written", name, i);
+    writes = 0; run(c, saved);
+    CHECK(writes == 0, "%s: rerun expected 0 writes, got %d", name, writes);
+    for (int i = 0; i < n; i++) CHECK(word_at(sites[i][0]) == sites[i][2], "%s: run again %d", name, i);
+    for (int i = 0; i < n; i++) put_word(sites[i][0], 0x12345678);
+    writes = 0; run(c, saved);
+    CHECK(writes == 0, "%s: mismatch expected 0 writes, got %d", name, writes);
+    for (int i = 0; i < n; i++) CHECK(word_at(sites[i][0]) == 0x12345678, "%s: other word %d changed", name, i);
+}
+#endif
 int main(void) {
     static Cheat cs[8];
     static uint64_t saved[16];
     char err[128] = "";
     main_mem = calloc(1, MAIN_SIZE);
     int n = cheat_parse(mng_cheats_text, cs, 8, err, sizeof err);
-    CHECK(n == 2 && !strcmp(MNG_CHEATS_BID, EXPECT_BID), "parse: %d %s", n, err);
+    CHECK(n == EXPECT_CHEATS && !strcmp(MNG_CHEATS_BID, EXPECT_BID), "parse: %d %s", n, err);
     memcpy(main_mem + AT, wear_retail_words, 4 * WORDS);
     for (int i = 0; i < 2; i++) {
         writes = 0;
@@ -84,6 +103,17 @@ int main(void) {
         CHECK(writes == 0 && !memcmp(main_mem + AT, snap, sizeof snap),
               "single-word mismatch (word %d): writes=%d", patched_idx[p], writes);
     }
+#ifdef GAME_BOTW2
+    static const uint32_t invincible[][3] = {{0x96183c, 0xb9000013, 0xd503201f}, {0x95f3e8, 0xb90002b9, 0xd503201f},
+                                             {0x95f3c8, 0x97fb236b, 0xd503201f}};
+    static const uint32_t stamina[][3] = {{0x961b20, 0xbd00a668, 0xd503201f}};
+    static const uint32_t arrows[][3] = {{0xa3c544, 0x4b160128, 0x51000128}};
+    CHECK(!strcmp(cs[2].name, "MNG: Invincible (Including Ice Water)") && !strcmp(cs[3].name, "MNG: Infinite Stamina") &&
+          !strcmp(cs[4].name, "MNG: Infinite Arrows"), "names: %s / %s / %s", cs[2].name, cs[3].name, cs[4].name);
+    patch_sites(&cs[2], invincible, 3, saved, "invincible");
+    patch_sites(&cs[3], stamina, 1, saved, "stamina");
+    patch_sites(&cs[4], arrows, 1, saved, "arrows");
+#endif
 
     void *table[16] = {0};
     table[0x78 / 8] = (void *)take;
