@@ -25,6 +25,7 @@ static int mtl_fps_target(void) { return fps; }
 static void *front_metal_layer(void) { return &the_link; }
 static int link_range(int mode) { the_link.sets++; return mode == 3 ? 30 : hz; }
 static void *link_main(void *a) { return a; }
+static _Atomic int g_direct; static int go_direct, restarts; static int direct_wanted(void) { return go_direct; } static void line_restart(void) { restarts++; }   /* straight to the display (Ocarina of Time) */
 #define MLOG(...) ((void)0)
 #define MDIE(...) return
 #define CAMetalDisplayLink Link
@@ -44,6 +45,13 @@ int main(void) {
         link_sync(); if (!g_rescue_mode) return 9;                       /* still covered: the rescue goes on */
         visible = 1; link_sync(); if (g_rescue_mode || g_dm_present_link != 1 || g_rescue_back_ns != 3000000000ull) return 10;
         g_rescue_mode = 1; g_dm_present_link = 0; g_rescue_back_at = 96000000000ull; link_sync(); if (!g_rescue_mode) return 11;   /* silent though visible: waits as before */
+    }
+    if (DIRECT) {   /* straight to the display and back; a link started for a window covered only a moment is stopped too */
+        g_rescue_mode = 0; g_dm_present_link = 1; link_sync();
+        go_direct = 1; link_sync(); if (g_link_mode != 0 || restarts != 1) return 12;
+        g_link = 0; g_link_mode = 9; link_sync(); if (g_link_mode != 9) return 13;              /* no link: nothing to do */
+        g_link = &the_link; link_sync(); if (g_link_mode != 0 || restarts != 1) return 14;      /* one is running, never matched to a mode */
+        go_direct = 0; link_sync(); if (g_link_mode != 1 || restarts != 2) return 15;
     }
     return 0;
 }
@@ -66,7 +74,7 @@ class DisplayLinkRate(unittest.TestCase):
         lines = [line for line in body.split('\n') if 'CFRunLoopPerformBlock' not in line]   # switching the link off: not looked at here
         body = '\n'.join(lines).replace('link.preferredFrameRateRange', 'link->preferredFrameRateRange')
         with tempfile.TemporaryDirectory() as tmp:
-            source, probe = Path(tmp) / 'probe.c', Path(tmp) / 'probe'; source.write_text(PROBE.replace('%s', body).replace('RESCUE_ENDS', str(int('runtime_front_window_visible' in body))))
+            source, probe = Path(tmp) / 'probe.c', Path(tmp) / 'probe'; source.write_text(PROBE.replace('%s', body).replace('RESCUE_ENDS', str(int('runtime_front_window_visible' in body))).replace('DIRECT)', f"{int('direct_wanted' in body)})"))
             built = subprocess.run(['xcrun', 'clang', '-w', str(source), '-o', str(probe)], capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr)
             self.assertEqual(subprocess.run([str(probe)], timeout=20).returncode, 0)

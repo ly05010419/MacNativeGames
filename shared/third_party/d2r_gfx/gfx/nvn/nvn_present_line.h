@@ -13,11 +13,24 @@
 #define NVN_LINE_SOON 10
 #define NVN_LINE_ROOM 0.006      // over two refreshes: what is left after a move is a refresh and this
 #define NVN_LINE_WATCH 180       // pictures after a move in which a late one counts against it
-typedef struct { int n, groups, need, since; double least; } nvn_line;   // n, least: this group; groups: with room, in a row
+#define NVN_LINE_QUICK 90        // pictures after the start or a return to the window in which all the spare refreshes go at once
+#define NVN_LINE_QUICK_N 4       // after this many pictures
+#define NVN_LINE_QUICK_SKIP 8    // pictures already in the line when it moved: they say nothing about it
+typedef struct { int n, groups, need, since, quick, skip; double least; } nvn_line;   // n, least: this group; groups: with room, in a row
 /* waited: from the end of the GPU's work on the picture to the screen (s). refreshes: how long the one before it was up, of the
-   ticks it should have been. 1: move the beat back by one refresh now. */
+   ticks it should have been. Returns the refreshes to move the beat back by now: one, or while quick runs (the caller sets it to
+   NVN_LINE_QUICK when the pictures start) all that can be spared: one at a time took 0.5 to 1.5 s, felt as a late camera. */
 static inline int nvn_line_note(nvn_line *l, double waited, int refreshes, int ticks, double tick) {
     if (!l->need) l->need = 1;
+    if (l->quick > 0) {
+        if (!--l->quick) { l->n = l->skip = 0; return 0; }
+        if (l->skip) { l->skip--; return 0; }
+        if (!l->n || waited < l->least) l->least = waited;
+        const int spare = (int)((l->least - 2 * tick - NVN_LINE_ROOM) / tick);
+        if (++l->n < NVN_LINE_QUICK_N) return 0;
+        l->n = 0; if (spare < 1) return 0;
+        l->skip = NVN_LINE_QUICK_SKIP; return spare;
+    }
     if (l->since) {
         if (refreshes > ticks && refreshes <= ticks + 2) { l->need = l->need * 8 < NVN_LINE_GROUPS_MAX ? l->need * 8 : NVN_LINE_GROUPS_MAX; l->since = 0; }
         else if (++l->since > NVN_LINE_WATCH) { l->since = 0; l->need = 1; }

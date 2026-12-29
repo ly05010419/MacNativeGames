@@ -14,4 +14,8 @@ int main(void){
  {nvn_line l={0};OK(run(&l,0.030,3,60)==1);OK(l.need==1);}                             /* late without a move before it: nothing to learn */
  {nvn_line l={0};OK(run(&l,0.030,2,60)==1);OK(run(&l,0.030,3,1)==0);OK(run(&l,0.030,2,60)==0);OK(run(&l,0.052,2,70)>=1);}   /* from loading: careful, one shorter wait, then 52 ms: still soon */
  {nvn_line l={0};OK(run(&l,0.030,2,60)==1);OK(run(&l,0.030,16,1)==0);OK(l.need==1);}   /* a hitch after a move: nothing to learn */
+ {nvn_line l={.quick=NVN_LINE_QUICK};double q[4]={0.057,0.057,0.057,0.057};int m=0,moves=0;for(int i=0;i<89;i++){int k=nvn_line_note(&l,q[0],2,2,T);for(int j=0;j<3;j++)q[j]=q[j+1];m+=k;moves+=k>0;if(k)q[3]-=k*T;}
+  OK(m==4);OK(moves==1);OK(q[3]>2*T+NVN_LINE_ROOM-0.0001);}   /* 57 ms after a return, three pictures already under way: four refreshes, once */
+ {nvn_line l={.quick=NVN_LINE_QUICK};OK(run(&l,0.030,2,90)==0);OK(run(&l,0.030,2,60)==1);}   /* 30 ms: nothing to spare at once, then as before */
+ {nvn_line l={.quick=NVN_LINE_QUICK};int m=0;for(int i=0;i<80;i++)m+=nvn_line_note(&l,i%4==2?0.020:0.057,2,2,T);OK(m==0);}   /* one short wait among them: no move */
  puts("ok");return 0;}

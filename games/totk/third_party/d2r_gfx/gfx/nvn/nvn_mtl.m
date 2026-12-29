@@ -24478,6 +24478,20 @@ static int direct_wanted(void) {
     return 0;
 #endif
 }
+/* The window covered or on another desktop while the pictures go straight to the display (Command-Tab): they are left out and the
+   way they are shown stays. Handing over to the display link and back for an absence of a few pictures stopped the game for 0.1 to
+   0.4 s and made it catch up in steps of 8 to 30 ms on return (2026-12-29, 17 quick returns). */
+static uint64_t g_drawable_tk, g_drawable_drop;   // g_pq_mu: the ticket whose drawable is being waited for; the one given up meanwhile
+static int direct_hidden(void) { return atomic_load(&g_direct) && runtime_front_window_visible() == 0 && front_fullscreen(); }
+static void line_restart(void) {   // the pictures start, or start again: a line left from before is no guide
+    pthread_mutex_lock(&g_pq_mu); g_shown_late = 0; g_line = (nvn_line){.quick = NVN_LINE_QUICK}; g_line_shown = 0; pthread_mutex_unlock(&g_pq_mu); atomic_store(&g_line_back, 0);
+}
+static int direct_hidden_picture(void) {   // once a present, on the thread that queues them: 1 = leave this one out
+    static uint64_t left; const int h = direct_hidden();
+    if (h) { if (!left++) MLOG("[direct] window covered: pictures left out until it is seen again (frame %llu)", (unsigned long long)atomic_load(&g_cur_frame)); return 1; }
+    if (left) { line_restart(); MLOG("[direct] window seen again: %llu pictures left out (frame %llu)", (unsigned long long)left, (unsigned long long)atomic_load(&g_cur_frame)); left = 0; }
+    return 0;
+}
 #define HAND_N 5
 static id<MTLCommandQueue> g_hand_q; static struct { id<MTLTexture> tex; id<MTLSharedEvent> ev; uint64_t v; int busy; } g_hand[HAND_N];
 static pthread_mutex_t g_hand_mu = PTHREAD_MUTEX_INITIALIZER; static _Atomic uint64_t g_hand_shown, g_hand_full;
@@ -24498,15 +24512,15 @@ static int hand_take(id<CAMetalDrawable> dr) {   // a free texture like the draw
 }
 static void hand_free(int i) { pthread_mutex_lock(&g_hand_mu); g_hand[i].busy = 0; pthread_mutex_unlock(&g_hand_mu); }
 static void line_shown(uint64_t tk, double at) {   // a picture came on screen: how long it had waited, and whether the beat may move back
-    double tick = 1.0 / 120, back = 0; uint64_t moves = 0;   // the only rate direct_wanted takes
+    double tick = 1.0 / 120, back = 0; uint64_t moves = 0; int by = 0;   // the only rate direct_wanted takes
     pthread_mutex_lock(&g_pq_mu);
     if (at > 0 && g_line_end[tk % 16].tk == tk && atomic_load(&g_direct)) {
         double waited = at - g_line_end[tk % 16].end; int up = g_line_shown > 0 ? (int)lround((at - g_line_shown) / tick) : 2;
-        if (nvn_line_note(&g_line, waited, up, 2, tick)) { back = waited; moves = ++g_line_moves; atomic_store(&g_line_back, (uint64_t)(tick * 1e9)); }
+        const int k = nvn_line_note(&g_line, waited, up, 2, tick); if (k) { back = waited; by = k; moves = ++g_line_moves; atomic_fetch_add(&g_line_back, (uint64_t)(k * tick * 1e9)); }
         g_line_shown = at;
     }
     pthread_mutex_unlock(&g_pq_mu);
-    if (back > 0 && (moves <= 8 || moves % 60 == 0)) MLOG("[direct] pictures waited %.0f ms for the screen: the beat moves back by a refresh (%llu times)", back * 1e3, (unsigned long long)moves);
+    if (back > 0 && (by > 1 || moves <= 8 || moves % 60 == 0)) MLOG("[direct] pictures waited %.0f ms for the screen: the beat moves back by %d refresh%s (%llu times)", back * 1e3, by, by > 1 ? "es" : "", (unsigned long long)moves);
 }
 /* Notes when the GPU finished the game's picture. Not the end of the copy to the drawable: with a long line the copy itself waits up
    to two refreshes for a drawable, and the line looked short (27 ms of 44). */
@@ -24809,7 +24823,9 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
         if (grab_game) grab_game(NULL);
         pthread_mutex_lock(&g_pq_mu); if (ticket > g_pq_done) g_pq_done = ticket; pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu); return 1; }
     uint64_t dt0 = now_ns();
+    if (!supplied) { pthread_mutex_lock(&g_pq_mu); g_drawable_tk = ticket; pthread_mutex_unlock(&g_pq_mu); }
     id<CAMetalDrawable> dr = supplied ? supplied : [layer nextDrawable];
+    if (!supplied) { pthread_mutex_lock(&g_pq_mu); g_drawable_tk = 0; if (g_drawable_drop == ticket) dr = nil; pthread_mutex_unlock(&g_pq_mu); }   // given up while the window was covered: the game may draw into its image again
     if (!supplied) g_drawable_ns += now_ns() - dt0;
     if (!dr) { if (grab) grab(NULL); if (grab_game) grab_game(NULL); return 0; }
     int alloc_i = (int)((ticket * 2 + (interp >= 0 ? 0 : 1)) % 3);   // the interpolated frame of a ticket and the ticket's own frame use different allocators
@@ -25308,7 +25324,7 @@ static void link_sync(void) {   // 游戏出图线程每帧调：把节拍对象
     int want = g_dm_present_link;
     if (want < 0 || want > 2) { g_dm_present_link = applied == 3 ? 1 : applied; return; }
     int direct = want && direct_wanted();
-    if (direct != atomic_load(&g_direct)) { atomic_store(&g_direct, direct); pthread_mutex_lock(&g_pq_mu); g_shown_late = 0; g_line = (nvn_line){0}; g_line_shown = 0; pthread_mutex_unlock(&g_pq_mu); atomic_store(&g_line_back, 0);
+    if (direct != atomic_load(&g_direct)) { atomic_store(&g_direct, direct); line_restart();
         MLOG("[direct] %s (frame %llu)", direct ? "on: 60 lock in full screen, pictures go straight to the display" : "off: the display link shows the pictures", (unsigned long long)atomic_load(&g_cur_frame)); }
     if (direct) want = 0;
     if (want && mtl_fps_target() == 30) want = 3;   // 省电模式：显示节拍 30 Hz | Power-saving mode: display link at 30 Hz
@@ -25316,7 +25332,11 @@ static void link_sync(void) {   // 游戏出图线程每帧调：把节拍对象
        new one. It kept the rate it was made with, while hle_nvn.c counted refreshes at the new: a 60 fps lock waited for
        two of 60 calls a second and ran at 30 (2026-12-20). */
     int hz = mtl_link_hz(), moved = applied == 1 && want == 1 && g_link && hz != applied_hz;
-    if (want == applied && !moved) return;
+    /* Off again before the new link was ever matched to a mode (the window covered for two or three frames: Command-Tab and
+       back): applied is still 0, but the link runs, owns the layer and would go on showing the pictures, paced by our own
+       clock instead of its own. It has to be stopped as well. */
+    int stray = !want && !applied && g_link_started && g_link;
+    if (want == applied && !moved && !stray) return;
     g_link_mode = want;
     if (!g_link_started) {
         if (!want) { applied = 0; return; }
@@ -25517,6 +25537,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     if (g_vr_cam_taken && !mfx_enabled()) { g_vr_cam_taken = 0; g_mfx.want_cam = 0; }
     if (g_camlog_taken) { g_camlog_taken = 0; g_mfx.want_cam = 0; }   // TOTK_MFX_CAMLOG with MetalFX off: next frame's camera
     int discard = atomic_load(&g_present_discard) || atomic_load(&g_present_hold);
+    if (direct_hidden_picture()) discard = 1;
 #ifdef GAME_BOTW
     if (botw_th_present(!discard && t && !mfx_enabled())) discard = 2;   // #2138: a cleared frame between the world and a menu
 #endif
@@ -25645,7 +25666,7 @@ void mtl_sr_counters(totk_sr_counters *c) {
    behind the screen. A display that stops confirming pictures (covered, asleep) holds a frame for at most 50 ms, and after six in a
    row the display link takes over again for three seconds. */
 void mtl_direct_cap(void) {
-    if (!atomic_load(&g_direct)) return;
+    if (!atomic_load(&g_direct) || direct_hidden()) return;
     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += 50000000; if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
     pthread_mutex_lock(&g_pq_mu);
     if (g_link_owns_layer) { pthread_mutex_unlock(&g_pq_mu); return; }   // the display link is still on its way out
@@ -25659,7 +25680,16 @@ uint64_t mtl_direct_beat_back(void) { return atomic_exchange(&g_line_back, 0); }
 void mtl_present_wait(uint64_t tk) {
     pthread_mutex_lock(&g_pq_mu);
     while (g_pq_done < tk && !atomic_load(&g_present_discard)) {
-        if (!g_link_owns_layer) { pthread_cond_wait(&g_pq_cv, &g_pq_mu); continue; }
+        if (!g_link_owns_layer && direct_hidden()) {   // a covered window gives no drawable for up to a second: what is not on its way is given up
+            for (uint64_t k = g_pq_read + 1; k <= g_pq_in; k++) g_pres[k % PRING] = (pres_ent){k, -1};
+            g_pq_read = g_pq_in; if (g_drawable_tk) g_drawable_drop = g_drawable_tk;
+            if (!g_pq_inflight && (!g_classic_busy || g_drawable_tk)) { g_pq_done = g_shown_tk = g_pq_in; pthread_cond_broadcast(&g_pq_cv); break; }
+        }
+        if (!g_link_owns_layer) {
+            if (!atomic_load(&g_direct)) { pthread_cond_wait(&g_pq_cv, &g_pq_mu); continue; }
+            struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += 5000000; if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+            pthread_cond_timedwait(&g_pq_cv, &g_pq_mu, &ts); continue;   // the window may be covered meanwhile
+        }
         if (g_pq_read >= tk) { pthread_cond_wait(&g_pq_cv, &g_pq_mu); continue; }   // 这张已被节拍取走、正在上屏：等它交给 GPU（GPU 完成回调会叫醒） | This one has already been taken by the display link and is being presented: wait for it to be handed to the GPU (the GPU completion callback will wake us)
         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += (long)STALL_NS; if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
         // 已认定在停顿里（节拍回来时回调先清 g_stall_t0、再记节拍时刻）：不再每帧白等 100 ms，直接丢，游戏按自己的节拍等待超时（约两拍）走
