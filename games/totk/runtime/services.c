@@ -49,6 +49,9 @@ static uint64_t alias_size(void){if(!alias_len)alias_len=alias_requested();retur
 static int dram_8gb(void){
 #if TARGET_OS_IPHONE
  return 0;
+#elif defined(GAME_NS2)
+ (void)runtime_texture_pack_active();   /* freeze choice before guest memory is reserved; NS2 already uses a 10 GiB pool */
+ return 0;
 #else
  static int v=-1;if(v<0){const char *e=getenv("TOTK_DRAM_8GB");v=e?(*e&&strcmp(e,"0")):runtime_texture_pack_active();
   if(!v&&runtime_texture_pack_active())runtime_fail("texture pack requires the 8 GB layout; remove TOTK_DRAM_8GB=0");}return v;

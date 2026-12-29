@@ -25,7 +25,7 @@
 
 /* Explicit launch-only opt-in, separate from the player's other mods. Legacy texture-pack.txt is intentionally ignored. */
 static int runtime_texture_pack_choice(void) {
-#if TARGET_OS_IPHONE || defined(GAME_BOTW) || defined(GAME_NS2)
+#if TARGET_OS_IPHONE || defined(GAME_BOTW) || (defined(GAME_NS2) && !defined(GAME_TOTK2))
  return 0;
 #else
  const char *e=getenv("TOTK_TEXTURE_PACK");return e&&!strcmp(e,"1");
@@ -329,8 +329,26 @@ static int folder_exists(const char *folder) {
 /* The overlay slot + 1 that replaces RomFS file i, or 0. */
 static uint32_t overlay_slot(uint64_t i) {size_t lo=0,hi=noverlay;while(lo<hi){size_t m=lo+(hi-lo)/2;if(overlays[m].index<i)lo=m+1;else hi=m;}return lo<noverlay&&overlays[lo].index==i?(uint32_t)(lo+1):0;}
 /* The pack's resource size table among its overlays (its textures' sizes), or SIZE_MAX. */
+#ifdef GAME_TOTK2
+static const char tk2_pack_restbl[]="System/Resource/ResourceSizeTable.Product.143.Nin_Ounce_NVN2.rsizetable.zs";
+static const char tk2_pack_heapdef[]="System/HeapSize/Product.Nin_Ounce_NVN2.HeapDef.byml.zs";
+static int manifest_has_entry(const char *dir,const char *want) {
+ char path[4400],line[8192];if(snprintf(path,sizeof path,"%s/manifest.tsv",dir)>=(int)sizeof path)return 0;
+ FILE *m=fopen(path,"r");if(!m)return 0;int found=0;size_t len=strlen(want);
+ while(fgets(line,sizeof line,m)){if(line[0]=='#'||line[0]=='\n')continue;if(!strncmp(line,want,len)&&line[len]=='\t'){found=1;break;}}
+ fclose(m);return found;
+}
+static int overlay_range_has(size_t lo,size_t hi,const char *want) {
+ for(size_t k=lo;k<hi;k++)if(!strcmp(overlays[k].name,want))return 1;
+ return 0;
+}
+#endif
 static size_t pack_table(void) {
+#ifdef GAME_TOTK2
+ for(size_t k=0;k<pack_files;k++)if(!strcmp(overlays[k].name,tk2_pack_restbl))return k;
+#else
  for(size_t k=0;k<pack_files;k++)if(!strncmp(overlays[k].name,"System/Resource/ResourceSizeTable.",34))return k;
+#endif
  return SIZE_MAX;
 }
 /* The mods' table has just taken the place of the pack's (pack_sha) at overlays[table]: the one the two were merged into
@@ -365,8 +383,19 @@ static void overlay_init(void) {
  const char *mods=getenv("TOTK_ROMFS_MODS");char heap[4096];int heapmods=romfs_heap_mods(mods,heap,sizeof heap);
  if(texture&&heapmods)need(snprintf(heap,sizeof heap,"%s/.texture-pack/heap",mods)<(int)sizeof heap,"RomFS overlay path");
  if(texture){start_notice_pack(texture_pack_dir);char m[4200];snprintf(m,sizeof m,"%s/manifest.tsv",texture_pack_dir);need(!access(m,R_OK),"installed texture pack manifest missing (reconnect its disk or disable the pack)");
-  overlay_load(texture_pack_dir,1,0);pack_files=noverlay;start_notice_off();
+#ifdef GAME_TOTK2
+  if(!manifest_has_entry(texture_pack_dir,tk2_pack_restbl)){fprintf(stderr,"[totk] RomFS overlay: texture pack %s lacks %s (install it with install_texture_pack.py --version tk2)\n",texture_pack_dir,tk2_pack_restbl);
+   runtime_fail("texture pack is not installed for Tears of the Kingdom NS2 (missing Ounce resource size table; install with --version tk2)");}
+#endif
+  overlay_load(texture_pack_dir,1,0);pack_files=noverlay;
+#ifdef GAME_TOTK2
+  need(overlay_range_has(0,pack_files,tk2_pack_restbl),"texture pack is not installed for Tears of the Kingdom NS2 (missing Ounce resource size table; install with --version tk2)");
+  start_notice_off();
+  fprintf(stderr,"[totk] texture pack enabled: %s (NS2 memory layout)\n",texture_pack_dir);}
+#else
+  start_notice_off();
   fprintf(stderr,"[totk] texture pack enabled: %s (8 GB memory layout)\n",texture_pack_dir);}
+#endif
  size_t table=pack_table();char pack_sha[65]="";if(table!=SIZE_MAX)memcpy(pack_sha,overlays[table].sha,65);
  const char *dir=getenv("TOTK_ROMFS_PATCHES");if(!dir||strcmp(dir,"0"))overlay_load(dir?dir:"extracted/" TOTK_GAME_DIR "/romfs-patches",0,0);
  /* A scene bigger than 1600x900 (TOTK_RENDER_RES, 1.4.3) grows the same heaps: its overlay is <w>x<h>-scene-<sw>x<sh>. */
@@ -390,8 +419,17 @@ static void overlay_init(void) {
    runtime_fail("HeapDef overlay for this output / scene size missing (see the line above)");}
  }
  else if(texture){start_notice_pack(texture_pack_dir);snprintf(d,sizeof d,"%s/heap-default",texture_pack_dir);}
+#ifdef GAME_TOTK2
+ if(texture&&*d&&!manifest_has_entry(d,tk2_pack_heapdef)){start_notice_pack(texture_pack_dir);
+  fprintf(stderr,"[totk] RomFS overlay: texture pack heap overlay %s lacks %s (install it with install_texture_pack.py --version tk2)\n",d,tk2_pack_heapdef);
+  runtime_fail("texture pack heap overlay is not for Tears of the Kingdom NS2 (missing Ounce HeapDef; install with --version tk2)");}
+ size_t heap_first=noverlay;
+#endif
  if(heapmods)overlay_mods_heap(mods,heap,mode,*d?d:NULL);
  else if(*d)overlay_load(d,1,0);
+#ifdef GAME_TOTK2
+ if(texture&&*d)need(overlay_range_has(heap_first,noverlay,tk2_pack_heapdef),"texture pack heap overlay is not for Tears of the Kingdom NS2 (missing Ounce HeapDef; install with --version tk2)");
+#endif
  if(mods&&*mods&&strcmp(mods,"0")){start_notice_mods(mods);overlay_load(mods,0,1);}
  if(table!=SIZE_MAX&&strcmp(overlays[table].sha,pack_sha))overlay_pack_table(mods,table,pack_sha);
  added_init();

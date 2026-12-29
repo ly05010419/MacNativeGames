@@ -66,9 +66,11 @@ TEXT = {
               '或它的压缩包（.zip、.7z、.rar）。'),
     'changed': ('The app changed since the mods were applied: Apply mods again before playing.',
                 '应用模组之后 App 变了：玩之前再“应用模组”一次。'),
-    # Tears of the Kingdom has a texture pack beside the mods (docs/mods.md, "Large texture packs"), merged with their size table
+    # Tears of the Kingdom (and its Switch 2 Edition) has a texture pack beside the mods (docs/mods.md, "Large texture packs"), merged with their size table
     'changed.totk': ('The app or the texture pack changed since the mods were applied: Apply mods again before playing.',
                      '应用模组之后，App 或材质包变了：玩之前再“应用模组”一次。'),
+    'changed.tk2': ('The app or the texture pack changed since the mods were applied: Apply mods again before playing.',
+                    '应用模组之后，App 或材质包变了：玩之前再“应用模组”一次。'),
     'not_applied': ('Not applied: the game holds the mods of the last Apply, not these. Apply mods again.',
                     '还没应用：游戏里是上次应用的模组，不是现在这些。再“应用模组”一次。'),
     'code_pending': ('This app was built with other code mods than the ones switched on: build it again to apply them.',

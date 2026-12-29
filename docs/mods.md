@@ -327,6 +327,11 @@ python3.14 games/totk/scripts/install_texture_pack.py "/path/to/pack/RomFS" \
 printf '%s\n' '/path/to/installed-textures' > "$HOME/Library/Application Support/MacNativeGames/TOTK/texture-pack-path.txt"
 ```
 
+For the Nintendo Switch 2 Edition (`Tears of the Kingdom NS2.app`), pass `--version tk2` (a Switch 1 HD pack folder or
+`.zip` works; its `Product.Nin_NX_NVN.HeapDef` increments and `TexToGo/*.txtg` textures are fitted to the Switch 2
+Edition's `Product.Nin_Ounce_NVN2.HeapDef` and `ResourceSizeTable.Product.143.Nin_Ounce_NVN2`), and write the path to
+`~/Library/Application Support/MacNativeGames/TOTK2/texture-pack-path.txt`.
+
 The pack is **off by default** and has no in-game settings entry. A legacy `texture-pack.txt` is ignored.
 To enable it explicitly for one launch:
 
@@ -334,11 +339,12 @@ To enable it explicitly for one launch:
 open --env TOTK_TEXTURE_PACK=1 "/path/to/Tears of the Kingdom.app"
 ```
 
-The enabled pack loads its checked texture overlay and selects the 8 GB memory layout. An ordinary launch keeps stock
+The enabled pack loads its checked texture overlay and selects the 8 GB memory layout (the Switch 2 Edition already
+uses its 10 GiB pool). An ordinary launch keeps stock
 textures, size tables and memory layout. The installer fits the size tables to the app's game version and preserves
 all installed canvas-heap increments. Reinstall to a new output folder after changing the pack, game version or canvas
-modes, then update the saved path. `TOTK_TEXTURE_PACK_DIR` overrides the path. A conflicting `TOTK_DRAM_8GB=0` or missing
-files stop the start, and a notice on the screen says why. This feature is for Mac TOTK.
+modes, then update the saved path. `TOTK_TEXTURE_PACK_DIR` overrides the path. A conflicting `TOTK_DRAM_8GB=0` (Switch 1) or missing
+files stop the start, and a notice on the screen says why. This feature is for Mac TOTK (Switch 1 and Switch 2 Edition).
 
 The pack works together with the mods in `mods/v143`. The game reads one resource size table, so when the mods bring one
 too, applying them (the Mods page's Apply mods, or `make_mod_manifest.py`) merges it with the pack's, each record at its
@@ -896,6 +902,11 @@ python3.14 games/totk/scripts/install_texture_pack.py "/材质包路径/RomFS" \
 printf '%s\n' '/外置盘/已安装材质' > "$HOME/Library/Application Support/MacNativeGames/TOTK/texture-pack-path.txt"
 ```
 
+Nintendo Switch 2 Edition（`Tears of the Kingdom NS2.app`）传 `--version tk2`（支持解压后的目录或 `.zip` 压缩包，
+会自动将 Switch 1 材质包的堆增量与贴图适配到 NS2 版的 `Product.Nin_Ounce_NVN2.HeapDef` 与
+`ResourceSizeTable.Product.143.Nin_Ounce_NVN2`），并把路径写到
+`~/Library/Application Support/MacNativeGames/TOTK2/texture-pack-path.txt`。
+
 材质包**默认关闭，设置中没有入口**，旧的 `texture-pack.txt` 开启记录不再生效。
 仅在需要时显式启用一次：
 
@@ -903,10 +914,10 @@ printf '%s\n' '/外置盘/已安装材质' > "$HOME/Library/Application Support/
 open --env TOTK_TEXTURE_PACK=1 "/游戏路径/Tears of the Kingdom.app"
 ```
 
-启用时一起加载经过校验的材质、容量表和 8 GB 内存布局；普通启动保留原版资源与内存布局。
+启用时一起加载经过校验的材质、容量表和 8 GB 内存布局（NS2 版已自带 10 GiB 内存池）；普通启动保留原版资源与内存布局。
 安装工具按 App 的实际游戏版本生成容量表，并保留各档分辨率的堆增量。更新材质包、游戏版本或画布档位后，
-安装到新目录并修改路径文件。`TOTK_TEXTURE_PACK_DIR` 可覆盖路径；显式关闭 8 GB 布局或文件缺失时会停止启动，
-并在屏幕上说明原因。此功能只用于 Mac 的王国之泪。
+安装到新目录并修改路径文件。`TOTK_TEXTURE_PACK_DIR` 可覆盖路径；显式关闭 8 GB 布局（Switch 1）或文件缺失时会停止启动，
+并在屏幕上说明原因。此功能只用于 Mac 的王国之泪（含 Switch 2 Edition）。
 
 材质包可以和 `mods/v143` 里的模组一起用。游戏只读一张资源容量表，所以模组也带这张表时，应用模组（模组页的“应用模组”，
 或 `make_mod_manifest.py`）会把它和材质包的合并，每一项取大的那个，写进模组文件夹的 `.texture-pack`；开着材质包时游戏读这张
