@@ -101,16 +101,24 @@ int settings_test_output_mfx_canvas(void) { return output_mfx_canvas(); }
 /* The aspect ratio as runtime/aspect_patch.h sets it (production code), with a synthetic data-page slot and a window of
    ratio view instead of the stubs aspect_install writes into the game. */
 void settings_test_aspect_init(double view) {
+    double req = aspect_parse(getenv("TOTK_ASPECT"));
 #ifdef GAME_BOTW
-    g_uw_main = testMain; g_uw_word = &testAspect; g_uw_wide = (float)ASPECT_WIDE;
+    g_uw_main = testMain; g_uw_word = &testAspect;
+    g_uw_start = req > 0 ? (float)req : 0;
+    g_uw_wide = req > 0 ? (float)req : (float)ASPECT_WIDE;
+    atomic_store(&g_uw_on, req > 0);
+    botw_aspect_word(req > 0);
     uint64_t camera = (uintptr_t)testCamera, vtable = (uintptr_t)testMain + UW_PERSPECTIVE_VTABLE;
     memcpy(testMain + UW_CAMERA_SINGLETON, &camera, 8);
     memcpy(testCamera + 0x38, &vtable, 8);
 #else
     static _Atomic(uint32_t) slot;
-    g_aspect_wide = (float)ASPECT_WIDE;
-    atomic_store(&g_aspect_step, ASPECT_STEP_GAME);
+    g_aspect_named = req > 0;
+    g_aspect_start = req > 0 ? (float)req : 0;
+    g_aspect_wide = req > 0 ? (float)req : (float)ASPECT_WIDE;
+    atomic_store(&g_aspect_step, req > 0 ? ASPECT_STEP_WIDE : ASPECT_STEP_GAME);
     g_aspect_slot = &slot;
+    aspect_apply();
 #endif
     runtime_aspect_view(view * 1080, 1080);
 }

@@ -443,6 +443,19 @@ static void persistence_probe(const char *action) {
 #endif
     }
 #endif
+    if (!strcmp(action, "auto")) {   /* graphics-aspect.txt "auto" (the row's Auto) comes back once the patch is in */
+        assert(settingsPendingAuto && settingsPendingAspect == 0);
+        settings_restore_ready(); assert(settingsPendingAuto);   /* not yet: no aspect patch */
+        settings_test_output_init(); settings_test_aspect_init(16.0 / 9); assert(!runtime_aspect_auto());
+        settings_restore_ready(); assert(!settingsPendingAuto);
+#ifdef GAME_BOTW
+        assert(!runtime_aspect_auto());   /* no Auto there: the word is dropped */
+#else
+        assert(runtime_aspect_auto() && runtime_aspect_now() == 0);
+#endif
+        return;
+    }
+    assert(!settingsPendingAuto);
     if (!strcmp(action, "corrupt")) {
         assert(settingsPendingOutput == -1 && settingsPendingAspect == 0 && fakeLock == 0 && mfx_requested() == MFX_OFF);
         assert(fps_overlay_hud_mode() == HUD_MODE_ALL && !taa_enabled()); return;
@@ -1348,7 +1361,24 @@ static void window_res_probe(void) {
 
     flip(follow, NO);
     assert(runtime_output_mode() == OUTPUT_MODE_METALFX && mfxup_output_enabled() && !switched(follow));   /* the saved pick */
-    assert(fabsf(runtime_aspect_ratio() - 16.0f / 9) < 0.01f);   /* no ratio saved: the game's own 16:9 again */
+    assert(fabsf(runtime_aspect_ratio() - 16.0f / 9) < 0.01f);   /* no ratio saved: Auto (16:9 in a window) on TotK, 16:9 on BotW */
+    assert(runtime_aspect_auto() == runtime_aspect_auto_available());
+    /* With TOTK_ASPECT=21:9 set BEFORE init (g_aspect_named=1), toggling Follow-window on in a non-16:9 window overwrites
+       g_aspect_wide, and toggling it back off must still restore 21:9 (immutable runtime_aspect_start()). */
+    setenv("TOTK_ASPECT", "21:9", 1);
+    settings_test_aspect_init(16.0 / 9);
+    assert(fabsf(runtime_aspect_start() - 21.0f / 9) < 0.001f && fabsf(runtime_aspect_ratio() - 21.0f / 9) < 0.001f);
+    [window setContentSize:NSMakeSize(1280, 800)];   /* 16:10 window (1.6) */
+    flip(follow, YES);
+    assert(fabsf(runtime_aspect_ratio() - 1.6f) < 0.01f && fabsf(runtime_aspect_start() - 21.0f / 9) < 0.001f);
+    flip(follow, NO);
+    assert(!runtime_aspect_auto() && fabsf(runtime_aspect_ratio() - 21.0f / 9) < 0.01f && fabsf(runtime_aspect_start() - 21.0f / 9) < 0.001f);
+    setenv("TOTK_ASPECT", "0", 1);
+    settings_test_aspect_init(16.0 / 9);
+    flip(follow, YES); flip(follow, NO);
+    assert(!runtime_aspect_auto() && fabsf(runtime_aspect_ratio() - 16.0f / 9) < 0.01f);
+    unsetenv("TOTK_ASPECT");
+    settings_test_aspect_init(16.0 / 9);
     [settingsPanel.timer fire]; assert(row(@"Aspect ratio").control.enabled);
     [settingsPanel.timer fire]; assert(row(@"Resolution").control.enabled);
     assert(runtime_setting_word("graphics-window-res.txt", word, sizeof word) && !strncmp(word, "off", 3));
@@ -1892,7 +1922,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     runtime_input_key_synthetic(18, 1); runtime_input_key_synthetic(18, 1); tick(); runtime_input_key_synthetic(18, 0); tick();
     assert(settingsOpen && fakeSettingsCapture && settingsPanel && !settingsPanel.hidden && settingsPanel.superview == window.contentView);
     assert(NSContainsRect(window.contentView.bounds, settingsPanel.frame));
-    assert(settingsPanel.allRows.count == 36 + 4*TOTK_V143 + 3*BOTW_V190 + 4*SETTINGS_HAS_CLARITY + ((TOTK_V143 || BOTW_V190) && totk_hdr_available() ? SETTINGS_HDR_ROWS : 0));   /* + the HDR rows (PR #1129; BotW 1.9.0), + the 画面清晰度 page's four (1.4.3) */   /* 18 (anisotropy last on the display page, the phone controller and
+    assert(settingsPanel.allRows.count == 37 + 4*TOTK_V143 + 3*BOTW_V190 + 4*SETTINGS_HAS_CLARITY + ((TOTK_V143 || BOTW_V190) && totk_hdr_available() ? SETTINGS_HDR_ROWS : 0));   /* + the HDR rows (PR #1129; BotW 1.9.0), + the 画面清晰度 page's four (1.4.3) */   /* 18 (anisotropy last on the display page, the phone controller and
                                                                  controller background input on the input page), the user page's
                                                                  two, then the effects page: FOV, two distances, shadows,
                                                                  depth of field, FXAA, sharpening and effect switches
@@ -2015,8 +2045,24 @@ int main(int argc, const char **argv) { @autoreleasepool {
     settings_test_aspect_init(1.6);
     key_event(53, YES); key_event(53, NO); assert(!settingsOpen && settingsPanel.hidden);   /* Esc closes it */
     press(18); assert(settingsOpen);
-    /* 16:9, 16:10, 21:9, 32:9 (no fitting the window any more); the window takes each shape at once. */
-    assert(menu(@"Aspect ratio").enabled && menu(@"Aspect ratio").numberOfItems == 4 && [menu(@"Aspect ratio") indexOfItemWithTitle:@"Fit to window"] < 0);
+    /* 16:9, 16:10, 21:9, 32:9 (no fitting the window any more); the window takes each shape at once. Tears of the Kingdom
+       has Auto first: the screen's shape in full screen, 16:9 in a window (aspect_patch.h); Breath of the Wild has none. */
+    int hasAuto = runtime_aspect_auto_available();
+#ifdef GAME_BOTW
+    assert(!hasAuto);
+#else
+    assert(hasAuto && [[menu(@"Aspect ratio") itemTitleAtIndex:0] isEqualToString:@"Auto"]);
+#endif
+    assert(menu(@"Aspect ratio").enabled && menu(@"Aspect ratio").numberOfItems == 4 + hasAuto && [menu(@"Aspect ratio") indexOfItemWithTitle:@"Fit to window"] < 0);
+    if (hasAuto) {
+        pick(@"Aspect ratio", @"Auto"); assert(runtime_aspect_auto() && runtime_aspect_now() == 0);   /* a window: 16:9 */
+        shows(@"Aspect ratio", @"Auto");
+        runtime_aspect_fullscreen(1); assert(fabsf(runtime_aspect_now() - 1.6f) < 0.001f && fabsf(runtime_aspect_ratio() - 1.6f) < 0.001f);   /* the screen's 16:10 */
+        runtime_aspect_view(16.0 * 1080 / 9, 1080); assert(runtime_aspect_now() == 0);   /* a 16:9 screen: the game's own */
+        runtime_aspect_view(1.6 * 1080, 1080); assert(fabsf(runtime_aspect_now() - 1.6f) < 0.001f);
+        runtime_aspect_fullscreen(0); assert(runtime_aspect_now() == 0 && runtime_aspect_auto());
+        shows(@"Aspect ratio", @"Auto");
+    }
     pick(@"Aspect ratio", @"16:10"); assert(fabsf(runtime_aspect_ratio() - 1.6f) < 0.001f && fabsf(runtime_aspect_now() - 1.6f) < 0.001f);
     tick(); shaped(16.0 / 10);
     pick(@"Aspect ratio", @"32:9"); assert(fabsf(runtime_aspect_now() - 32.0f / 9) < 0.001f);
@@ -2025,6 +2071,9 @@ int main(int argc, const char **argv) { @autoreleasepool {
     tick(); shaped(21.0 / 9);
     pick(@"Aspect ratio", @"16:9"); assert(runtime_aspect_now() == 0 && fabsf(runtime_aspect_ratio() - 16.0f / 9) < 0.001f);
     tick(); shaped(16.0 / 9);
+    if (hasAuto) {   /* 16:9 picked: full screen does not follow the screen */
+        assert(!runtime_aspect_auto()); runtime_aspect_fullscreen(1); assert(runtime_aspect_now() == 0); runtime_aspect_fullscreen(0);
+    }
     /* 2K + MetalFX for a 4K screen: the 2K canvas, the MetalFX output stage on, a 3840x2160 window (as far as the screen holds). */
     if (nativeResolution) {
     pick(@"Resolution", @"2K + MetalFX upscaling (4K screens)");
@@ -2381,7 +2430,11 @@ int main(int argc, const char **argv) { @autoreleasepool {
     /* Pages: Display, Input, User and Key bindings; the page shown last opens again. */
     press(18); assert(settingsOpen);
     [settingsPanel selectPage:SETTINGS_PAGE_DISPLAY];
-    assert(settingsPanel.rows.count == 8 && [settingsPanel.rows[0].title isEqualToString:@"Overlay"]);   /* + 自适应窗口分辨率 (2026-12-08); edge smoothing, AO and anisotropy are on the effects page; the GPU keep-alive switch is on this one */
+    assert(settingsPanel.rows.count == 9 && [settingsPanel.rows[0].title isEqualToString:@"Overlay"]);   /* + 自适应窗口分辨率 (2026-12-08) + Full screen around the notch (PR #2281); edge smoothing, AO and anisotropy are on the effects page; the GPU keep-alive switch is on this one */
+    /* Full screen around the notch, last on the page: off by default, and the window is not over the panel. */
+    assert([settingsPanel.rows.lastObject.title isEqualToString:@"Full screen around the notch"] && !front_notch_enabled() && !fullPanel);
+    flip(@"Full screen around the notch", YES); assert(front_notch_enabled() && !fullPanel);   /* the next full screen; the window stays */
+    flip(@"Full screen around the notch", NO); assert(!front_notch_enabled() && !fullPanel);
     /* Every page's bottom right: 访问主页 (user 2026-11-11, was the display page's star), after the rows for a controller;
        the version stays clear of it; a result shows for a moment where the version is. */
     NSButton *starButton = settingsPanel.homeButton;

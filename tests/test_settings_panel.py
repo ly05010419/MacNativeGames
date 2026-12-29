@@ -95,6 +95,13 @@ class OnePanel(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == 'darwin', 'AppKit requires macOS')
 class SettingsPanel(unittest.TestCase):
+    def test_tk2_and_bw2_row_counts(self):
+        """GAME_TOTK2 (42 rows, Auto aspect + Full screen around the notch) and GAME_BOTW2 (37 rows, no Auto + Full
+        screen around the notch) keep exact Display and total row counts and cross-display notch fallback."""
+        import test_notch_fullscreen
+        test_notch_fullscreen.run_edition_probe(self, 'tk2', ['-DGAME_TOTK2=1'])
+        test_notch_fullscreen.run_edition_probe(self, 'bw2', ['-DGAME_BOTW2=1'])
+
     def test_vr_rows_use_supported_game_features(self):
         compiler = shutil.which('clang')
         if not compiler:
@@ -330,6 +337,10 @@ class SettingsPanel(unittest.TestCase):
                     (settings / name).write_text(value)
                 run = subprocess.run([str(executable), 'corrupt'], env=env, capture_output=True, text=True, timeout=35)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                (settings / 'graphics-aspect.txt').write_text('auto\n')   # the aspect row's Auto, as it saves it
+                run = subprocess.run([str(executable), 'auto'], env=env, capture_output=True, text=True, timeout=35)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertIn('pass: settings persistence', run.stdout)
 
     def test_botw2_key_binding_labels(self):
         bindings = (ROOT / 'games/totk/runtime/bindings_game.h').read_text()

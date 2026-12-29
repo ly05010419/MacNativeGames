@@ -186,6 +186,7 @@ static void patch_fade(Module *m, uint64_t block) {
 
 #include "../third_party/d2r_gfx/gfx/nvn/mfx_target.h"   /* mfx_target_pack: 4K + MetalFX's fixed 5K output */
 #include "tk2_canvas.h"   /* the settings panel's resolution (patch_canvas) */
+#define ASPECT_AUTO_MAC 1
 #include "aspect_patch.h"   /* the settings panel's aspect ratio (patch_aspect) */
 
 enum { TK2_PAGE_RENDER_RES = 16 };   /* two floats {render_w, render_h} on main's data page (as 1.4.3's +16) */

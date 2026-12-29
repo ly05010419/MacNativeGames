@@ -1,4 +1,5 @@
 #include "game_patches.h"
+#define ASPECT_AUTO_MAC 1
 #include "aspect_patch.h"
 #include "game_version.h"
 #include "pchtxt.h"
