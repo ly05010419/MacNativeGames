@@ -174,12 +174,15 @@ static uint16_t hid_pad_id(IOHIDDeviceRef device, CFStringRef key) {
     return (uint16_t)id;
 }
 
+/* Nintendo, Sony and Microsoft pads: GameController's, whatever its flag reads (below). */
+static int hid_pad_gamecontroller_vendor(unsigned vid) { return vid == 0x057e || vid == 0x054c || vid == 0x045e; }
+
 static int hid_pad_attach(IOHIDDeviceRef device, char *why, size_t n) {
     if (hidDevice) { snprintf(why, n, "another HID gamepad is in use"); return HID_LEFT; }
     /* The flag also reads No on pads GameController does adopt (a Bluetooth Switch Pro Controller), so Nintendo,
        Sony and Microsoft devices are left to it. */
     unsigned vid = hid_pad_id(device, CFSTR(kIOHIDVendorIDKey));
-    if (vid == 0x057e || vid == 0x054c || vid == 0x045e) { snprintf(why, n, "vendor 0x%04x is left to GameController", vid); return HID_LEFT; }
+    if (hid_pad_gamecontroller_vendor(vid)) { snprintf(why, n, "vendor 0x%04x is left to GameController", vid); return HID_LEFT; }
     CFTypeRef supported = IOHIDDeviceGetProperty(device, CFSTR("GameControllerSupportedHIDDevice"));
     int ownership = !supported ? GAMEPAD_HID_WAIT :
         CFGetTypeID(supported) == CFBooleanGetTypeID() && !CFBooleanGetValue((CFBooleanRef)supported)
@@ -269,6 +272,27 @@ static void hid_pad_start(void) {
     IOHIDManagerRegisterDeviceRemovalCallback(hidManager, hid_removed, NULL);
     IOHIDManagerScheduleWithRunLoop(hidManager, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
     IOHIDManagerOpen(hidManager, kIOHIDOptionsTypeNone);
+}
+
+/* A pad that is GameController's is attached now.  macOS shows the device at once, GameController hands the controller over
+   only later (2026-12-29: a DualSense plugged in before the start; mouse mode came on and held the pointer until then). */
+static int hid_pad_gamecontroller_attached(void) {   /* main thread */
+    CFSetRef set = hidManager ? IOHIDManagerCopyDevices(hidManager) : NULL;
+    CFIndex n = set ? CFSetGetCount(set) : 0;
+    int found = 0;
+    if (n > 0) {
+        const void **devices = calloc((size_t)n, sizeof *devices);
+        if (devices) CFSetGetValues(set, devices);
+        for (CFIndex i = 0; devices && i < n && !found; i++) {
+            IOHIDDeviceRef device = (IOHIDDeviceRef)devices[i];
+            CFTypeRef supported = IOHIDDeviceGetProperty(device, CFSTR("GameControllerSupportedHIDDevice"));
+            found = hid_pad_gamecontroller_vendor(hid_pad_id(device, CFSTR(kIOHIDVendorIDKey))) ||
+                    (supported && CFGetTypeID(supported) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)supported));
+        }
+        free(devices);
+    }
+    if (set) CFRelease(set);
+    return found;
 }
 
 #else

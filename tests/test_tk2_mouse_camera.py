@@ -154,6 +154,7 @@ int vr_resolution(unsigned *w, unsigned *h) { (void)w;(void)h; return 0; }
 #define GAMEPAD_MOUSE_MODE 1
 int runtime_gamepad_type(int *detected) { if (detected) *detected = -1; return 0; }
 static uint64_t dsuAt;   /* dsu_client.h */
+static int hid_pad_gamecontroller_attached(void) { return 0; }   /* gamepad_hid_pad.h */
 #include "gamepad_mouse.h"
 
 #ifdef LINK_DIRECT
