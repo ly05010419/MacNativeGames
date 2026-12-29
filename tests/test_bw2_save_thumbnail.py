@@ -177,6 +177,28 @@ typedef struct {
     _Atomic uint64_t ops;
 } StressCtx;
 
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int hit, go;
+    uint64_t serial;
+    int ret;
+} DeadKeepRaceCtx;
+
+static DeadKeepRaceCtx g_dkr = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER};
+static void on_bdead_before_insert(void) {
+    pthread_mutex_lock(&g_dkr.mu);
+    g_dkr.hit = 1;
+    pthread_cond_broadcast(&g_dkr.cv);
+    while (!g_dkr.go) pthread_cond_wait(&g_dkr.cv, &g_dkr.mu);
+    pthread_mutex_unlock(&g_dkr.mu);
+}
+static void *dead_keep_race_thread(void *arg) {
+    (void)arg;
+    g_dkr.ret = botw_dead_keep(g_dkr.serial);
+    return NULL;
+}
+
 static void *stress_guest_thread(void *arg) {
     StressCtx *ctx = arg;
     NVNtexture t;
@@ -283,30 +305,161 @@ int main(int argc, char **argv) {
         if (!nvn_tex_live_at(tex_mem, &live_check) || live_check.serial != s_new)
             MDIE("case (b): nvn_tex_live_at did not return s_new");
 
-        /* Replay with pinned copy p2: botw_tex_follow must re-key p2 in place to s_new via dm_nvn_pin_rekey! */
+        /* Replay with pinned copy p2: botw_tex_follow must re-key p2 in place to s_new via dm_nvn_pin_rekey,
+           AND dm_nvn_pin_rekey must immediately forget s_old via mtl_dead_forget (Fix #1: zero rekey leak)! */
+        if (!bdead_has(s_old)) MDIE("case (b): s_old should be in g_bdead_kept before rekey");
         render_and_copy_two_submits(p2, dst_mem, W, H, 190, 90, 210, 255);
         if (p2->serial != s_new) MDIE("case (b): p2 not re-keyed to s_new (%llu != %llu)", (unsigned long long)p2->serial, (unsigned long long)s_new);
         if (p2->d.swizzle_r != 4 || p2->d.swizzle_g != 3 || p2->d.swizzle_b != 2 || p2->d.swizzle_a != 1)
             MDIE("case (b): botw_tex_follow clobbered swizzle selectors (%u%u%u%u)",
                  p2->d.swizzle_r, p2->d.swizzle_g, p2->d.swizzle_b, p2->d.swizzle_a);
         if (dm_nvn_pin_has_serial(s_old)) MDIE("case (b): old serial still in g_pin_tab after rekey");
+        if (bdead_has(s_old)) MDIE("case (b): rekey leaked s_old in g_bdead_kept");
+        if (serial_ptr(s_old) != NULL) MDIE("case (b): rekey leaked s_old in g_by_serial");
         if (!dm_nvn_pin_has_serial(s_new)) MDIE("case (b): live serial missing from g_pin_tab after rekey");
         for (size_t i = 0; i < (size_t)W * H; i++) {
             if (dst_mem[i * 4 + 0] != 190 || dst_mem[i * 4 + 1] != 90 || dst_mem[i * 4 + 2] != 210)
                 MDIE("case (b): rekeyed save pixel %zu wrong (%u,%u,%u)", i, dst_mem[i*4], dst_mem[i*4+1], dst_mem[i*4+2]);
         }
 
-        /* Retire & sweep cleanly (also clean up s_old from g_bdead_kept if kept). */
+        /* Retire & sweep cleanly. */
         memset(&R, 0, sizeof R);
         test_hle_retire_recording(&cb2, ctl_b, sizeof ctl_b);
         test_hle_tex_finalize(&t_new);
         test_hle_pin_sweep(20000); test_hle_pin_sweep(20001); test_hle_pin_sweep(20002);
         if (dm_nvn_pin_has_serial(s_new)) MDIE("case (b): s_new pin still present after sweep");
         if (bdead_has(s_new)) MDIE("case (b): g_bdead_kept still holds s_new after sweep");
+
+        /* ======================================================================
+           TEST (c) [Fix #2]: Multi-pin same-serial protection.
+           Two distinct pin_t entries (p_c1 re-keyed to s_shared, p_c2 pinned to
+           s_shared) both reference finalised serial s_shared. Sweeping ONLY p_c2
+           must NOT release s_shared from g_bdead_kept or g_by_serial while p_c1
+           stays live; sweeping p_c1 afterwards must release s_shared cleanly.
+           ====================================================================== */
+        static uint8_t ctl_c1[512], ctl_c2[512];
+        NVNtexture t_pre; memset(&t_pre, 0, sizeof t_pre);
+        test_hle_tex_init(&t_pre, (NVNmemoryPool *)&tex_pool, 0, W, H, NVN_FORMAT_RGBA8, 2, 3, 4, 5);
+        const uint64_t s_pre = ((const tex_t *)&t_pre)->serial;
+        NVNcommandBuffer cb_c1; const tex_t *p_c1 = NULL;
+        (void)test_hle_record_rt_and_t2b(&cb_c1, ctl_c1, sizeof ctl_c1, (NVNmemoryPool *)&cmd_pool, sizeof cmds,
+                                         &t_pre, (NVNbufferAddress)(uintptr_t)dst_mem, W, H, &p_c1);
+        test_hle_tex_finalize(&t_pre);
+
+        NVNtexture t_sh; memset(&t_sh, 0, sizeof t_sh);
+        test_hle_tex_init(&t_sh, (NVNmemoryPool *)&tex_pool, 0, W, H, NVN_FORMAT_RGBA8, 2, 3, 4, 5);
+        const uint64_t s_sh = ((const tex_t *)&t_sh)->serial;
+        NVNcommandBuffer cb_c2; const tex_t *p_c2 = NULL;
+        (void)test_hle_record_rt_and_t2b(&cb_c2, ctl_c2, sizeof ctl_c2, (NVNmemoryPool *)&cmd_pool, sizeof cmds,
+                                         &t_sh, (NVNbufferAddress)(uintptr_t)dst_mem, W, H, &p_c2);
+        botw_tex_follow(p_c1);
+        if (p_c1 == p_c2 || p_c1->serial != s_sh || p_c2->serial != s_sh)
+            MDIE("case (c): expected two distinct pins sharing s_sh");
+        if (bdead_has(s_pre)) MDIE("case (c): s_pre leaked in g_bdead_kept after rekey");
+
+        render_and_copy_two_submits(p_c1, dst_mem, W, H, 40, 140, 240, 255);
+        test_hle_tex_finalize(&t_sh);
+        if (!bdead_has(s_sh) || !serial_ptr(s_sh)) MDIE("case (c): s_sh not kept after finalize");
+
+        /* Retire ONLY cb_c2 (p_c2) while cb_c1 (p_c1) stays live and sweep! */
+        memset(&R, 0, sizeof R);
+        test_hle_retire_recording(&cb_c2, ctl_c2, sizeof ctl_c2);
+        test_hle_pin_sweep(22000); test_hle_pin_sweep(22001); test_hle_pin_sweep(22002);
+        if (!dm_nvn_pin_has_serial(s_sh)) MDIE("case (c): s_sh pin lost while p_c1 still live");
+        if (!bdead_has(s_sh)) MDIE("case (c): s_sh prematurely removed from g_bdead_kept while p_c1 live");
+        if (!serial_ptr(s_sh)) MDIE("case (c): s_sh host texture prematurely freed while p_c1 live");
+
+        /* p_c1 must still render and copy vivid pixels! */
+        render_and_copy_two_submits(p_c1, dst_mem, W, H, 55, 165, 225, 255);
+        for (size_t i = 0; i < (size_t)W * H; i++) {
+            if (dst_mem[i * 4 + 0] != 55 || dst_mem[i * 4 + 1] != 165 || dst_mem[i * 4 + 2] != 225)
+                MDIE("case (c): surviving pin pixel %zu wrong (%u,%u,%u)", i, dst_mem[i*4], dst_mem[i*4+1], dst_mem[i*4+2]);
+        }
+
+        /* Now retire cb_c1 too and sweep -> s_sh must be freed cleanly. */
+        memset(&R, 0, sizeof R);
+        test_hle_retire_recording(&cb_c1, ctl_c1, sizeof ctl_c1);
+        test_hle_pin_sweep(24000); test_hle_pin_sweep(24001); test_hle_pin_sweep(24002);
+        if (dm_nvn_pin_has_serial(s_sh)) MDIE("case (c): s_sh pin still present after both retired");
+        if (bdead_has(s_sh)) MDIE("case (c): s_sh still in g_bdead_kept after both retired");
+        if (serial_ptr(s_sh) != NULL) MDIE("case (c): s_sh still in g_by_serial after both retired");
+
+        /* ======================================================================
+           TEST (e) [Fix #4]: Texture-pool slot g_treg / g_tser / g_treg_refs
+           consistency: botw_tex_follow must NOT mutate &g_treg[SLOT].t behind
+           tex_by_id_p's back; tex_by_id_p migrates the slot, g_tser, and
+           g_treg_refs atomically under g_rmu.
+           ====================================================================== */
+        enum { SLOT = 42 };
+        NVNtexture t_slot; memset(&t_slot, 0, sizeof t_slot);
+        test_hle_tex_init(&t_slot, (NVNmemoryPool *)&tex_pool, 0, 64, 64, NVN_FORMAT_RGBA8, 2, 3, 4, 5);
+        const uint64_t s_slot = ((const tex_t *)&t_slot)->serial;
+        mtl_reg_tex(SLOT, (const tex_t *)&t_slot, NULL);
+        test_hle_tex_finalize(&t_slot);
+        NVNtexture t_live; memset(&t_live, 0, sizeof t_live);
+        test_hle_tex_init(&t_live, (NVNmemoryPool *)&tex_pool, 0, 64, 64, NVN_FORMAT_RGBA8, 2, 3, 4, 5);
+        const uint64_t s_live = ((const tex_t *)&t_live)->serial;
+
+        botw_tex_follow(&g_treg[SLOT].t);
+        g_dead_by_id = 1; botw_tex_follow(&g_treg[SLOT].t); g_dead_by_id = 0;
+        if (g_treg[SLOT].t.serial != s_slot || atomic_load(&g_tser[SLOT]) != s_slot)
+            MDIE("case (e): botw_tex_follow mutated pool slot directly (slot=%llu g_tser=%llu want=%llu)",
+                 (unsigned long long)g_treg[SLOT].t.serial, (unsigned long long)atomic_load(&g_tser[SLOT]), (unsigned long long)s_slot);
+
+        registry_lock();
+        (void)tex_by_id_p(SLOT);
+        int old_ref = nvn_hm_get(&g_treg_refs, &s_slot) != NULL;
+        int new_ref = nvn_hm_get(&g_treg_refs, &s_live) != NULL;
+        uint64_t slot_ser = g_treg[SLOT].t.serial;
+        registry_unlock();
+        if (slot_ser != s_live || atomic_load(&g_tser[SLOT]) != s_live || old_ref || !new_ref)
+            MDIE("case (e): tex_by_id_p migration desync (slot=%llu g_tser=%llu old_ref=%d new_ref=%d)",
+                 (unsigned long long)slot_ser, (unsigned long long)atomic_load(&g_tser[SLOT]), old_ref, new_ref);
+        mtl_reg_tex(SLOT, NULL, NULL);
+        test_hle_tex_finalize(&t_live);
     }
 
     /* ======================================================================
-       TEST (c): Multi-threaded lock-order & race stress (safe under ASan/UBSan/TSan).
+       TEST (d) [Fix #3]: Deterministic check-then-register race test.
+       Pause botw_dead_keep between Step 1 (dm_nvn_pin_has_serial==1) and Step 2
+       (g_bdead_kept insert) while main thread retires the last pin and runs
+       pin_sweep -> botw_dead_forget. Verify rollback leaves zero orphan!
+       ====================================================================== */
+    {
+        static uint8_t ctl_r[512];
+        NVNtexture t_race; memset(&t_race, 0, sizeof t_race);
+        test_hle_tex_init(&t_race, (NVNmemoryPool *)&tex_pool, 131072, 64, 64, NVN_FORMAT_RGBA8, 2, 3, 4, 5);
+        const uint64_t s_race = ((const tex_t *)&t_race)->serial;
+        NVNcommandBuffer cb_r; const tex_t *p_r = NULL;
+        (void)test_hle_record_rt_and_t2b(&cb_r, ctl_r, sizeof ctl_r, (NVNmemoryPool *)&cmd_pool, sizeof cmds,
+                                         &t_race, (NVNbufferAddress)(uintptr_t)dst_mem, 64, 64, &p_r);
+        g_dkr.hit = 0; g_dkr.go = 0; g_dkr.serial = s_race; g_dkr.ret = -1;
+        g_bdead_test_before_insert = on_bdead_before_insert;
+        pthread_t rthr;
+        if (pthread_create(&rthr, NULL, dead_keep_race_thread, NULL)) MDIE("pthread_create race");
+        pthread_mutex_lock(&g_dkr.mu);
+        while (!g_dkr.hit) pthread_cond_wait(&g_dkr.cv, &g_dkr.mu);
+        pthread_mutex_unlock(&g_dkr.mu);
+
+        /* Retire last pin & run pin_sweep -> botw_dead_forget while Thread A is paused before insert! */
+        test_hle_retire_recording(&cb_r, ctl_r, sizeof ctl_r);
+        test_hle_pin_sweep(26000); test_hle_pin_sweep(26001); test_hle_pin_sweep(26002);
+        if (dm_nvn_pin_has_serial(s_race)) MDIE("case (d): s_race pin not swept during pause");
+
+        pthread_mutex_lock(&g_dkr.mu);
+        g_dkr.go = 1;
+        pthread_cond_broadcast(&g_dkr.cv);
+        pthread_mutex_unlock(&g_dkr.mu);
+        pthread_join(rthr, NULL);
+        g_bdead_test_before_insert = NULL;
+
+        if (g_dkr.ret != 0) MDIE("case (d): botw_dead_keep returned %d instead of 0 after pin vanished", g_dkr.ret);
+        if (bdead_has(s_race)) MDIE("case (d): s_race orphaned in g_bdead_kept after race");
+        test_hle_tex_finalize(&t_race);
+    }
+
+    /* ======================================================================
+       TEST (f): Multi-threaded lock-order & race stress (safe under ASan/UBSan/TSan).
        Keep pinned_s referenced by a live recording cb_s so pin_sweep never frees it
        while the replay loop calls botw_tex_follow / botw_dead_keep / botw_dead_forget.
        ====================================================================== */
@@ -400,7 +553,9 @@ class Botw2SaveThumbnail(unittest.TestCase):
 
     def test_bw2_dead_keep_and_tex_follow_asan_ubsan(self):
         with tempfile.TemporaryDirectory() as tmp:
-            exe = build_bw2_probe(Path(tmp) / 'asan', extra_flags=('-fsanitize=address,undefined', '-fno-omit-frame-pointer'))
+            exe = build_bw2_probe(Path(tmp) / 'asan',
+                                  extra_flags=('-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+                                               '-fno-omit-frame-pointer'))
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
         if run.returncode == NO_METAL4:
             self.skipTest('no Metal 4 GPU')

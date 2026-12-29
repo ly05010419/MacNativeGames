@@ -812,6 +812,17 @@ static void check_phys_tick(void) {
     runtime_frame_step_pin(0);
 }
 
+static _Atomic int g_movie_reader_stop;
+static _Atomic unsigned g_movie_reader_bad;
+static void *movie_fps_reader(void *arg) {
+    (void)arg;
+    while (!atomic_load_explicit(&g_movie_reader_stop, memory_order_acquire)) {
+        int v = runtime_game_fps_limit();
+        if (v != 0 && v != 30) { atomic_fetch_add_explicit(&g_movie_reader_bad, 1, memory_order_relaxed); break; }
+    }
+    return NULL;
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "patch";
     uint8_t *image = mmap(NULL, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -880,6 +891,21 @@ int main(int argc, char **argv) {
         CHECK(runtime_game_fps_limit() == 0, "movie fps limit with null singleton: %d", runtime_game_fps_limit());
         put64(MOVIE_WORD, 0x1234567890abcdefULL);
         int active = runtime_game_fps_limit();
+        /* Concurrent reader check (present thread + background FPS board thread). */
+        pthread_t mthr;
+        if (pthread_create(&mthr, NULL, movie_fps_reader, NULL) == 0) {
+            for (int i = 0; i < 2000; i++) {
+                atomic_store_explicit((_Atomic uint64_t *)(void *)(m.base + MOVIE_WORD),
+                                      (i & 1) ? 0x1234567890abcdefULL : 0ULL, memory_order_relaxed);
+                int v = runtime_game_fps_limit();
+                CHECK(v == 0 || v == 30, "concurrent movie fps limit invalid: %d", v);
+            }
+            atomic_store_explicit(&g_movie_reader_stop, 1, memory_order_release);
+            pthread_join(mthr, NULL);
+            CHECK(atomic_load_explicit(&g_movie_reader_bad, memory_order_relaxed) == 0, "concurrent movie fps reader error");
+        } else {
+            CHECK(0, "pthread_create movie_fps_reader failed");
+        }
         put64(MOVIE_WORD, 0);
         int cleared = runtime_game_fps_limit();
         printf("movie-fps active=%d cleared=%d\n", active, cleared);

@@ -670,18 +670,23 @@ _Static_assert(BW2_MOUSE_WORDS == BW2_MOUSE_CAMERA_VENEER_WORDS, "bw2 mouse came
    (MOVIE_PACE_DEFAULT 0). TOTK_MOVIE_30=0 turns the 30 fps hold off. */
 enum { BW2_MOVIE_WORD = 0x1f51f30 };
 static _Atomic(const uint8_t *) g_bw2_main;
+static pthread_once_t g_bw2_movie_once = PTHREAD_ONCE_INIT;
+static int g_bw2_movie_on;
+static _Atomic int g_bw2_movie_was;
+static void bw2_movie_init(void) {
+    const char *e = getenv("TOTK_MOVIE_30");
+    g_bw2_movie_on = !(e && !strcmp(e, "0"));
+}
 int runtime_game_fps_limit(void) {
-    static int on = -1;
-    if (on < 0) { const char *e = getenv("TOTK_MOVIE_30"); on = !(e && !strcmp(e, "0")); }
+    pthread_once(&g_bw2_movie_once, bw2_movie_init);
     const uint8_t *base = atomic_load_explicit(&g_bw2_main, memory_order_acquire);
-    if (!on || !base) return 0;
+    if (!g_bw2_movie_on || !base) return 0;
     uint64_t movie = atomic_load_explicit((const _Atomic uint64_t *)(const void *)(base + BW2_MOVIE_WORD), memory_order_relaxed);
-    static int was;
-    if (!!movie != was) {
-        was = !!movie;
-        fprintf(stderr, "[botw] movie %s: frame pacing %s\n", was ? "starts" : "ends", was ? "held at 30 fps" : "back to normal");
-    }
-    return movie ? 30 : 0;
+    int active = movie != 0;
+    if (atomic_load_explicit(&g_bw2_movie_was, memory_order_relaxed) != active &&
+        atomic_exchange_explicit(&g_bw2_movie_was, active, memory_order_relaxed) != active)
+        fprintf(stderr, "[botw] movie %s: frame pacing %s\n", active ? "starts" : "ends", active ? "held at 30 fps" : "back to normal");
+    return active ? 30 : 0;
 }
 
 static void bw2_patches(Module *m) {

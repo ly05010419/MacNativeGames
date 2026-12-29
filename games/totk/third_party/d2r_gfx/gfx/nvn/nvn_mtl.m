@@ -9793,6 +9793,7 @@ static void treg_clear_view_locked(int tid) {
 // Lock-free copy of texture ID → serial (the replay hot path only needs the serial: store lookahead index, binding set of the clear-only hoist): texture IDs are 20 bits, fixed 1M entries (BSS, only touched pages are used),
 // release write at registration, relaxed atomic read on the reader side, without entering g_rmu (the former h_ser locked and unlocked on every lookup, thousands of times per frame in the camp)
 static _Atomic uint64_t g_tser[1 << 20];
+static _Atomic(const treg_t *) g_treg_pub;
 static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; static uint64_t *g_srid; static int g_nsreg;   // g_sview：采样器号 → MTLSamplerState（持有） | g_sview: sampler ID → MTLSamplerState (retained)
 #ifdef GAME_OOT   /* depth reads through plain texture2d slots (samp_depth_read, below): the same samplers without filtering */
 static void **g_sview_dr; static uint64_t *g_srid_dr; static int g_nsdr;
@@ -9804,7 +9805,7 @@ void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
     if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
-    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (!g_treg) { g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg); atomic_store_explicit(&g_treg_pub, g_treg, memory_order_release); }
     if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
@@ -28690,7 +28691,11 @@ void botw_gpu_copy_supersedes_strided(const void *mbv, uint64_t mo, size_t packe
 int botw_serial_noted(uint64_t serial);
 void botw_tex_follow(const void *tv) {
     tex_t *t = (tex_t *)tv;
-    if (!t || !t->serial || !t->mem || !serial_is_dead(t->serial)) return;
+    /* Texture-pool slots (g_treg) follow their storage in tex_by_id_p, which updates g_treg_refs, g_tser and cached
+       views under g_rmu; mutating &g_treg[tid].t here would desync g_tser and g_treg_refs. */
+    const treg_t *treg = atomic_load_explicit(&g_treg_pub, memory_order_acquire);
+    if (!t || g_dead_by_id || (treg && (uintptr_t)t >= (uintptr_t)treg && (uintptr_t)t < (uintptr_t)(treg + TREG_MAX)) ||
+        !t->serial || !t->mem || !serial_is_dead(t->serial)) return;
     tex_t live; extern int nvn_tex_live_at(const void *mem, tex_t *out); extern int dm_nvn_pin_rekey(const tex_t *copy, const tex_t *live);
     int watched = botw_serial_noted(t->serial), have = nvn_tex_live_at(t->mem, &live);
     if (!have || live.serial == t->serial || serial_is_dead(live.serial)) {
@@ -28725,19 +28730,32 @@ void botw_tex_follow(const void *tv) {
    released when the pin sweep frees their copies (mtl_dead_forget -> botw_dead_forget). */
 static nvn_hmap g_bdead_kept = {.klen = 8};   /* finalised serials whose textures are kept for their recording copies (g_smu) */
 static uint64_t g_bdead_kept_n, g_bdead_freed_n;
+static void (*g_bdead_test_before_insert)(void);   /* test-only barrier hook (NULL in production) */
 int botw_dead_keep(uint64_t serial) {
     extern int dm_nvn_pin_has_serial(uint64_t serial);
     if (!dm_nvn_pin_has_serial(serial)) return 0;
+    if (g_bdead_test_before_insert) g_bdead_test_before_insert();
     pthread_mutex_lock(&g_smu);
-    if (!nvn_hm_get(&g_bdead_kept, &serial)) { nvn_hm_put(&g_bdead_kept, &serial, (void *)1); g_bdead_kept_n++; }
+    int added = !nvn_hm_get(&g_bdead_kept, &serial);
+    if (added) { nvn_hm_put(&g_bdead_kept, &serial, (void *)1); g_bdead_kept_n++; }
     uint64_t k = g_bdead_kept_n, live = g_bdead_kept.n;
     pthread_mutex_unlock(&g_smu);
-    if (k <= 4 || k % 1000 == 0) MLOG("[dead-keep] finalised serial %llu stays while a recording copy names it (%llu kept so far, %llu now)", (unsigned long long)serial, (unsigned long long)k, (unsigned long long)live);
+    /* Re-check after inserting (without nesting g_smu and g_pin_mu): if pin_sweep / dm_nvn_pin_rekey removed the last
+       pin and ran botw_dead_forget between our first check and insert, roll back so serial is never orphaned. */
+    if (!dm_nvn_pin_has_serial(serial)) {
+        pthread_mutex_lock(&g_smu);
+        if (nvn_hm_get(&g_bdead_kept, &serial)) { nvn_hm_del(&g_bdead_kept, &serial); g_bdead_freed_n++; }
+        pthread_mutex_unlock(&g_smu);
+        return 0;
+    }
+    if (added && (k <= 4 || k % 1000 == 0)) MLOG("[dead-keep] finalised serial %llu stays while a recording copy names it (%llu kept so far, %llu now)", (unsigned long long)serial, (unsigned long long)k, (unsigned long long)live);
     return 1;
 }
 void botw_dead_forget(const uint64_t *serials, size_t n) {
+    extern int dm_nvn_pin_has_serial(uint64_t serial);
     for (size_t i = 0; i < n; i++) {
         uint64_t k = serials[i];
+        if (dm_nvn_pin_has_serial(k)) continue;   /* another live pin still references k */
         pthread_mutex_lock(&g_smu); int kept = nvn_hm_get(&g_bdead_kept, &k) != NULL; if (kept) { nvn_hm_del(&g_bdead_kept, &k); g_bdead_freed_n++; } pthread_mutex_unlock(&g_smu);
         if (kept) { BOTW_SERIAL_NOTE(k, "dead copy swept: texture released") serial_del(k); treg_drop_serial(k); }
     }
