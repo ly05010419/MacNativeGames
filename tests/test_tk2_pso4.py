@@ -43,7 +43,8 @@ class Tk2Pso4Built(unittest.TestCase):
             (['-DTARGET_OS_IPHONE=0', '-DGAME_BOTW=1', '-DGAME_BOTW190=1'], False),
             (['-DTARGET_OS_IPHONE=0', '-DGAME_DKB=1', '-DGAME_NS2=1'], False),
             (['-DTARGET_OS_IPHONE=0', '-DGAME_POKOPIA=1', '-DGAME_NS2=1'], False),
-            (['-DTARGET_OS_IPHONE=0', '-DGAME_BOTW2=1', '-DGAME_NS2=1'], False),
+            (['-DTARGET_OS_IPHONE=0', '-DGAME_BOTW2=1', '-DGAME_NS2=1'], True),
+            (['-DTARGET_OS_IPHONE=1', '-DGAME_BOTW2=1', '-DGAME_NS2=1'], False),
             (['-DTARGET_OS_IPHONE=0', '-DGAME_SPLR=1', '-DGAME_NS2=1'], False),
         ]
         for flags, expected in cases:
