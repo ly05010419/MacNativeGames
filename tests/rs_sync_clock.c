@@ -8,7 +8,7 @@ static nvn_encode_fifo g_rs_fifo;
 static int g_rs_created = 1, g_rs_active;
 static uint64_t g_rs_syncs, g_rs_sync_ns, g_rs_sync_max_ns;
 static unsigned wakes, reads, advance_until, rescue_at, warned, joins;
-static uint64_t duration;
+static uint64_t duration, warned_op;
 static jmp_buf fatal;
 
 static void rs_publish(void) { nvn_encode_fifo_publish(&g_rs_fifo); }
@@ -35,13 +35,14 @@ static void totk_tl(int event, uint64_t dt, uint64_t count) {
     joins++;
     duration = dt;
 }
-#define MLOG(...) do { (void)at; assert(!warned); warned = wakes; } while (0)
+#define MLOG(...) do { (void)at; assert(!warned); warned = wakes; warned_op = op; } while (0)
 #define MDIE(...) longjmp(fatal, 1)
 #include "rs_sync.inc"
 
 static void prepare(unsigned packets, unsigned progress) {
     nvn_encode_fifo_reset(&g_rs_fifo);
     wakes = reads = warned = rescue_at = 0;
+    warned_op = UINT64_MAX;
     advance_until = progress;
     g_rs_syncs = g_rs_sync_ns = g_rs_sync_max_ns = joins = 0;
     for (unsigned i = 0; i < packets; i++)
@@ -78,6 +79,21 @@ int main(void) {
 
     stuck(0);
     stuck(32);
+    /* Progress after sampling consumed at the 2 s check must not warn or spin again. */
+    prepare(1, 0);
+    rescue_at = 400;
+    rs_sync();
+    assert(!warned && wakes == 400 && reads == 402);
+    assert(joins == 1 && duration == 400ull * STEP);
+    /* Partial progress at the 2 s recheck gives the next packet a fresh budget and reports its op. */
+    prepare(2, 0);
+    g_rs_fifo.packets[0].op = RS_BEGIN;
+    rescue_at = 400;
+    if (!setjmp(fatal)) {
+        rs_sync();
+        assert(0 && "second packet never completed");
+    }
+    assert(warned == 400 + 1 + 400 && warned_op == RS_END && wakes == 400 + 1 + 6001);
     prepare(1, 0);
     rescue_at = 6001;
     rs_sync();
