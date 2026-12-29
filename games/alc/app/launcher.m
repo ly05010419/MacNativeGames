@@ -339,6 +339,8 @@ int main(int argc, char **argv) {
         /* The game runs from the work folder, where no Info.plist lies above it (shared/runtime/crash_log.h crash_find_commit) */
         NSString *commit = [NSBundle.mainBundle objectForInfoDictionaryKey:@"MNGSourceCommit"];
         if ([commit isKindOfClass:NSString.class] && commit.length) setenv("TOTK_SOURCE_COMMIT", commit.UTF8String, 1);
+        NSString *number = [NSBundle.mainBundle objectForInfoDictionaryKey:@"MNGCodeNumber"];
+        if ([number isKindOfClass:NSString.class] && number.length) setenv("TOTK_CODE_NUMBER", number.UTF8String, 1);
         setenv("TOTK_SLOT_OWNER", "user", 1); setenv("TOTK_SLOT_PURPOSE", "player", 1);
         unsetenv("TOTK_HEADLESS");
         { NSString *cmds = [data stringByAppendingPathComponent:@"input.txt"]; FILE *cf = fopen(cmds.fileSystemRepresentation, "w"); if (cf) fclose(cf);

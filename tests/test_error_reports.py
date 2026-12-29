@@ -338,6 +338,7 @@ class CrashLogHeader(Base):
 #include <signal.h>
 static void handler(int num) {{ crash_log_begin("signal"); const char m[] = "[totk] signal=000000000000000b\\nmain offset=00000000001a2b3c\\n";
   write(2, m, sizeof m - 1); const char *c = getenv("TOTK_SOURCE_COMMIT"); dprintf(2, "the game says: %s\\n", c ? c : "(not recorded)");
+  const char *n = getenv("TOTK_CODE_NUMBER"); dprintf(2, "its code: %s\\n", n ? n : "(not recorded)");
   signal(num, SIG_DFL); raise(num); }}
 int main(void) {{
   int f = open("/dev/null", O_WRONLY); dup2(f, 1); dup2(f, 2); close(f);
@@ -376,10 +377,11 @@ int main(void) {{
         self.assertTrue(report.startswith('[totk] signal='))
         self.assertEqual(er.crash_message('signal', report), 'signal 11 at main offset=00000000001a2b3c')
 
-    def app_of_commit(self, commit):
+    def app_of_commit(self, commit, number=None):
         app = self.tmp / 'A Game.app'
         (app / 'Contents').mkdir(parents=True)
-        info = {'CFBundleName': 'A Game', 'MNGSourceRepo': '/r', **({'MNGSourceCommit': commit} if commit else {}), 'MNGWorkFolder': '/w'}
+        info = {'CFBundleName': 'A Game', 'MNGSourceRepo': '/r', **({'MNGSourceCommit': commit} if commit else {}), 'MNGWorkFolder': '/w',
+                **({'MNGCodeNumber': number} if number else {})}
         (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
         return app
 
@@ -390,6 +392,18 @@ int main(void) {{
         self.assertEqual(fields.get('commit'), '0123abc')
         self.assertIn('the game says: 0123abc\n', report)
         self.assertIn('commit: 0123abc\n', er.crash_state(fields))   # at the top of what the site shows
+
+    def test_the_number_of_the_app_s_code(self):
+        """The settings panel shows it (user 2026-12-29: "显示 代码的 version"): read from the app also when its launcher hands
+        the commit over (the Zelda games'), and none is made up."""
+        for commit, app, said in ((None, self.app_of_commit('0123abc', '3460'), '3460'), ('89abcde', self.tmp / 'A Game.app', '3460'),
+                                  ('89abcde', None, '(not recorded)')):
+            with self.subTest(commit=commit, app=app):
+                report = er.parse_crash(self.build(10, app=app, commit=commit).read_text())[2]
+                self.assertIn(f'its code: {said}\n', report)
+                self.assertIn(f'the game says: {commit or "0123abc"}\n', report)
+                shutil.rmtree(self.tmp / 'home')
+                shutil.rmtree(self.tmp / 'A Game.app/Contents/Resources', ignore_errors=True)
 
     def test_a_whole_hash_is_named_by_its_first_seven_digits(self):
         """A report's 32 hex digits and more are taken out before it is sent (build_errors.py): seven stay."""

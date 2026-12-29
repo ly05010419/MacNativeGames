@@ -38,8 +38,11 @@ enum T {
     /// 1.1.2", "title 支持 中文", then "都改名 叫 MNG 游戏安装器"; App.swift windowTitle): a release's version, or a checkout's build
     /// and its commit.
     static let windowName = s("MNG Launcher", "MNG 游戏安装器")   // the title and the home page's heading ("都改名 叫 MNG 游戏安装器")
-    static func windowTitle(release: Bool, version: String, commit: String) -> String {
-        release ? "\(windowName) - \(version)" : "\(windowName) - " + s("development build \(commit)", "开发版 \(commit)")
+    /// After a release's version, the number of the code its jobs run with, once known (user 2026-12-29: "launcher标题 要求 显示
+    /// 代码的 version"): "MNG 游戏安装器 - 1.3.1 · 代码 3460". A code update changes it, the version stays.
+    static func windowTitle(release: Bool, version: String, commit: String, code: Int?) -> String {
+        guard release else { return "\(windowName) - " + s("development build \(commit)", "开发版 \(commit)") }
+        return "\(windowName) - \(version)" + (code.map { $0 > 0 ? s(" · code \($0)", " · 代码 \($0)") : "" } ?? "")
     }
     /// The button at the window's bottom right that shows this version's changes (WhatsNew.swift; user 2026-11-21:
     /// "添加一个新按钮 叫做 what's new").

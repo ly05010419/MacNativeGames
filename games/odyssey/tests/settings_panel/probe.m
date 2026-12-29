@@ -402,6 +402,11 @@ int main(int argc, const char **argv) { @autoreleasepool {
     assert([settingsPanel.versionLabel.stringValue isEqualToString:@"Ver. " TOTK_GAME_VERSION]);
     press(18); setenv("TOTK_SOURCE_COMMIT", "abc1234", 1); press(18); assert(settingsOpen);
     assert([settingsPanel.versionLabel.stringValue isEqualToString:@"Ver. " TOTK_GAME_VERSION " · build abc1234"]);
+    /* the code's number once the app records it (user 2026-12-29: "显示 代码的 version"), whole in its room */
+    press(18); setenv("TOTK_CODE_NUMBER", "3460", 1); press(18); assert(settingsOpen);
+    assert([settingsPanel.versionLabel.stringValue isEqualToString:@"Ver. " TOTK_GAME_VERSION " · code 3460"]);
+    assert(settingsPanel.versionLabel.intrinsicContentSize.width <= settingsPanel.versionLabel.frame.size.width);
+    unsetenv("TOTK_CODE_NUMBER");
     /* The overlay keeps its build line too (games/totk, user 2026-10-25; after PR #1210). */
     if (hudBox) { [(TOTKHudBox *)hudBox refresh]; assert([((TOTKHudBox *)hudBox).label.stringValue containsString:@"abc1234"]); }
     [settingsPanel selectPage:SETTINGS_PAGE_INPUT];   /* the tallest page (12 rows) sets the panel's height */

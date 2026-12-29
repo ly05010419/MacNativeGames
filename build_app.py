@@ -457,6 +457,7 @@ import tools.translator_code as translator_code  # noqa: E402   a translator is 
 from tools.app_seal import seal_problem  # noqa: E402   an app's own signature, and codesign's words about it
 import tools.finder_marks as finder_marks  # noqa: E402   what Finder puts on an app's folder and codesign refuses
 import tools.app_info as app_info  # noqa: E402   an app's Info.plist, whatever its paths hold
+import tools.code_number as code_number  # noqa: E402   which code this source is
 import tools.first_start as first_start  # noqa: E402   macOS reading a new app, done before the player opens it
 import tools.folder_check as folder_check  # noqa: E402   the disks of the work folder and of the app can hold the build
 from tools.failure_reason import failure_reason, last_lines, macos_refused  # noqa: E402  the last error of a failed step, on its ERROR line
@@ -2803,6 +2804,11 @@ def record_update_source(info, work):
     commit = source_commit()
     if commit:   # a crash report, the HUD box and MNG Launcher's update button read it
         info['MNGSourceCommit'] = commit
+    number = code_number.number_of(REPO)
+    if number:   # the settings panel shows it (shared/runtime/settings_panel.h settings_version_text)
+        info['MNGCodeNumber'] = str(number)
+    else:   # not the number of the code an earlier build had
+        info.pop('MNGCodeNumber', None)
 
 
 OLD_WORK_GAMES = {'OcarinaOfTime_build': 'oot', 'FortunesWeave_build': 'fefw'}   # recorded_work_folder's names of the games not in APPS

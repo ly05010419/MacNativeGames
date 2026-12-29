@@ -2322,6 +2322,11 @@ int main(int argc, const char **argv) { @autoreleasepool {
     assert([settingsPanel.versionLabel.stringValue isEqualToString:@"Ver. " TOTK_GAME_VERSION]);
     press(18); setenv("TOTK_SOURCE_COMMIT", "abc1234", 1); press(18); assert(settingsOpen);
     assert([settingsPanel.versionLabel.stringValue isEqualToString:@"Ver. " TOTK_GAME_VERSION " · build abc1234"]);
+    /* the code's number once the app records it (user 2026-12-29: "显示 代码的 version"), whole in its room */
+    press(18); setenv("TOTK_CODE_NUMBER", "3460", 1); press(18); assert(settingsOpen);
+    assert([settingsPanel.versionLabel.stringValue isEqualToString:@"Ver. " TOTK_GAME_VERSION " · code 3460"]);
+    assert(settingsPanel.versionLabel.intrinsicContentSize.width <= settingsPanel.versionLabel.frame.size.width);
+    unsetenv("TOTK_CODE_NUMBER");
     /* The overlay keeps its build line too (user 2026-10-25; after PR #1210). */
     if (hudBox) { [(TOTKHudBox *)hudBox refresh]; assert([((TOTKHudBox *)hudBox).label.stringValue containsString:@"abc1234"]); }
     /* The Launcher that built the app comes first (user 2026-11-18: "版本号 旁边 显示 launcher的版本号（launcher版本号放第一）"). */
