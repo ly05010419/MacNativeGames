@@ -152,6 +152,8 @@ int vr_resolution(unsigned *w, unsigned *h) { (void)w;(void)h; return 0; }
 #endif
 
 #define GAMEPAD_MOUSE_MODE 1
+int runtime_gamepad_type(int *detected) { if (detected) *detected = -1; return 0; }
+static uint64_t dsuAt;   /* dsu_client.h */
 #include "gamepad_mouse.h"
 
 #ifdef LINK_DIRECT
@@ -170,6 +172,7 @@ void runtime_tk2_mouse_camera_reset(void) { g_reset_calls++; g_active = 0; }
 #endif
 
 int main(void) {
+    (void)mouse_auto_start;   /* gamepad_core.h starts it; tests/test_mouse.py checks it */
     (void)mouse_physical; (void)mouse_reset_locked; (void)mouse_start;
     mouseTicksByHand = 1;
     runtime_mouse_set(1);
