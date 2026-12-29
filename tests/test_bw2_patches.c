@@ -16,6 +16,8 @@
 
 _Noreturn void runtime_fail(const char *message) { printf("runtime_fail: %s\n", message); exit(3); }
 void *runtime_symbol(const char *name) { (void)name; return NULL; }
+int runtime_mouse_enabled(void) { return 0; }
+uint64_t runtime_now_ns(void) { return 0; }
 void *runtime_hle_wrap_named(void *fn, const char *name) { (void)name; return fn; }
 static int mfx_output_flag, mfx_target_flag;
 int mfxup_output_enabled(void) { return mfx_output_flag; }

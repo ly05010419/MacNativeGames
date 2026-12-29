@@ -32,6 +32,11 @@ static void botw_output_tick(void);       /* the size static follows the canvas 
 static void botw_aspect_apply(void);
 static uint32_t adrp_reg(unsigned rd,uint64_t site,uint64_t target);
 static uint32_t branch_to(uint64_t site,uint64_t target);
+#ifdef GAME_BOTW190
+#if TARGET_OS_OSX
+static void botw_mouse_camera_install(Module *m);
+#endif
+#endif
 
 /* iOS cannot write code pages at run time: the iOS export (TOTK_EXPORT_IOS, runtime/loader.c export-ios) runs these
    patches on the Mac, and the patched text and patch area are embedded in the app (ios/tools/gen_embed.py), as for
@@ -60,6 +65,11 @@ static void put_word(Module *m, uint64_t off, uint32_t word, const char *what) {
 #include "botw_vr_projection.h"
 #include "botw_vr_ui_profile.h"
 #include "botw_stereo.h"
+#ifdef GAME_BOTW190
+#if TARGET_OS_OSX
+#include "botw_mouse_camera.h"
+#endif
+#endif
 
 /* Real-time frame step (TOTK_REALTIME=0: as shipped). ksys::VFR (singleton pointer main+0x2d1e170, built at main+0x183eb98)
    keeps one frame ratio at +0x3c: the frame's length in 30 fps frames. Every per-core step the game reads derives from it:
@@ -1748,6 +1758,11 @@ void runtime_game_patches(Module *m) {
     botw_vr_ui_profile_install(m);
     if (realtime_enabled()) patch_realtime(m);
     else fprintf(stderr, "[botw] real-time frame step off (TOTK_REALTIME=0): the game advances by its present interval\n");
+#ifdef GAME_BOTW190
+#if TARGET_OS_OSX
+    botw_mouse_camera_install(m);
+#endif
+#endif
     { const char *a = getenv("TOTK_EXCL_ACQUIRE");
       if (ios_code() || !a || strcmp(a, "0")) {
           const int w = !CODE_PATCHED_AT_BUILD;   /* the device: the export set them all, in the text and the patch area */
