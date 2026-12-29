@@ -30,6 +30,8 @@ void *runtime_symbol(const char *name) {
     if (!strcmp(name, "atanf")) return (void *)(uintptr_t)atanf;
     return NULL;
 }
+int runtime_mouse_enabled(void) { return 0; }
+uint64_t runtime_now_ns(void) { return 0; }
 
 static unsigned failures;
 #define CHECK(c, ...) do { if (!(c)) { failures++; printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -81,7 +83,8 @@ enum { CANVAS_FROM = STEP_SITES + BOUNCE_SITES + FADE_SITES, ASPECT_FROM = CANVA
        FIXED_RES_FROM = PHYSICS_FROM + PHYSICS_SITES, FIXED_RES_SITES = 3,
        RENDER_RES_FROM = FIXED_RES_FROM + FIXED_RES_SITES, RENDER_RES_SITES = 15,
        RESOURCE_FROM = RENDER_RES_FROM + RENDER_RES_SITES, RESOURCE_SITES = 3,
-       PHYSICS_VENEER = BLOCK + 1424, RENDER_RES_VENEER = BLOCK + 1440, VENEERS_END = BLOCK + 1504 };
+       PHYSICS_VENEER = BLOCK + 1424, RENDER_RES_VENEER = BLOCK + 1440, MOUSE_VENEER = BLOCK + 1504,
+       VENEERS_END = BLOCK + 1760 };
 
 /* The graphics layer's MetalFX flags (nvn_mtl.m), which the resolution modes set. */
 static int mfx_output_flag, mfx_upscale_flag, mfx_target_flag;
@@ -94,6 +97,19 @@ void dm_gfx_set_flag(const char *name, int v) {
 enum { TARGET_5K = 5120 << 16 | 2880 };   /* mfx_target_pack(5120, 2880) */
 
 static Module m;
+static const struct { uint64_t off; uint32_t original; } MOUSE_SITES[] = {
+    {0x359688, 0xaa0003f3}, {0x35968c, 0x1e220801}, {0x359694, 0xbd001001}, {0x359698, 0x1e240864},
+    {0x8dd550, 0x91124260}, {0x8dd570, 0x14000055}, {0x8ddefc, 0xbd0c9e60},
+    {0x8dd6f8, 0x37080b08}, {0x8dd6fc, 0x37000f55}, {0x8dd760, 0xbd042289}, {0x8dd764, 0xbd04268a},
+    {0x8dd7c8, 0x3945228a}, {0x8dd7cc, 0xb9041a89},
+    {0x335928, 0x1e200801}, {0x33592c, 0x1e208802}, {0x335930, 0x1e202008}, {0x335934, 0x1e22cc2d},
+    {0x2480b50, 0x1e200801}, {0x2480b54, 0x1e208802}, {0x2480b58, 0x1e202008}, {0x2480b60, 0x1e22cc28},
+    {0x248b364, 0x1e200801}, {0x248b368, 0x1e208802}, {0x248b36c, 0x1e202008}, {0x248b374, 0x1e22cc28},
+};
+static void place_mouse_camera_words(void) {
+    for (unsigned i = 0; i < sizeof MOUSE_SITES / sizeof *MOUSE_SITES; i++)
+        memcpy(m.base + MOUSE_SITES[i].off, &MOUSE_SITES[i].original, 4);
+}
 static uint32_t word_at(uint64_t off) { uint32_t w; memcpy(&w, m.base + off, 4); return w; }
 static uint32_t original_at(uint64_t off) {
     for (unsigned i = 0; i < sizeof SITES / sizeof *SITES; i++) if (SITES[i].off == off) return SITES[i].original;
@@ -242,7 +258,7 @@ static void check_no_fixed_res(const char *what) {
 }
 static void check_no_render_res(const char *what) {
     check_unchanged(RENDER_RES_FROM, RENDER_RES_FROM + RENDER_RES_SITES, what);
-    CHECK(empty(RENDER_RES_VENEER, VENEERS_END), "%s: the render-resolution veneer was written", what);
+    CHECK(empty(RENDER_RES_VENEER, MOUSE_VENEER), "%s: the render-resolution veneer was written", what);
     float d[2]; memcpy(d, m.base + DATA_PAGE + 16, sizeof d);
     CHECK(d[0] == 0 && d[1] == 0, "%s: data page +16 was written (%g, %g)", what, d[0], d[1]);
 }
@@ -824,6 +840,7 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < sizeof SITES / sizeof *SITES; i++) memcpy(m.base + SITES[i].off, &SITES[i].original, 4);
     place_effect_words();
     place_prompt_words();
+    place_mouse_camera_words();
     place_headlook_words();
     uint32_t odd = 0x1e201821;
     if (!strcmp(mode, "mismatch-step")) memcpy(m.base + 0x35845c, &odd, 4);
@@ -847,6 +864,8 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "mismatch-render-res")) memcpy(m.base + 0x6bb428, &odd, 4);
     if (!strcmp(mode, "mismatch-render-sync")) memcpy(m.base + 0x6b71f8, &odd, 4);
     if (!strcmp(mode, "render-res-tail-in-use")) m.base[RENDER_RES_VENEER + 12] = 1;
+    if (!strcmp(mode, "mismatch-mouse")) memcpy(m.base + 0x8dd7cc, &odd, 4);
+    if (!strcmp(mode, "mouse-tail-in-use")) m.base[MOUSE_VENEER + 12] = 1;
     if (!strcmp(mode, "mismatch-headlook")) memcpy(m.base + CAM_SITE, &odd, 4);
     if (!strcmp(mode, "headlook-tail-in-use")) m.base[HEADLOOK_V2 + 4] = 1;
     if (!strcmp(mode, "mismatch-resource")) memcpy(m.base + 0xca7140, &odd, 4);

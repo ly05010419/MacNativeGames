@@ -49,7 +49,7 @@ SWITCHES = ('TOTK_REALTIME', 'TOTK_HIGHFPS_FIX', 'TOTK_FADE_FIX', 'TOTK_EXCL_ACQ
             'TOTK_ROMFS_PATCHES_OUT', 'TOTK_ASPECT', 'TOTK_ASPECT_VERT', 'TOTK_LOD_SCALE', 'TOTK_FAR_SCALE',
             'TOTK_FOV_SCALE', 'TOTK_SHADOW_SCALE', 'TOTK_EXPORT_IOS', 'TOTK_VR_HEADLOOK', 'TOTK_VR_CONTROL',
             'TOTK_CAMERA_SETTINGS', 'TOTK_FIXED_RES', 'TOTK_RENDER_RES', 'TOTK_RESOURCE_EXTRA_MB', 'TOTK_ROMFS_MODS',
-            'TOTK_APP_POOL')
+            'TOTK_APP_POOL', 'TOTK_MOUSE_DIRECT')
 ASPECT_LINE = ('Tears of the Kingdom NS2 aspect ratio: the settings panel picks Auto / 16:9 / 16:10 / 21:9 / 32:9, starts at %s; '
                '4 site(s), vertical view kept below 16:9')
 OVERLAY_SCRIPT = TOTK / 'scripts/make_output_res_overlay.py'
@@ -316,7 +316,9 @@ class Tk2Patches(unittest.TestCase):
                                    ('mismatch-fixed-res', {}, 'fixed resolution code differs from verified 1.4.3'),
                                    ('mismatch-render-res', {'TOTK_RENDER_RES': '1280x720'}, 'render-resolution code differs from verified 1.4.3'),
                                    ('mismatch-render-sync', {'TOTK_RENDER_RES': '1280x720'}, 'render-resolution scale code differs from verified 1.4.3'),
-                                   ('render-res-tail-in-use', {'TOTK_RENDER_RES': '1280x720'}, 'render-resolution veneer space in use')):
+                                   ('render-res-tail-in-use', {'TOTK_RENDER_RES': '1280x720'}, 'render-resolution veneer space in use'),
+                                   ('mismatch-mouse', {}, 'direct mouse camera code differs from verified 1.4.3'),
+                                   ('mouse-tail-in-use', {}, 'direct mouse camera veneer space in use')):
             with self.subTest(mode):
                 result = self.run_mode(mode, **env)
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)

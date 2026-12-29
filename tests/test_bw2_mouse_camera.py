@@ -348,6 +348,10 @@ static uint64_t g_kb_buttons = 0;
 uint64_t runtime_keyboard_buttons(void) { return g_kb_buttons; }
 int runtime_gyro_enabled(void) { return 0; }
 void runtime_motion_mouse(int on) { (void)on; }
+int runtime_motion_controller_live(void) { return 0; }
+int runtime_motion_read(RuntimeMotionState *out, int max) { (void)out; (void)max; return 0; }
+void runtime_motion_tilt(int on) { (void)on; }
+void runtime_motion_feed_tilt(const double acc[3], const double gyro[3], uint64_t ns) { (void)acc; (void)gyro; (void)ns; }
 void runtime_motion_feed_mouse(const double acc[3], const double gyro[3], uint64_t ns) { (void)acc; (void)gyro; (void)ns; }
 void runtime_prompt_note_input(PromptDevice device) { (void)device; }
 void runtime_prompt_mouse_mode(int enabled) { (void)enabled; }
