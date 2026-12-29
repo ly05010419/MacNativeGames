@@ -23440,6 +23440,39 @@ static void window_shot_save(CGImageRef img, NSString *path) {
     if (url) CFRelease(url);
     if (ok) MLOG("整窗截图 %s 成功", path.UTF8String); else MLOG("【红】整窗截图 %s 失败（取图或写文件）", path.UTF8String);
 }
+#if defined(GAME_SPLR) || (defined(GAME_TOTK2) && !TARGET_OS_IPHONE)
+static void window_shot_dispatch_save(CGImageRef img, NSString *p, void (*save_fn)(CGImageRef, NSString *)) {
+    // PNG compression inside the Metal feedback handler stalls following presents.
+    // A dedicated serial utility queue keeps writes off the feedback queue while
+    // preserving FIFO order for repeated writes to the same path, including when
+    // the overload path drains pending work via dispatch_sync.
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+        q = dispatch_queue_create("mng.window_shot", attr);
+    });
+    static _Atomic int pending;
+    if (img && atomic_fetch_add(&pending, 1) < 2) {
+        CGImageRetain(img);
+        dispatch_async(q, ^{ @autoreleasepool {
+            save_fn(img, p);
+            CGImageRelease(img);
+            atomic_fetch_sub(&pending, 1);
+        }});
+        return;
+    }
+    if (img) {
+        atomic_fetch_sub(&pending, 1);
+        dispatch_sync(q, ^{ @autoreleasepool { save_fn(img, p); }});
+        return;
+    }
+    save_fn(img, p);
+}
+static void window_shot_request_async(NSString *p) {
+    mtl_grab_next_present(^(CGImageRef img) { window_shot_dispatch_save(img, p, window_shot_save); });
+}
+#endif
 static void window_shot_tick(uint64_t present_n) {
     static long at[16]; static int n = -1; static const char *path;
     if (n < 0) {
@@ -23450,7 +23483,11 @@ static void window_shot_tick(uint64_t present_n) {
     for (int i = 0; i < n; i++) if ((long)present_n == at[i]) {
         char out[1024]; snprintf(out, sizeof out, path, (int)at[i]);
         NSString *p = @(out);
+#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+        window_shot_request_async(p);
+#else
         mtl_grab_next_present(^(CGImageRef img) { window_shot_save(img, p); });
+#endif
     }
 }
 /* "wshot <path>" (TOTK_INPUT_FILE / the desktop command channel): the next game frame as the window shows it. With
@@ -23475,23 +23512,8 @@ void splr_present_burst(const char *prefix, int n) {
 void dm_gfx_window_shot(const char *path) {
     NSString *p = @(path);
     if (getenv("TOTK_WSHOT_SRC")) { pthread_mutex_lock(&g_shotq_mu); snprintf(g_grab_src_path, sizeof g_grab_src_path, "%s.src.png", path); pthread_mutex_unlock(&g_shotq_mu); }
-#ifdef GAME_SPLR
-    mtl_grab_next_present(^(CGImageRef img) {
-        // PNG compression inside the Metal feedback handler stalls following presents.
-        // Keep at most two diagnostic images queued. Under pressure use the original path.
-        static _Atomic int pending;
-        if (img && atomic_load(&pending) < 2) {
-            atomic_fetch_add(&pending, 1);
-            CGImageRetain(img);
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool {
-                window_shot_save(img, p);
-                CGImageRelease(img);
-                atomic_fetch_sub(&pending, 1);
-            }});
-            return;
-        }
-        window_shot_save(img, p);
-    });
+#if defined(GAME_SPLR) || (defined(GAME_TOTK2) && !TARGET_OS_IPHONE)
+    window_shot_request_async(p);
 #else
     mtl_grab_next_present(^(CGImageRef img) { window_shot_save(img, p); });
 #endif
