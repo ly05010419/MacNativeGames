@@ -12031,7 +12031,7 @@ static id<MTLRenderPipelineState> pso_new(MTLRenderPipelineDescriptor *d, NSStri
     d.label = [NSString stringWithFormat:@"pipeline=%@ %@", key ?: @"unarchived", d.label ?: @"render"];
     id<MTLRenderPipelineState> ps = nil;
 #ifdef PSO4_BUILT
-    if (par4_on() && (ps = par4_make(PAR_RENDER, pso4_desc(d), key))) return ps;
+    if (par4_on() && (ps = par4_make(PAR_RENDER, pso4_desc(d), key, NULL))) return ps;
 #endif
     id<MTLBinaryArchive> a = par_archive_for(g_dev, key);
     if (a) {
@@ -12070,9 +12070,9 @@ static id<MTLComputePipelineState> cs_new_(NvShader *cs, MTLComputePipelineDescr
     id<MTLComputePipelineState> ps = nil;
 #ifdef PSO4_BUILT
     if (par4_on()) {
-        uint64_t hits0 = atomic_load(&g_par4_hits);
-        if ((ps = par4_make(PAR_COMPUTE, cs4_desc(d), key))) {
-            atomic_fetch_add(atomic_load(&g_par4_hits) != hits0 ? (par_last_pre ? &g_compute_bundle_hits : &g_compute_device_hits) : &g_compute_misses, 1);
+        int hit = 0;
+        if ((ps = par4_make(PAR_COMPUTE, cs4_desc(d), key, &hit))) {
+            atomic_fetch_add(hit ? (par_last_pre ? &g_compute_bundle_hits : &g_compute_device_hits) : &g_compute_misses, 1);
             return ps;
         }
     }
@@ -13425,7 +13425,7 @@ static void warm_worker(NSArray<NSString *> *paths, NSArray<NSString *> *files,
     }
     par_flush_thread(); g_variant_bg = 0; par_write_in_place = 0;   // a queue thread: other work may run on it next
     par_app_drops_flush("预热结束");   // the warm-up's pipelines are written: what came from the app's files leaves the device's key lists
-#ifdef GAME_TOTK2
+#if defined(GAME_TOTK2) || defined(GAME_BOTW2)
     if (!g_compute_archive_tool) par_close_all("预热结束");
 #endif
     atomic_store(&g_warm_running, 0);
@@ -13651,7 +13651,7 @@ static void warm_fill_archive(NSArray<NSString *> *paths, dispatch_semaphore_t d
         }
         [dict removeAllObjects];
         par_flush_thread(); atomic_store(&par_filling, 0); par_write_in_place = 0;
-#ifdef GAME_TOTK2
+#if defined(GAME_TOTK2) || defined(GAME_BOTW2)
         if (!g_compute_archive_tool) par_close_all("填充完成");
 #endif
         uint64_t nr = atomic_load(&fc->nr), nc = atomic_load(&fc->nc), nm = atomic_load(&fc->nm), nhave = atomic_load(&fc->nhave), nfail = atomic_load(&fc->nfail);
@@ -13782,7 +13782,7 @@ static void warm_start(void) {
     warm_filled();
     const char *e = getenv("DM_PSO_MANIFEST");
     if (e && !strcmp(e, "off")) {
-#ifdef GAME_TOTK2
+#if defined(GAME_TOTK2) || defined(GAME_BOTW2)
         if (!g_compute_archive_tool) par_close_all("没有预热");   // no warm-up: the open-file limit starts now
 #endif
         warm_light(); play_base_take(); if (runtime_audio_hold) runtime_audio_hold(0); return;

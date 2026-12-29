@@ -213,5 +213,83 @@ class NoMetalCompiler(unittest.TestCase):
         self.assertTrue(any('WARNING: no Metal toolchain' in line for line in said), said)
 
 
+class Botw2VariantLibs(unittest.TestCase):
+    """Breath of the Wild NS2 (bw2) precompiles recorded patched shader variants (fbread tile-read, border-color,
+    missing varyings, etc.) from both the player's BotW2 shader cache and the packaging pipeline-archive cache's
+    variants/ folder, with canonical DMSH_CHAIN lookup and content-hashed shader bundle stamps."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.tree, self.logs = self.root/'tree', self.root/'logs'
+        seed = self.tree/'build/shader-seed/bw2'; seed.mkdir(parents=True)
+        (seed/'a_b.metal').write_text('// bw2 startup shader')
+        self.player_variants = self.root/'player-variants'; self.player_variants.mkdir()
+        self.archive_variants = self.tree/'build/mac-pipelines/bw2/cache/variants'; self.archive_variants.mkdir(parents=True)
+        self.compiler = self.root/'metal'
+        self.flags_log = self.root/'flags.log'
+        self.compiler.write_text(f'#!/bin/sh\necho "$@" >> "{self.flags_log}"\nwhile [ "$1" != "-o" ]; do shift; done\ncp "$3" "$2"\n')
+        self.compiler.chmod(self.compiler.stat().st_mode | stat.S_IEXEC)
+
+    def put(self, folder, text, name=None):
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        (folder/f'{name or digest}.metal').write_text(text)
+        return digest
+
+    def test_bw2_variant_folder_targets_botw2_cache(self):
+        chain = build_app.shader_chain()
+        folder = build_app.variant_folder('bw2')
+        self.assertEqual(folder.parts[-5:], ('MacNativeGames', 'BotW2', 'shader-cache', f'rt-{chain}', 'variants'))
+        # build_app.py reads the chain canonically from dmsh_chain.h instead of duplicating hardcoded chain strings.
+        source = (Path(build_app.__file__)).read_text()
+        self.assertNotIn('totk-native-v9-unverified', source)
+
+    def test_shader_bundle_invalidates_when_variant_library_bytes_change(self):
+        digest = self.put(self.archive_variants, '// variant')
+        with patch.object(build_app, 'metal_compiler', return_value=(str(self.compiler), 'fake 1', dict(os.environ))), \
+                patch.object(build_app, 'variant_folder', return_value=self.player_variants), patch.object(build_app, 'say'):
+            build_app.step_shader_libs(self.tree, self.logs, version='bw2')
+        startup = hashlib.sha256(b'// bw2 startup shader').hexdigest()
+        report = {'version': 'bw2', 'chain': build_app.shader_chain(), 'shaders': 2000, 'files': {'a_b.metal': startup}}
+        bundle = self.tree/'build/shader-bundles/ShaderData-bw2.bundle'
+        def fake_seal(b, seed, libs, version, logs, bundle_id):
+            (b/'Contents/_CodeSignature').mkdir(parents=True, exist_ok=True)
+            (b/'Contents/_CodeSignature/CodeResources').write_bytes(b'sig')
+            return b
+        with patch.object(build_app, 'check_seed', return_value=report), \
+                patch.object(build_app, 'seal_shader_bundle', side_effect=fake_seal) as seal, \
+                patch.object(build_app, 'say'):
+            build_app.shader_bundle(self.tree, 'bw2', self.logs, game='bw2')
+            build_app.shader_bundle(self.tree, 'bw2', self.logs, game='bw2')
+            self.assertEqual(seal.call_count, 1)
+            (self.tree/f'build/shader-libs/{digest}.metallib').write_bytes(b'recompiled variant bytes')
+            build_app.shader_bundle(self.tree, 'bw2', self.logs, game='bw2')
+            self.assertEqual(seal.call_count, 2)
+
+    def test_bw2_compiles_player_and_archive_variants_deduped_with_deep_flags(self):
+        played = self.put(self.player_variants, '// fbread variant from play')
+        shared = self.put(self.player_variants, '// shared border variant')
+        self.put(self.archive_variants, '// shared border variant')   # duplicate across both folders
+        deep_text = '// deep fbread variant\n' + '{' * 260 + '}' * 260
+        archived = self.put(self.archive_variants, deep_text)
+        self.put(self.archive_variants, '// bad hash', name='0' * 64)
+        with patch.object(build_app, 'metal_compiler', return_value=(str(self.compiler), 'fake 1', dict(os.environ))), \
+                patch.object(build_app, 'variant_folder', return_value=self.player_variants), patch.object(build_app, 'say'):
+            build_app.step_shader_libs(self.tree, self.logs, version='bw2')
+        libs = self.tree/'build/shader-libs'
+        expected = sorted([played, shared, archived])
+        self.assertEqual(json.loads((libs/'variants-bw2.json').read_text()), expected)
+        for digest in expected:
+            self.assertTrue((libs/f'{digest}.metallib').is_file())
+        self.assertFalse((libs/('0'*64+'.metallib')).exists())
+        startup = hashlib.sha256(b'// bw2 startup shader').hexdigest()
+        bundled = build_app.shader_libs_of(self.tree, 'bw2', {'files': {'a_b.metal': startup}})
+        self.assertEqual([p.name for p in bundled], [f'{startup}.metallib', *(f'{d}.metallib' for d in expected)])
+        invocations = self.flags_log.read_text().splitlines()
+        deep_cmd = [line for line in invocations if f'{archived}.metal' in line]
+        self.assertEqual(len(deep_cmd), 1)
+        self.assertIn('-fbracket-depth=1024', deep_cmd[0])
+
+
 if __name__ == '__main__':
     unittest.main()

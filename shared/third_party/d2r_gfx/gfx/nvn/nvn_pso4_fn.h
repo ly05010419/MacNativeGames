@@ -1,4 +1,4 @@
-// Ocarina of Time and Tears of the Kingdom NS2 on the Mac: which library and entry each game function was made from, for
+// Ocarina of Time, Tears of the Kingdom NS2, and Breath of the Wild NS2 on the Mac: which library and entry each game function was made from, for
 // the Metal 4 pipeline archive (nvn_pso4.h). MTL4Compiler builds a pipeline from function descriptors (a library and an
 // entry name), not from MTLFunction objects, so every game function a pipeline can be built from is made through lib_fn,
 // which notes them. A function with no note (a diagnostic override, the mesh stages, a host helper) keeps the MTLDevice
@@ -9,7 +9,7 @@
 #import <Metal/Metal.h>
 #include <os/lock.h>
 
-#if (defined(GAME_OOT) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE
+#if (defined(GAME_OOT) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
 #define PSO4_BUILT 1
 static os_unfair_lock g_fn4_lk = OS_UNFAIR_LOCK_INIT;
 /* function -> MTL4LibraryFunctionDescriptor. Weak keys: a variant function a pipeline no longer needs goes as before; the
