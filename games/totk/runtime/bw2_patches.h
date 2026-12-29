@@ -6,9 +6,10 @@
    before any is written. The Edition is made for 60 frames a second (frame ratio 0.5 where the Switch 1 game has 1.0),
    which changes three of them, said at each. Not taken:
    - the physics substeps (1.9.0's fixed six a frame): the Edition's step already runs at least six (main+0x1421398:
-     max(6, round(6 * ratio)));
-   - Havok's sleep counters (TOTK_PHYS_TICK): they advance once a frame, twice as often as on the Switch 1 at the
-     Edition's own 60; above 60 they run faster still. Open.
+     max(6, round(6 * ratio))).
+   Havok's sleep counters and deactivation classes (TOTK_PHYS_TICK): paced to 30 fps console steps below (skipping class
+   2's multiplier/sleep speed, which main+0x142143c already scales by delta_frame, and keeping class 2's 2 cm / 8 cm
+   position tolerances at console size).
    The Edition asks for the present interval in 87 places where 1.9.0 asks in 16: Nintendo's own adjustments for 60
    (interval 1). Of these only the arrows' gravity is added every frame and patched here; the rest stay as at 60.
    And as 1.9.0's patch_output_res, the settings panel's resolution (bw2_canvas.h).
@@ -25,19 +26,34 @@
 #endif
 #define EDITION_NAME "Breath of the Wild NS2"
 #include "ns2_edition_patches.h"   /* checked words, veneers, the measured frame step */
+#include "botw_fov.h"              /* field of view parsing, clamping and data-page slot offsets */
+#include "botw_shadow_res.h"       /* sun shadow cascade 2048 parsing, state and heap growth */
+#define BOTW_PHYS_SKIP_CLASS_MASK (1u << 2)   /* main+0x142143c already scales class 2 (+0x35c/+0x360) by delta_frame */
+#define BOTW_PHYS_GEN_SHIFT 1u                /* bw2 body veneers read 64-bit (gen << 1) | tick: 63-bit gen defeats ABA */
+#include "botw_phys_tick.h"        /* Havok deactivation pacing and slow-body class scaling */
 
 enum {   /* the veneer block, in bytes from its start */
-    BW2_BLEND = 0, BW2_BLEND_WORDS = 7,      /* patch_blend_first_step */
-    BW2_SOUND = 32, BW2_SOUND_WORDS = 5,     /* patch_sound_frame */
-    BW2_ARROW = 64, BW2_ARROW_WORDS = 5,     /* patch_arrow_gravity */
-    BW2_ANGLE = 96, BW2_ANGLE_WORDS = 14,    /* patch_platform_angle */
-    BW2_EMIT = 160, BW2_EMIT_WORDS = 10,     /* patch_emit_wait */
-    BW2_POUCH = 208, BW2_POUCH_WORDS = 18,   /* bw2_patch_pouch */
-    BW2_VENEERS = 288,
+    BW2_BLEND = 0, BW2_BLEND_WORDS = 7,           /* patch_blend_first_step */
+    BW2_SOUND = 32, BW2_SOUND_WORDS = 5,          /* patch_sound_frame */
+    BW2_ARROW = 64, BW2_ARROW_WORDS = 5,          /* patch_arrow_gravity */
+    BW2_ANGLE = 96, BW2_ANGLE_WORDS = 14,         /* patch_platform_angle */
+    BW2_EMIT = 160, BW2_EMIT_WORDS = 10,          /* patch_emit_wait */
+    BW2_POUCH = 208, BW2_POUCH_WORDS = 18,        /* bw2_patch_pouch */
+    BW2_FOV = 288, BW2_FOV_WORDS = 11,            /* bw2_patch_fov */
+    BW2_PHYS_WORLD_ST = 336, BW2_PHYS_WORLD_WORDS = 9,    /* bw2_patch_phys_tick: ST world step (336..372) */
+    BW2_PHYS_WORLD_MT = 372,                              /* bw2_patch_phys_tick: MT world step (372..408) */
+    BW2_PHYS_BODY_FREE = 408, BW2_PHYS_BODY_WORDS = 27,   /* bw2_patch_phys_tick: unconstrained bodies (408..516) */
+    BW2_PHYS_BODY_CONSTR = 516,                           /* bw2_patch_phys_tick: constrained bodies (516..624) */
+    BW2_VENEERS = 624,
 };
 _Static_assert(BW2_BLEND + BW2_BLEND_WORDS * 4 <= BW2_SOUND && BW2_SOUND + BW2_SOUND_WORDS * 4 <= BW2_ARROW &&
                BW2_ARROW + BW2_ARROW_WORDS * 4 <= BW2_ANGLE && BW2_ANGLE + BW2_ANGLE_WORDS * 4 <= BW2_EMIT &&
-               BW2_EMIT + BW2_EMIT_WORDS * 4 <= BW2_POUCH && BW2_POUCH + BW2_POUCH_WORDS * 4 <= BW2_VENEERS, "bw2 veneers overlap");
+               BW2_EMIT + BW2_EMIT_WORDS * 4 <= BW2_POUCH && BW2_POUCH + BW2_POUCH_WORDS * 4 <= BW2_FOV &&
+               BW2_FOV + BW2_FOV_WORDS * 4 <= BW2_PHYS_WORLD_ST &&
+               BW2_PHYS_WORLD_ST + BW2_PHYS_WORLD_WORDS * 4 <= BW2_PHYS_WORLD_MT &&
+               BW2_PHYS_WORLD_MT + BW2_PHYS_WORLD_WORDS * 4 <= BW2_PHYS_BODY_FREE &&
+               BW2_PHYS_BODY_FREE + BW2_PHYS_BODY_WORDS * 4 <= BW2_PHYS_BODY_CONSTR &&
+               BW2_PHYS_BODY_CONSTR + BW2_PHYS_BODY_WORDS * 4 <= BW2_VENEERS, "bw2 veneers overlap");
 #define BW2_COUNT(a) ((unsigned)(sizeof(a) / sizeof *(a)))
 #define BW2_NOP 0xd503201fu
 
@@ -253,6 +269,62 @@ static void bw2_patch_emitters(Module *m, uint64_t page, uint64_t stub) {
     fprintf(stderr, "[totk] " EDITION_NAME ": particle emitters wait by real time (TOTK_EMIT_WAIT=0: as shipped)\n");
 }
 
+/* The sun shadow map at 2048 per cascade (botw_shadow_res.h; TOTK_SHADOW_RES=2048 or shadows.txt, off by default):
+   the cascade controller (main+0xf26550, 1.9.0's main+0x124ee70) fills its five-level 16-bit table at +0x44 with
+   {480, 1080, 1080, 1440, 2048} (level 4 at main+0xf265f8; levels 0-3 packed into x8 at main+0xf26600..0xf2660c).
+   Docked play uses level 3 (1440x1440, three Depth16Unorm layers + half-size copy = 15.55 MiB vs 30.00 MiB at 2048,
+   +14.45 MiB; the GPU heap grows by SHADOW_RES_HEAP_MIB = 48 MiB in bw2_canvas.h). */
+static struct shadow_res_state g_bw2_shadow;
+static _Atomic int g_bw2_shadow_saved;
+static pthread_once_t g_bw2_shadow_once = PTHREAD_ONCE_INIT;
+static void bw2_shadow_res_init(void) {
+    char word[32];
+    int have = runtime_setting_word("shadows.txt", word, sizeof word);
+    g_bw2_shadow = shadow_res_start(getenv("TOTK_SHADOW_RES"), have ? word : NULL);
+    atomic_store_explicit(&g_bw2_shadow_saved, g_bw2_shadow.saved, memory_order_release);
+}
+static void bw2_shadow_res_read(void) { pthread_once(&g_bw2_shadow_once, bw2_shadow_res_init); }
+static int bw2_shadow_res_wanted(void) { bw2_shadow_res_read(); return g_bw2_shadow.applied != 0; }
+static void bw2_patch_shadow_res(Module *m) {
+    const char *env = getenv("TOTK_SHADOW_RES");
+    bw2_shadow_res_read();
+    if (g_bw2_shadow.bad && g_bw2_shadow.from == SHADOW_FROM_ENV)
+        fprintf(stderr, "[totk] " EDITION_NAME " TOTK_SHADOW_RES=%s: not 0 or 2048; shadows as shipped\n", env);
+    if (g_bw2_shadow.bad && g_bw2_shadow.from == SHADOW_FROM_FILE)
+        fprintf(stderr, "[totk] " EDITION_NAME " shadows.txt: not off or 2048; shadows as shipped\n");
+    unsigned w = 0, h = 0;
+    if (g_bw2_shadow.applied && !runtime_output_res(&w, &h)) {
+        g_bw2_shadow.applied = 0;
+        fprintf(stderr, "[totk] " EDITION_NAME " sun shadow map as shipped: the 2048 one needs the larger heaps that TOTK_OUTPUT_RES=0 turns off\n");
+    }
+    if (!g_bw2_shadow.applied) {
+        fprintf(stderr, "[totk] " EDITION_NAME " sun shadow map as shipped (480/1080/1080/1440 per level; TOTK_SHADOW_RES=2048 or shadows.txt for 2048)\n");
+        return;
+    }
+    const EditionWord words[] = {
+        {0xf265f8, 0x52810008u /* mov w8, #2048 */, 0x52810008u},
+        {0xf265fc, 0x79009a68u /* strh w8, [x19, #0x4c] */, 0x79009a68u},
+        {0xf26600, 0xd2803c08u /* mov x8, #480 */, shadow_res_word(0)},
+        {0xf26604, 0xf2a08708u /* movk x8, #1080, lsl #16 */, shadow_res_word(1)},
+        {0xf26608, 0xf2c08708u /* movk x8, #1080, lsl #32 */, shadow_res_word(2)},
+        {0xf2660c, 0xf2e0b408u /* movk x8, #1440, lsl #48 */, shadow_res_word(3)},
+        {0xf26610, 0xf8044268u /* stur x8, [x19, #0x44] */, 0xf8044268u},
+    };
+    edition_check(m, words, BW2_COUNT(words), EDITION_NAME ": sun shadow cascade code differs from verified 1.9.0");
+    edition_write(m, words, BW2_COUNT(words));
+    fprintf(stderr, "[totk] " EDITION_NAME " sun shadow map 2048 per cascade (shipped 480/1080/1080/1440; from %s)\n",
+            g_bw2_shadow.from == SHADOW_FROM_ENV ? "TOTK_SHADOW_RES" : "shadows.txt");
+}
+int runtime_shadow_res_available(void) { return 1; }
+int runtime_shadow_res_locked(void) { return getenv("TOTK_SHADOW_RES") != NULL; }
+int runtime_shadow_res_saved(void) { bw2_shadow_res_read(); return atomic_load_explicit(&g_bw2_shadow_saved, memory_order_acquire); }
+void runtime_shadow_res_save(int size) {
+    bw2_shadow_res_read();
+    int saved = size > 0 ? (int)SHADOW_RES_SIZE : 0;
+    atomic_store_explicit(&g_bw2_shadow_saved, saved, memory_order_release);
+    runtime_setting_save("shadows.txt", saved ? "2048" : "off", "sun shadow size");
+}
+
 #include "../third_party/d2r_gfx/gfx/nvn/mfx_target.h"   /* mfx_target_pack: 4K + MetalFX's fixed 5K output */
 #include "bw2_canvas.h"   /* the settings panel's resolution (bw2_patch_canvas) */
 
@@ -332,13 +404,264 @@ static void bw2_patch_pouch(Module *m, uint64_t page, uint64_t stub) {
     edition_write(m, words, BW2_COUNT(words));
 }
 
+/* Real-time field of view scaling (botw_fov.h; TOTK_FOV_SCALE, graphics-fov.txt): the main camera's update
+   (main+0xdb6d6c) loads the vertical FOV (radians, [x20, #0x74]) at main+0xdb6de8 and passes it to sead's
+   PerspectiveProjection::setFovy (main+0xb6d230, storing s0 at [x0, #0xa0] at main+0xb6d248). The load branches to
+   a veneer in the patch-area tail that records the game's FOV at data page +0x4c and reads the factor at +0x48 once.
+   At 1.0x the arithmetic is skipped so setFovy gets the game's word bit for bit; otherwise fmin(FOV * factor, 2.875)
+   in single precision (NaN preserved). x8 and s2 are caller-saved and overwritten before any read after setFovy (with
+   or without botw_aspect_writer at main+0xdb6df0); NZCV is untouched. */
+enum { BW2_FOV_SITE = 0xdb6de8, BW2_FOV_BACK = 0xdb6dec };
+_Static_assert(FOV_FACTOR_SLOT >= BW2_PAGE_ASPECT + 4, "bw2 data page: FOV overlaps the picture ratio");
+static _Atomic(_Atomic uint32_t *) g_bw2_fov_factor;
+static _Atomic(const _Atomic uint32_t *) g_bw2_fov_game;
+static _Atomic double g_bw2_fov_k = 1.0;
+static _Atomic int g_bw2_fov_available;
+
+static void bw2_patch_fov(Module *m, uint64_t page, uint64_t stub) {
+    double init_k = 1.0;
+    const char *env = getenv("TOTK_FOV_SCALE"); char word[32];
+    if (env && *env) {
+        double k = fov_parse_env(env);
+        if (k) init_k = k;
+        else fprintf(stderr, "[totk] " EDITION_NAME " TOTK_FOV_SCALE=%s: not 0.5 to 2; the game's field of view\n", env);
+    } else if (runtime_setting_word("graphics-fov.txt", word, sizeof word)) {
+        int v = fov_parse_file(word);
+        if (v > 0) init_k = v / 100.0;
+        else fprintf(stderr, "[totk] " EDITION_NAME " graphics-fov.txt: not 50 to 200; the game's field of view\n");
+    }
+    uint32_t bits;
+    if (!fov_factor_bits(init_k, &bits)) { init_k = 1.0; fov_factor_bits(1.0, &bits); }
+    const uintptr_t b = (uintptr_t)m->base;
+    const uint32_t code[BW2_FOV_WORDS] = {
+        0xbd407680u,                                   /* ldr s0, [x20, #0x74]: the camera's vertical FOV */
+        edition_adrp(8, b + stub + 4, b + page),       /* adrp x8, <data page> */
+        0xbd000100u | ((FOV_GAME_SLOT / 4) << 10),     /* str s0, [x8, #0x4c]: kept for the log */
+        0xb9400108u | ((FOV_FACTOR_SLOT / 4) << 10),   /* ldr w8, [x8, #0x48]: the factor, read once */
+        0x1e270102u,                                   /* fmov s2, w8 */
+        0x52091908u,                                   /* eor w8, w8, #0x3f800000: 0 when it is 1.0 */
+        0x34000088u,                                   /* cbz w8, +16: 1x, the game's word bit for bit */
+        0x1e220800u,                                   /* fmul s0, s0, s2 */
+        0x1e20f002u,                                   /* fmov s2, #2.875 */
+        0x1e225800u,                                   /* fmin s0, s0, s2: a NaN stays a NaN */
+        edition_branch(stub + 40, BW2_FOV_BACK),       /* b main+0xdb6dec: the setFovy call */
+    };
+    const EditionWord words[] = {
+        {0xdb6de0, 0x39006276u /* strb w22, [x19, #0x18] */, 0x39006276u},
+        {0xdb6de4, 0xbd00ca60u /* str s0, [x19, #0xc8] */, 0xbd00ca60u},
+        {BW2_FOV_SITE, 0xbd407680u /* ldr s0, [x20, #0x74] */, edition_branch(BW2_FOV_SITE, stub)},
+        {BW2_FOV_BACK, 0x97f6d911u /* bl main+0xb6d230: setFovy */, 0x97f6d911u},
+        {0xb6d248, 0xbd00a000u /* str s0, [x0, #0xa0]: setFovy stores fovy */, 0xbd00a000u},
+    };
+    edition_check(m, words, BW2_COUNT(words), EDITION_NAME ": field of view code differs from verified 1.9.0");
+    for (unsigned i = FOV_FACTOR_SLOT; i < FOV_GAME_SLOT + 4; i++)
+        if (m->base[page + i]) runtime_fail(EDITION_NAME ": field of view data page slot in use");
+    atomic_store_explicit((_Atomic uint32_t *)(void *)(m->base + page + FOV_FACTOR_SLOT), bits, memory_order_release);   /* first: no frame may read a factor of 0 */
+    edition_place(m, stub, code, sizeof code, EDITION_NAME ": field of view veneer space in use");
+    edition_write(m, words, BW2_COUNT(words));
+    atomic_store_explicit(&g_bw2_fov_k, init_k, memory_order_release);
+    atomic_store_explicit(&g_bw2_fov_factor, (_Atomic uint32_t *)(void *)(m->base + page + FOV_FACTOR_SLOT), memory_order_release);
+    atomic_store_explicit(&g_bw2_fov_game, (const _Atomic uint32_t *)(void *)(m->base + page + FOV_GAME_SLOT), memory_order_release);
+    atomic_store_explicit(&g_bw2_fov_available, 1, memory_order_release);
+    fprintf(stderr, "[totk] " EDITION_NAME ": field of view x%g (the main camera's vertical FOV at main+%#x), veneer +%#llx\n",
+            init_k, BW2_FOV_SITE, (unsigned long long)stub);
+}
+int runtime_fov_available(void) { return atomic_load_explicit(&g_bw2_fov_available, memory_order_acquire); }
+int runtime_fov_scale_locked(void) { const char *e = getenv("TOTK_FOV_SCALE"); return e && *e; }
+double runtime_fov_scale(void) { return atomic_load_explicit(&g_bw2_fov_k, memory_order_acquire); }
+void runtime_fov_scale_set(double k) {
+    uint32_t bits;
+    if (!fov_factor_bits(k, &bits)) {
+        fprintf(stderr, "[totk] " EDITION_NAME " fovscale: x%g is not 0.5 to 2; x%g kept\n", k,
+                atomic_load_explicit(&g_bw2_fov_k, memory_order_acquire));
+        return;
+    }
+    atomic_store_explicit(&g_bw2_fov_k, k, memory_order_release);
+    _Atomic uint32_t *factor = atomic_load_explicit(&g_bw2_fov_factor, memory_order_acquire);
+    if (factor) atomic_store_explicit(factor, bits, memory_order_release);
+    const _Atomic uint32_t *game = atomic_load_explicit(&g_bw2_fov_game, memory_order_acquire);
+    uint32_t game_bits = game ? atomic_load_explicit(game, memory_order_relaxed) : 0;
+    float now = 0, f = 0; memcpy(&now, &game_bits, 4); memcpy(&f, &bits, 4);
+    fprintf(stderr, "[totk] " EDITION_NAME " fovscale: field of view x%g (the game's vertical FOV now %.1f degrees; %.1f with it, computed)\n",
+            k, now * 57.29578f, fov_result(now, f) * 57.29578f);
+}
+
+/* Havok deactivation at the console's 30 fps pace (botw_phys_tick.h; TOTK_PHYS_TICK=0: as shipped):
+   - main+0xfbfb6c (single-threaded world step, skip +0xfbfbc0) and main+0x1450f24 (multithreaded world step, skip
+     +0x1450f78): advance hkpWorld +0x3ef only on steps completing a 1/30 s console frame (accumulated from page +0,
+     where 1.0 = 30 Hz and 0.5 = 60 Hz), and scale deactivation classes 0, 1, 3, 4, 5 at hkpWorld +0x314 (+8 mult ^ r,
+     +0xc sleep_speed * r) every step;
+   - main+0xfc3124 (unconstrained body loop, x0 = hkpSolverInfo, x7 = hkpMotion, skip +0xfc3138) and main+0xfc4160
+     (constrained body loop, x0 = hkpSolverInfo, x23 = hkpMotion, skip +0xfc4174): advance hkpMotion +0xd only when
+     the world's current step ticked (read lock-free from data page +0x80; body veneers preserve all registers and NZCV);
+   - main+0x142143c already scales class 2 (+0x35c = powf(0.968, s8), +0x360 = 0.05 * s8) every frame, so class 2 is
+     skipped in botw_phys_tick (BOTW_PHYS_SKIP_CLASS_MASK) to avoid double-scaling, and main+0x1421464 (fmul s0, s8, s0)
+     is NOP'd so class 2's m_positionSqrd (+0x364/+0x368) stays at the 30 fps 2 cm / 8 cm tolerances matching the paced
+     check interval. */
+_Static_assert(BOTW_PHYS_TICK_TABLE >= FOV_GAME_SLOT + 4, "bw2 data page: Havok tick table overlaps FOV");
+static void bw2_patch_phys_tick(Module *m, uint64_t page, uint64_t block) {
+    if (bw2_off("TOTK_PHYS_TICK")) {
+        fprintf(stderr, "[totk] " EDITION_NAME ": Havok deactivation per rendered frame, as shipped (TOTK_PHYS_TICK=0)\n");
+        return;
+    }
+    enum {
+        WORLD_ST = 0xfbfb6cu, WORLD_ST_SKIP = 0xfbfbc0u,
+        WORLD_MT = 0x1450f24u, WORLD_MT_SKIP = 0x1450f78u,
+        BODY_FREE = 0xfc3124u, BODY_FREE_SKIP = 0xfc3138u,
+        BODY_CONSTR = 0xfc4160u, BODY_CONSTR_SKIP = 0xfc4174u,
+        CLASS2_POS_MUL = 0x1421464u,
+    };
+    const uint64_t v_st = block + BW2_PHYS_WORLD_ST, v_mt = block + BW2_PHYS_WORLD_MT;
+    const uint64_t v_free = block + BW2_PHYS_BODY_FREE, v_constr = block + BW2_PHYS_BODY_CONSTR;
+    const EditionWord words[] = {
+        /* single-threaded world step deactivation counter (main+0xfbfb6c) */
+        {0xfbfb68, 0xf9400a88u /* ldr x8, [x20, #0x10]: hkpWorld */, 0xf9400a88u},
+        {WORLD_ST, 0x394fbd0au /* ldrb w10, [x8, #0x3ef] */, edition_branch(WORLD_ST, v_st)},
+        {0xfbfb70, 0x11000549u /* add w9, w10, #1 */, 0x11000549u},
+        {0xfbfb74, 0x1100154au /* add w10, w10, #5 */, 0x1100154au},
+        {0xfbfb78, 0x390fbd09u /* strb w9, [x8, #0x3ef] */, 0x390fbd09u},
+        {0xfbfb7c, 0x7200095fu /* tst w10, #7 */, 0x7200095fu},
+        {0xfbfb80, 0x54000081u /* b.ne main+0xfbfb90 */, 0x54000081u},
+        {0xfbfba4, 0x72000d3fu /* tst w9, #0xf */, 0x72000d3fu},
+        {0xfbfba8, 0x540000c1u /* b.ne main+0xfbfbc0 */, 0x540000c1u},
+        {0xfbfbb4, 0x390fbd1fu /* strb wzr, [x8, #0x3ef] */, 0x390fbd1fu},
+        {WORLD_ST_SKIP, 0xf9400a88u /* ldr x8, [x20, #0x10] */, 0xf9400a88u},
+        {0xfbfbc4, 0xd503201fu /* nop */, 0xd503201fu},
+        /* multithreaded world step deactivation counter (main+0x1450f24) */
+        {0x1450f20, 0xf9400a68u /* ldr x8, [x19, #0x10]: hkpWorld */, 0xf9400a68u},
+        {WORLD_MT, 0x394fbd0au /* ldrb w10, [x8, #0x3ef] */, edition_branch(WORLD_MT, v_mt)},
+        {0x1450f28, 0x11000549u /* add w9, w10, #1 */, 0x11000549u},
+        {0x1450f2c, 0x1100154au /* add w10, w10, #5 */, 0x1100154au},
+        {0x1450f30, 0x390fbd09u /* strb w9, [x8, #0x3ef] */, 0x390fbd09u},
+        {0x1450f34, 0x7200095fu /* tst w10, #7 */, 0x7200095fu},
+        {0x1450f38, 0x54000081u /* b.ne main+0x1450f48 */, 0x54000081u},
+        {0x1450f5c, 0x72000d3fu /* tst w9, #0xf */, 0x72000d3fu},
+        {0x1450f60, 0x540000c1u /* b.ne main+0x1450f78 */, 0x540000c1u},
+        {0x1450f6c, 0x390fbd1fu /* strb wzr, [x8, #0x3ef] */, 0x390fbd1fu},
+        {WORLD_MT_SKIP, 0xf9400a68u /* ldr x8, [x19, #0x10] */, 0xf9400a68u},
+        {0x1450f80, 0xb9404909u /* ldr w9, [x8, #0x48] */, 0xb9404909u},
+        /* unconstrained body deactivation check counter (main+0xfc3124) */
+        {BODY_FREE, 0x394034f3u /* ldrb w19, [x7, #0xd] */, edition_branch(BODY_FREE, v_free)},
+        {0xfc3128, 0x11000673u /* add w19, w19, #1 */, 0x11000673u},
+        {0xfc312c, 0x390034f3u /* strb w19, [x7, #0xd] */, 0x390034f3u},
+        {0xfc3130, 0x7200067fu /* tst w19, #3 */, 0x7200067fu},
+        {0xfc3134, 0x540001c0u /* b.eq main+0xfc316c */, 0x540001c0u},
+        {BODY_FREE_SKIP, 0x79401cf3u /* ldrh w19, [x7, #0xe] */, 0x79401cf3u},
+        {0xfc316c, 0x72000e7fu /* tst w19, #0xf */, 0x72000e7fu},
+        {0xfc3170, 0x54000940u /* b.eq main+0xfc3298 */, 0x54000940u},
+        {0xfc3174, 0xaa1f03f3u /* mov x19, xzr */, 0xaa1f03f3u},
+        {0xfc3194, 0x8b161416u /* add x22, x0, x22, lsl #5: x0 = hkpSolverInfo */, 0x8b161416u},
+        /* constrained body deactivation check counter (main+0xfc4160) */
+        {BODY_CONSTR, 0x394036f8u /* ldrb w24, [x23, #0xd] */, edition_branch(BODY_CONSTR, v_constr)},
+        {0xfc4164, 0x11000718u /* add w24, w24, #1 */, 0x11000718u},
+        {0xfc4168, 0x390036f8u /* strb w24, [x23, #0xd] */, 0x390036f8u},
+        {0xfc416c, 0x7200071fu /* tst w24, #3 */, 0x7200071fu},
+        {0xfc4170, 0x54000200u /* b.eq main+0xfc41b0 */, 0x54000200u},
+        {BODY_CONSTR_SKIP, 0x79401ef8u /* ldrh w24, [x23, #0xe] */, 0x79401ef8u},
+        {0xfc41b0, 0x72000f1fu /* tst w24, #0xf */, 0x72000f1fu},
+        {0xfc41b4, 0x54000b00u /* b.eq main+0xfc4314 */, 0x54000b00u},
+        {0xfc41b8, 0xaa1f03f8u /* mov x24, xzr */, 0xaa1f03f8u},
+        {0xfc41d8, 0x8b1b141bu /* add x27, x0, x27, lsl #5: x0 = hkpSolverInfo */, 0x8b1b141bu},
+        /* class 2 per-frame update (main+0x142143c): keep 0.02 m / 0.08 m position tolerances at 30 fps console size */
+        {0x142144c, 0xbd035e80u /* str s0, [x20, #0x35c]: powf(0.968, s8) */, 0xbd035e80u},
+        {0x142145c, 0xbd4d4d00u /* ldr s0, [x8, #0xd4c]: 0.02f */, 0xbd4d4d00u},
+        {0x1421460, 0x1e210901u /* fmul s1, s8, s1: 0.05f * s8 */, 0x1e210901u},
+        {CLASS2_POS_MUL, 0x1e200900u /* fmul s0, s8, s0 */, BW2_NOP},
+        {0x142146c, 0xbd036281u /* str s1, [x20, #0x360] */, 0xbd036281u},
+        {0x1421470, 0x1e200801u /* fmul s1, s0, s0: 0.02^2 */, 0x1e200801u},
+        {0x1421474, 0xbd036681u /* str s1, [x20, #0x364] */, 0xbd036681u},
+        {0x1421478, 0x1e221001u /* fmov s1, #4.0 */, 0x1e221001u},
+        {0x142147c, 0x1e210800u /* fmul s0, s0, s1: 0.08 */, 0x1e210800u},
+        {0x1421480, 0x1e200800u /* fmul s0, s0, s0: 0.08^2 */, 0x1e200800u},
+        {0x1421484, 0xbd036a80u /* str s0, [x20, #0x368] */, 0xbd036a80u},
+    };
+    edition_check(m, words, BW2_COUNT(words), EDITION_NAME ": Havok deactivation code differs from verified 1.9.0");
+    for (size_t i = 0; i < BOTW_PHYS_WORLDS * sizeof(BotwPhysTickSlot); i++)
+        if (m->base[page + BOTW_PHYS_TICK_TABLE + i]) runtime_fail(EDITION_NAME ": Havok deactivation data-page table in use");
+
+    g_botw_phys_step_data = frame_step_data;
+    g_botw_phys_table = g_botw_phys_slots64;
+    g_botw_phys_table_len = BOTW_PHYS_TRACKED;
+    botw_phys_tick_reset();
+    g_botw_phys_tick_fn = runtime_hle_wrap_named((void *)botw_phys_tick, "bw2_phys_tick");
+    const uint64_t tramp = (uintptr_t)botw_phys_tick_trampoline;
+    atomic_store_explicit((_Atomic uint64_t *)(void *)(m->base + page + BOTW_PHYS_TICK_TABLE),
+                          (uint64_t)(uintptr_t)g_botw_phys_slots64, memory_order_release);
+    atomic_store_explicit((_Atomic uint64_t *)(void *)(m->base + page + BOTW_PHYS_TICK_TABLE + 8),
+                          tramp, memory_order_release);
+
+    const uintptr_t b = (uintptr_t)m->base;
+    const struct { uint64_t site, skip, v; } worlds[2] = {
+        {WORLD_ST, WORLD_ST_SKIP, v_st},
+        {WORLD_MT, WORLD_MT_SKIP, v_mt},
+    };
+    for (int s = 0; s < 2; s++) {
+        const uint64_t v = worlds[s].v;
+        const uint32_t code[BW2_PHYS_WORLD_WORDS] = {
+            0xa9bf7bf0u,                                 /* stp  x16, x30, [sp, #-16]! */
+            edition_adrp(16, b + v + 4, b + page),       /* adrp x16, <data page> */
+            0xf9404610u,                                 /* ldr  x16, [x16, #0x88] (trampoline ptr) */
+            0xd63f0200u,                                 /* blr  x16 */
+            0xa8c17bf0u,                                 /* ldp  x16, x30, [sp], #16 */
+            0x35000049u,                                 /* cbnz w9, .+8 */
+            edition_branch(v + 24, worlds[s].skip),
+            0x394fbd0au,                                 /* ldrb w10, [x8, #0x3ef] */
+            edition_branch(v + 32, worlds[s].site + 4),
+        };
+        edition_place(m, v, code, sizeof code, EDITION_NAME ": Havok deactivation veneer space in use");
+    }
+
+    const struct { uint64_t site, skip, v; uint32_t orig_ldrb; } bodies[2] = {
+        {BODY_FREE, BODY_FREE_SKIP, v_free, 0x394034f3u},
+        {BODY_CONSTR, BODY_CONSTR_SKIP, v_constr, 0x394036f8u},
+    };
+    for (int s = 0; s < 2; s++) {
+        const uint64_t v = bodies[s].v;
+        const uint32_t code[BW2_PHYS_BODY_WORDS] = {
+            0xa9be2be9u,                                 /* stp  x9, x10, [sp, #-32]! */
+            0xa90133ebu,                                 /* stp  x11, x12, [sp, #16] */
+            edition_adrp(9, b + v + 8, b + page),        /* adrp x9, <data page> */
+            0xf9404129u,                                 /* ldr  x9, [x9, #0x80] (64-slot table ptr) */
+            0x5280080bu,                                 /* mov  w11, #64        (BOTW_PHYS_TRACKED) */
+            0xc8dffd2au,                                 /* loop: ldar x10, [x9] (acquire scan key) */
+            0xcb00014au,                                 /* sub  x10, x10, x0    (x0 = hkpSolverInfo *) */
+            0xb40000aau,                                 /* cbz  x10, found      (+20 -> +48) */
+            0x91004129u,                                 /* add  x9, x9, #16 */
+            0x5100056bu,                                 /* sub  w11, w11, #1 */
+            0x35ffff6bu,                                 /* cbnz w11, loop       (-20 -> +20) */
+            0x14000009u,                                 /* b    done            (+36 -> +80; x10 != 0) */
+            0x9100212cu,                                 /* found: add x12, x9, #8 */
+            0xc8dffd8au,                                 /* ldar x10, [x12]      (acquire seq1 = (gen<<1)|tick) */
+            0x370000cau,                                 /* tbnz w10, #0, done   (+24 -> +80; tick==1 -> x10!=0) */
+            0xc8dffd2bu,                                 /* ldar x11, [x9]       (acquire key) */
+            0xc8dffd8cu,                                 /* ldar x12, [x12]      (acquire seq2) */
+            0xca0c014au,                                 /* eor  x10, x10, x12   (0 iff seq1 == seq2) */
+            0xcb00016bu,                                 /* sub  x11, x11, x0    (0 iff key == x0) */
+            0xaa0b014au,                                 /* orr  x10, x10, x11   (0 iff seq1==seq2 && key==x0) */
+            0xa94133ebu,                                 /* done: ldp x11, x12, [sp, #16] */
+            0xb500006au,                                 /* cbnz x10, run_check  (+12 -> +96) */
+            0xa8c22be9u,                                 /* ldp  x9, x10, [sp], #32 */
+            edition_branch(v + 92, bodies[s].skip),      /* b    <skip> */
+            0xa8c22be9u,                                 /* run_check: ldp x9, x10, [sp], #32 */
+            bodies[s].orig_ldrb,                         /* ldrb w19/w24, [x7/x23, #0xd] */
+            edition_branch(v + 104, bodies[s].site + 4), /* b    <site + 4> */
+        };
+        edition_place(m, v, code, sizeof code, EDITION_NAME ": Havok deactivation veneer space in use");
+    }
+
+    edition_write(m, words, BW2_COUNT(words));
+    fprintf(stderr, "[totk] " EDITION_NAME ": Havok deactivation paced at 30 fps console steps, slow-body damping and sleep speed scaled to the step (TOTK_PHYS_TICK=0: as shipped)\n");
+}
+
 static void bw2_patches(Module *m) {
     const uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL;
     if (page + 0x4000 != m->size) runtime_fail(EDITION_NAME ": data page layout");
     bw2_patch_canvas(m, page);
+    bw2_patch_shadow_res(m);
     botw_aspect_install(m);
     const uint64_t block = edition_veneer_block(m, BW2_VENEERS);
     bw2_patch_pouch(m, page, block + BW2_POUCH);
+    bw2_patch_fov(m, page, block + BW2_FOV);
     if (bw2_off("TOTK_REALTIME")) {   /* the others read the page the step fills */
         fprintf(stderr, "[totk] " EDITION_NAME " frame step as shipped (TOTK_REALTIME=0): one fixed step per frame\n");
         return;
@@ -350,4 +673,5 @@ static void bw2_patches(Module *m) {
     bw2_patch_arrow(m, page, block + BW2_ARROW);
     bw2_patch_platforms(m, block + BW2_ANGLE);
     bw2_patch_emitters(m, page, block + BW2_EMIT);
+    bw2_patch_phys_tick(m, page, block);
 }

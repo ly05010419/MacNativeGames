@@ -57,6 +57,7 @@ static void bw2_capacity_decide(void) {
     bw2_cap_w = five_k ? 5120 : 3840; bw2_cap_h = five_k ? 2880 : 2160;
     const uint64_t px = (uint64_t)bw2_cap_w * bw2_cap_h;
     bw2_gpu_extra = bw2_heap_growth(BW2_GPU_MIB, (uint64_t)BW2_OWN_W * BW2_OWN_H, px);
+    if (bw2_shadow_res_wanted()) bw2_gpu_extra += SHADOW_RES_HEAP_MIB;
     bw2_swap_extra = bw2_heap_growth(BW2_SWAP_MIB, 3840ull * 2160, px);
     bw2_extra = (bw2_gpu_extra + bw2_swap_extra + 63) & ~63u;
 }
