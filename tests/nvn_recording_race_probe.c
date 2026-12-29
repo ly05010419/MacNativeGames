@@ -5,8 +5,9 @@
    Modes (selected by argv[1], default "sync"):
    - "sync": synchronous replay (GAME_BOTW2 default, OOT_QUEUE_ORDER=0) — runs all callback,
      mark-span, wraparound, cross-page PROT_NONE fault-guard, deterministic inline/submit
-     barrier, unrelated-reader non-starvation, 6-worker stress, provenance, unended/already-scanned
-     bucket texture-pin, and virtual-pool fast-path tests.
+     barrier, unrelated-reader non-starvation, 6-worker stress, 64-shard lock-independence
+     and 8-thread sharded stress, GAME_BOTW2 unused boot-handle lifetime, provenance,
+     unended/already-scanned bucket texture-pin, and virtual-pool fast-path tests.
    - "qo":   guest queue ordering (OOT_QUEUE_ORDER=1, OOT_QO_ASYNC=0, OOT_REPLAY_AT_FLUSH=1) —
      runs deterministic barrier test where copy_drop races between copy_acquire_batch and
      qo_submit, followed by deferred replay via nvnQueueFlush / nvnQueueFinish.
@@ -197,13 +198,15 @@ static void test_ctl_callback_enabled(void) {
     if (h0_live) {
         h_nvnCommandBufferBeginRecording(&caller);
         h_nvnCommandBufferCallCommands(&caller, 5, h);
-        (void)h_nvnCommandBufferEndRecording(&caller);
+        NVNcommandHandle h_caller = h_nvnCommandBufferEndRecording(&caller);
+        copy_touch(h_caller, submits_now());
     }
 
     set_ctl_cb_enabled(&cb, 1);
     h_nvnCommandBufferBeginRecording(&cb);
     h_nvnCommandBufferSetScissor(&cb, 99, 99, 10, 20);
-    (void)h_nvnCommandBufferEndRecording(&cb);
+    NVNcommandHandle h_after = h_nvnCommandBufferEndRecording(&cb);
+    copy_touch(h_after, submits_now());
     check_cond("re-enabled control-memory callback is invoked", ctx.calls == 1, "callback did not fire after re-enable");
 
     /* Re-initializing a command buffer restores callback-enabled default (ctl_cb_off == 0). */
@@ -240,7 +243,8 @@ static void test_mark_span_and_wraparound(void) {
     h_nvnCommandBufferAddControlMemory(&a, buf, 256);
     h_nvnCommandBufferBeginRecording(&a);
     h_nvnCommandBufferSetScissor(&a, 1, 2, 3, 4);
-    (void)h_nvnCommandBufferEndRecording(&a);
+    NVNcommandHandle ha1 = h_nvnCommandBufferEndRecording(&a);
+    copy_touch(ha1, submits_now());
 
     h_nvnCommandBufferAddControlMemory(&b, buf + 8, 256);
     check_cond("8-byte-aligned overlapping AddControlMemory retires prior 16-byte mark",
@@ -249,11 +253,12 @@ static void test_mark_span_and_wraparound(void) {
 
     h_nvnCommandBufferBeginRecording(&b);
     h_nvnCommandBufferSetScissor(&b, 5, 6, 7, 8);
-    (void)h_nvnCommandBufferEndRecording(&b);
+    NVNcommandHandle hb1 = h_nvnCommandBufferEndRecording(&b);
     pin_sweep(submits_now(), 1);
     check_cond("no spurious mark-gone drop after adjacent 8-byte AddControlMemory",
                g_copy_drop_token == drop_tok0,
                "pin_scan saw a clobbered mark");
+    copy_touch(hb1, submits_now());
     h_nvnCommandBufferAddControlMemory(&b, buf + 8, 256);
 
     /* Mark straddling 4 KiB page boundary [buf+4088, buf+4104). */
@@ -262,7 +267,8 @@ static void test_mark_span_and_wraparound(void) {
     h_nvnCommandBufferAddControlMemory(&a, buf + pg - 8, 256);
     h_nvnCommandBufferBeginRecording(&a);
     h_nvnCommandBufferSetScissor(&a, 9, 10, 11, 12);
-    (void)h_nvnCommandBufferEndRecording(&a);
+    NVNcommandHandle ha2 = h_nvnCommandBufferEndRecording(&a);
+    copy_touch(ha2, submits_now());
 
     h_nvnCommandBufferAddControlMemory(&b, buf + pg, 256);
     check_cond("page-straddling 16-byte mark retired by next-page AddControlMemory",
@@ -270,11 +276,12 @@ static void test_mark_span_and_wraparound(void) {
                "page-straddling mark was missed by release_copies");
     h_nvnCommandBufferBeginRecording(&b);
     h_nvnCommandBufferSetScissor(&b, 13, 14, 15, 16);
-    (void)h_nvnCommandBufferEndRecording(&b);
+    NVNcommandHandle hb2 = h_nvnCommandBufferEndRecording(&b);
     pin_sweep(submits_now(), 1);
     check_cond("no spurious mark-gone drop after page-straddling AddControlMemory",
                g_copy_drop_token == drop_tok0,
                "pin_scan saw a clobbered page-straddling mark");
+    copy_touch(hb2, submits_now());
     h_nvnCommandBufferAddControlMemory(&b, buf + pg, 256);
 
     /* Unsigned wraparound guards: m + n wrapping from both high and low addresses (must NOT clamp to UINTPTR_MAX
@@ -289,6 +296,7 @@ static void test_mark_span_and_wraparound(void) {
                atomic_load_explicit(&copy_of(h_keep)->magic, memory_order_acquire) == COPY_MAGIC &&
                CB(&a)->ctl_size == 0,
                "wrapping AddControlMemory retired live copy or kept bogus size");
+    copy_touch(h_keep, submits_now());
     h_nvnCommandBufferAddControlMemory(&a, buf, 256);
     CB(&a)->ctl_used = SIZE_MAX - 32;
     h_nvnCommandBufferBeginRecording(&a);
@@ -297,6 +305,7 @@ static void test_mark_span_and_wraparound(void) {
     check_cond("ctl_used near SIZE_MAX saturates without wraparound or mark corruption",
                CB(&a)->ctl_used == SIZE_MAX && atomic_load_explicit(&copy_of(hw)->magic, memory_order_acquire) == COPY_MAGIC,
                "ctl_used wrapped or copy invalid");
+    copy_touch(hw, submits_now());
     h_nvnCommandBufferAddControlMemory(&a, buf, 256);
 
     h_nvnCommandBufferFinalize(&a);
@@ -372,7 +381,8 @@ static void *inline_thr_fn(void *arg) {
     inline_thr_arg *a = (inline_thr_arg *)arg;
     h_nvnCommandBufferBeginRecording(a->caller);
     h_nvnCommandBufferCallCommands(a->caller, 1, &a->h);
-    (void)h_nvnCommandBufferEndRecording(a->caller);
+    NVNcommandHandle out = h_nvnCommandBufferEndRecording(a->caller);
+    copy_touch(out, submits_now());
     return NULL;
 }
 
@@ -494,7 +504,8 @@ static void test_no_retired_starvation_under_overlapping_readers(void) {
     for (int i = 0; i < 500; i++) {
         h_nvnCommandBufferBeginRecording(&churn_cb);
         h_nvnCommandBufferSetScissor(&churn_cb, i, i, 64, 64);
-        (void)h_nvnCommandBufferEndRecording(&churn_cb);
+        NVNcommandHandle hc = h_nvnCommandBufferEndRecording(&churn_cb);
+        copy_touch(hc, submits_now());
         h_nvnCommandBufferAddControlMemory(&churn_cb, churn_ctl, sizeof churn_ctl);
         pthread_mutex_lock(&g_copy_mu);
         if (g_ndetached > max_detached_seen) max_detached_seen = g_ndetached;
@@ -568,13 +579,15 @@ static void *worker_fn(void *arg) {
         h_nvnCommandBufferBeginRecording(&cb);
         h_nvnCommandBufferCallCommands(&cb, 1, &w->static_h[it % STATIC_PER_WORKER]);
         h_nvnCommandBufferCopyCommands(&cb, 1, &sec);
-        (void)h_nvnCommandBufferEndRecording(&cb);
+        NVNcommandHandle outer = h_nvnCommandBufferEndRecording(&cb);
+        copy_touch(outer, submits_now());
     }
 
     h_nvnCommandBufferAddControlMemory(&cb, tctl, transient_sz);
     h_nvnCommandBufferBeginRecording(&cb);
     h_nvnCommandBufferCallCommands(&cb, STATIC_PER_WORKER, w->static_h);
-    (void)h_nvnCommandBufferEndRecording(&cb);
+    NVNcommandHandle fin_h = h_nvnCommandBufferEndRecording(&cb);
+    copy_touch(fin_h, submits_now());
     h_nvnCommandBufferAddControlMemory(&cb, tctl, transient_sz);
     h_nvnCommandBufferFinalize(&cb);
     free(tctl);
@@ -641,7 +654,7 @@ static void test_multithread_stress_and_provenance(void) {
     }
     h_nvnCommandBufferFinalize(&cleanup);
     pthread_mutex_lock(&g_copy_mu);
-    size_t left = g_ncopies, ndet = g_ndetached, live_n = g_live_n;
+    size_t left = g_ncopies, ndet = g_ndetached, live_n = live_copy_count();
     pthread_mutex_unlock(&g_copy_mu);
     check_cond("zero copy leak and live index consistent after 6-thread stress",
                left == copies0 && live_n == copies0 && ndet == 0 && atomic_load(&g_copy_bytes) == bytes0,
@@ -663,7 +676,8 @@ static void test_multithread_stress_and_provenance(void) {
         h_nvnCommandBufferAddControlMemory(&cb, ctl_churn, sizeof ctl_churn);
         h_nvnCommandBufferBeginRecording(&cb);
         h_nvnCommandBufferSetScissor(&cb, i, i, 2, 2);
-        (void)h_nvnCommandBufferEndRecording(&cb);
+        NVNcommandHandle h_ch = h_nvnCommandBufferEndRecording(&cb);
+        copy_touch(h_ch, submits_now());
     }
     h_nvnCommandBufferAddControlMemory(&cb, ctl_churn, sizeof ctl_churn);
     int found = 0;
@@ -780,10 +794,11 @@ static void test_qo_mode_barrier_and_flush(void) {
         NVNcommandHandle h_a = h_nvnCommandBufferEndRecording(&cb_a);
         h_nvnTextureFinalize(&tex);
 
-        /* Same-age negative-control pin: recorded and immediately retired without any live submission. */
+        /* Same-age negative-control pin: recorded, touched, and immediately retired without any live submission. */
         h_nvnCommandBufferBeginRecording(&cb_ctrl);
         h_nvnCommandBufferClearTexture(&cb_ctrl, &tex_ctrl, NULL, &reg, rgba, 0xf);
-        (void)h_nvnCommandBufferEndRecording(&cb_ctrl);
+        NVNcommandHandle h_ctrl = h_nvnCommandBufferEndRecording(&cb_ctrl);
+        copy_touch(h_ctrl, submits_now());
         h_nvnTextureFinalize(&tex_ctrl);
         h_nvnCommandBufferAddControlMemory(&cb_ctrl, ctl_ctrl, sizeof ctl_ctrl);
 
@@ -1036,7 +1051,8 @@ static void test_unended_recorder_pin_protection(void) {
         /* Same-age unreferenced negative-control pin. */
         h_nvnCommandBufferBeginRecording(&cb_ctrl);
         h_nvnCommandBufferClearTexture(&cb_ctrl, &tex_ctrl, NULL, &reg, rgba, 0xf);
-        (void)h_nvnCommandBufferEndRecording(&cb_ctrl);
+        NVNcommandHandle h_ctrl = h_nvnCommandBufferEndRecording(&cb_ctrl);
+        copy_touch(h_ctrl, submits_now());
         h_nvnTextureFinalize(&tex_ctrl);
         h_nvnCommandBufferAddControlMemory(&cb_ctrl, ctl_ctrl, sizeof ctl_ctrl);
 
@@ -1102,7 +1118,8 @@ static void test_unended_recorder_pin_protection(void) {
 
         h_nvnCommandBufferBeginRecording(&cb_ctrl);
         h_nvnCommandBufferClearTexture(&cb_ctrl, &tex_ctrl2, NULL, &reg, rgba, 0xf);
-        (void)h_nvnCommandBufferEndRecording(&cb_ctrl);
+        NVNcommandHandle h_ctrl2 = h_nvnCommandBufferEndRecording(&cb_ctrl);
+        copy_touch(h_ctrl2, submits_now());
         h_nvnTextureFinalize(&tex_ctrl2);
         h_nvnCommandBufferAddControlMemory(&cb_ctrl, ctl_ctrl, sizeof ctl_ctrl);
 
@@ -1177,7 +1194,8 @@ static void *diag_reader_thr_fn(void *arg) {
         h_nvnCommandBufferBeginRecording(&cb);
         h_nvnCommandBufferSetTexturePool(&cb, (i & 1) ? a->tp1 : a->tp0);
         h_nvnCommandBufferBindProgram(&cb, (const NVNprogram *)&prog, 1);
-        (void)h_nvnCommandBufferEndRecording(&cb);
+        NVNcommandHandle dh = h_nvnCommandBufferEndRecording(&cb);
+        copy_touch(dh, submits_now());
         (void)dm_nvn_frame_count();
     }
     h_nvnCommandBufferAddControlMemory(&cb, ctl, sizeof ctl);
@@ -1532,7 +1550,8 @@ static void test_end_recording_already_scanned_bucket_pin_mark(void) {
     /* 2. Negative control 1: same-age retired recording. */
     h_nvnCommandBufferBeginRecording(&cb_ctrl);
     h_nvnCommandBufferClearTexture(&cb_ctrl, &tex_ctrl, NULL, &reg, rgba, 0xf);
-    (void)h_nvnCommandBufferEndRecording(&cb_ctrl);
+    NVNcommandHandle h_ctrl = h_nvnCommandBufferEndRecording(&cb_ctrl);
+    copy_touch(h_ctrl, submits_now());
     h_nvnTextureFinalize(&tex_ctrl);
     h_nvnCommandBufferAddControlMemory(&cb_ctrl, ctl_ctrl, sizeof ctl_ctrl);
 
@@ -1575,7 +1594,8 @@ static void test_end_recording_already_scanned_bucket_pin_mark(void) {
     h_nvnCommandBufferFinalize(&cb_fin);
     h_nvnCommandBufferBeginRecording(&cb_rebeg);
     h_nvnCommandBufferSetScissor(&cb_rebeg, 2, 2, 4, 4);
-    (void)h_nvnCommandBufferEndRecording(&cb_rebeg);
+    NVNcommandHandle h_rebeg = h_nvnCommandBufferEndRecording(&cb_rebeg);
+    copy_touch(h_rebeg, submits_now());
     h_nvnCommandBufferAddControlMemory(&cb_rebeg, ctl_rebeg, sizeof ctl_rebeg);
 
     int relay_ok = 1, inline_flags_ok = 1;
@@ -1722,15 +1742,27 @@ static void test_qo_async_submit_no_post_unlock_uaf(int defer_to_flush) {
     size_t copies0 = g_ncopies;
     uint64_t bytes0 = atomic_load(&g_copy_bytes);
 
-    static uint8_t ctl[256], cmds[4096];
+    static uint8_t ctl[256], boot_ctl[512], cmds[4096];
+    memset(boot_ctl, 0, sizeof boot_ctl);
     pool_t pool = {.mem = cmds};
-    NVNcommandBuffer rec;
+    NVNcommandBuffer rec, boot_cb;
     h_nvnCommandBufferInitialize(&rec, NULL);
+    h_nvnCommandBufferInitialize(&boot_cb, NULL);
     h_nvnCommandBufferAddCommandMemory(&rec, (NVNmemoryPool *)&pool, 0, sizeof cmds);
+    h_nvnCommandBufferAddCommandMemory(&boot_cb, (NVNmemoryPool *)&pool, 0, sizeof cmds);
     h_nvnCommandBufferAddControlMemory(&rec, ctl, sizeof ctl);
     h_nvnCommandBufferBeginRecording(&rec);
     h_nvnCommandBufferSetScissor(&rec, 7, 8, 9, 10);
     NVNcommandHandle h = h_nvnCommandBufferEndRecording(&rec);
+
+    /* Record an unused boot handle at submit 0, then re-add overlapping control memory at submit 0;
+       must survive the entire async QO storm below and execute cleanly on qo_worker afterwards. */
+    uint64_t boot_sub0 = submits_now();
+    h_nvnCommandBufferAddControlMemory(&boot_cb, boot_ctl + 0x58, sizeof boot_ctl - 0x58);
+    h_nvnCommandBufferBeginRecording(&boot_cb);
+    h_nvnCommandBufferSetScissor(&boot_cb, 31, 32, 33, 34);
+    NVNcommandHandle h_boot_async = h_nvnCommandBufferEndRecording(&boot_cb);
+    h_nvnCommandBufferAddControlMemory(&boot_cb, boot_ctl, sizeof boot_ctl);
 
     enum { NSTRESS = 4, STRESS_ITERS = 250 };
     NVNqueue qs[NSTRESS];
@@ -1760,8 +1792,8 @@ static void test_qo_async_submit_no_post_unlock_uaf(int defer_to_flush) {
     h_nvnCommandBufferFinalize(&rec);
 
     check_cond("async qo_submit deterministic barrier: caller never touches qo_item after unlock when worker already freed it",
-               ops1 > ops0 && g_ncopies == copies0 && atomic_load(&g_copy_bytes) == bytes0,
-               "async qo_submit barrier failed");
+               ops1 > ops0 && g_ncopies == copies0 + 1 && live_copy_has((const uint8_t *)(uintptr_t)h_boot_async),
+               "async qo_submit barrier failed or boot handle prematurely dropped");
 
     /* 10b: 4-queue concurrent async submit (+ cross-thread flush) storm under ASan/TSan. */
     pthread_t sthr[NSTRESS], flusher_thr;
@@ -1785,13 +1817,327 @@ static void test_qo_async_submit_no_post_unlock_uaf(int defer_to_flush) {
     }
 
     uint64_t ops_after_storm = atomic_load_explicit(&g_exec_ops_read, memory_order_relaxed);
+    /* Now submit and flush the submit-0 unused boot handle through OOT_QO_ASYNC=1 after the 1000-submit storm,
+       then re-add its control memory and confirm clean retirement. */
+    h_nvnQueueSubmitCommands(&qs[0], 1, &h_boot_async);
+    if (defer_to_flush) h_nvnQueueFlush(&qs[0]);
+    h_nvnQueueFinish(&qs[0]);
+    uint64_t ops_after_boot = atomic_load_explicit(&g_exec_ops_read, memory_order_relaxed);
+    h_nvnCommandBufferAddControlMemory(&boot_cb, boot_ctl, sizeof boot_ctl);
+    h_nvnCommandBufferFinalize(&boot_cb);
+
     pthread_mutex_lock(&g_copy_mu);
-    size_t det_left = g_ndetached, copies_left = g_ncopies;
+    size_t det_left = g_ndetached, copies_left = g_ncopies, live_left = live_copy_count();
     pthread_mutex_unlock(&g_copy_mu);
-    check_cond("async qo_submit 4-thread concurrent submit/flush storm completes without UAF, race, or leak",
-               ops_after_storm >= ops_before_storm + (uint64_t)(NSTRESS * STRESS_ITERS * 2) &&
-               det_left == 0 && copies_left == copies0 && atomic_load(&g_copy_bytes) == bytes0,
-               "async qo_submit storm leaked or dropped items");
+    check_cond("async qo_submit 4-thread concurrent submit/flush storm + submit-0 boot handle completes without UAF, race, or leak",
+               boot_sub0 == 0 && ops_after_storm >= ops_before_storm + (uint64_t)(NSTRESS * STRESS_ITERS * 2) &&
+               ops_after_boot > ops_after_storm && !live_copy_has((const uint8_t *)(uintptr_t)h_boot_async) &&
+               det_left == 0 && copies_left == copies0 && live_left == copies0 && atomic_load(&g_copy_bytes) == bytes0,
+               "async qo_submit storm or boot handle failed or leaked");
+}
+
+/* --- Test 11 (W6-2): 64-shard live index lock independence, 8-thread sharded stress, and error-path lock safety --- */
+typedef struct {
+    const NVNcommandHandle *hs;
+    int nh;
+    _Atomic int done;
+    int ok;
+} lock_indep_arg;
+
+static void *lock_indep_thr_fn(void *arg) {
+    lock_indep_arg *a = (lock_indep_arg *)arg;
+    uint64_t now = submits_now();
+    /* Acquire/unref individually and via batch while caller holds g_copy_mu: must NOT touch g_copy_mu! */
+    for (int r = 0; r < 4; r++) {
+        for (int i = 0; i < a->nh; i++) {
+            NVNcommandHandle got = copy_acquire(a->hs[i], now);
+            if (got != a->hs[i]) a->ok = 0;
+            copy_touch(got, now);
+            copy_unref(copy_of(got));
+        }
+        NVNcommandHandle out[16];
+        copy_acquire_batch(a->hs, out, a->nh, now);
+        for (int i = 0; i < a->nh; i++) if (out[i] != a->hs[i]) a->ok = 0;
+        copy_release_batch(out, a->nh);
+    }
+    atomic_store_explicit(&a->done, 1, memory_order_release);
+    return NULL;
+}
+
+typedef struct {
+    int id;
+    const NVNcommandHandle *shared_hs;
+    int nshared;
+} shard_stress_arg;
+
+static void *shard_stress_thr_fn(void *arg) {
+    shard_stress_arg *a = (shard_stress_arg *)arg;
+    uint8_t ctl[512];
+    memset(ctl, 0, sizeof ctl);
+    NVNcommandBuffer cb;
+    h_nvnCommandBufferInitialize(&cb, NULL);
+    h_nvnCommandBufferAddCommandMemory(&cb, (NVNmemoryPool *)&g_stress_pool, 0, sizeof g_stress_cmds);
+    h_nvnCommandBufferAddControlMemory(&cb, ctl, sizeof ctl);
+    NVNqueue q;
+    memset(&q, 0, sizeof q);
+    ((queue_t *)&q)->magic = MAGIC('Q', 'U', 'E', 'U');
+
+    for (int it = 0; it < 250; it++) {
+        /* Hot sharded reads: inline CallCommands + 8-handle batch submit across all 64 shards. */
+        NVNcommandHandle batch[8];
+        for (int k = 0; k < 8; k++) batch[k] = a->shared_hs[(a->id * 37 + it * 7 + k * 13) % a->nshared];
+        h_nvnCommandBufferBeginRecording(&cb);
+        h_nvnCommandBufferCallCommands(&cb, 4, batch);
+        NVNcommandHandle local_h = h_nvnCommandBufferEndRecording(&cb);
+        h_nvnQueueSubmitCommands(&q, 8, batch);
+        h_nvnQueueSubmitCommands(&q, 1, &local_h);
+        if ((it & 3) == 3) h_nvnCommandBufferAddControlMemory(&cb, ctl, sizeof ctl);
+    }
+    h_nvnCommandBufferAddControlMemory(&cb, ctl, sizeof ctl);
+    h_nvnCommandBufferFinalize(&cb);
+    return NULL;
+}
+
+static void test_sharded_live_index_and_lock_independence(void) {
+    size_t copies0 = g_ncopies;
+    uint64_t bytes0 = atomic_load(&g_copy_bytes);
+
+    /* Create enough live recordings to populate all 64 shards (512 recordings -> P(empty shard) < 2e-2). */
+    enum { NSHARED = 512 };
+    size_t ctl_sz = NSHARED * 64;
+    uint8_t *ctl = calloc(1, ctl_sz);
+    if (!ctl) abort();
+    NVNcommandBuffer rec;
+    h_nvnCommandBufferInitialize(&rec, NULL);
+    h_nvnCommandBufferAddCommandMemory(&rec, (NVNmemoryPool *)&g_stress_pool, 0, sizeof g_stress_cmds);
+    h_nvnCommandBufferAddControlMemory(&rec, ctl, ctl_sz);
+    NVNcommandHandle shared_hs[NSHARED];
+    uint64_t shard_mask = 0;
+    for (int i = 0; i < NSHARED; i++) {
+        h_nvnCommandBufferBeginRecording(&rec);
+        h_nvnCommandBufferSetScissor(&rec, i, i + 1, 32, 32);
+        shared_hs[i] = h_nvnCommandBufferEndRecording(&rec);
+        shard_mask |= UINT64_C(1) << live_copy_shard_idx(live_copy_hash((const uint8_t *)(uintptr_t)shared_hs[i]));
+    }
+    check_cond("sharded live index distributes handles across all 64 shards",
+               LIVE_SHARDS == 64 && shard_mask == UINT64_MAX && live_copy_count() == copies0 + NSHARED,
+               "not all 64 shards populated or count mismatch");
+
+    /* 11a: Hold g_copy_mu on main thread while worker runs copy_acquire / copy_acquire_batch / copy_touch / copy_unref.
+       Any g_copy_mu acquisition on the hot path would deadlock here! */
+    lock_indep_arg lia = {.hs = shared_hs, .nh = 16, .done = 0, .ok = 1};
+    pthread_t indep_thr;
+    pthread_mutex_lock(&g_copy_mu);
+    if (pthread_create(&indep_thr, NULL, lock_indep_thr_fn, &lia) != 0) abort();
+    /* Wait up to 2 seconds for worker to finish while g_copy_mu stays held. */
+    int waited_ms = 0;
+    while (!atomic_load_explicit(&lia.done, memory_order_acquire) && waited_ms < 2000) {
+        usleep(1000);
+        waited_ms++;
+    }
+    int finished_while_held = atomic_load_explicit(&lia.done, memory_order_acquire);
+    pthread_mutex_unlock(&g_copy_mu);
+    pthread_join(indep_thr, NULL);
+    check_cond("copy_acquire / copy_acquire_batch / copy_unref hot path completes without acquiring g_copy_mu",
+               finished_while_held && lia.ok,
+               "hot path blocked on g_copy_mu or returned wrong handle");
+
+    /* 11b: 8-thread concurrent sharded acquire/batch/record/readd stress across all 64 shards. */
+    enum { NSHARD_THRS = 8 };
+    pthread_t sthr[NSHARD_THRS];
+    shard_stress_arg sargs[NSHARD_THRS];
+    for (int i = 0; i < NSHARD_THRS; i++) {
+        sargs[i] = (shard_stress_arg){.id = i, .shared_hs = shared_hs, .nshared = NSHARED};
+        if (pthread_create(&sthr[i], NULL, shard_stress_thr_fn, &sargs[i]) != 0) abort();
+    }
+    for (int i = 0; i < NSHARD_THRS; i++) pthread_join(sthr[i], NULL);
+
+    /* 11c: Fatal copy_not_live_die_locked path from shard-only copy_acquire and mid-batch copy_acquire_batch:
+       must unlock shard before locking g_copy_mu, release earlier batch refs cleanly, and leave all locks unlocked. */
+    static uint8_t dead_ctl[256];
+    NVNcommandBuffer dead_cb;
+    h_nvnCommandBufferInitialize(&dead_cb, NULL);
+    h_nvnCommandBufferAddCommandMemory(&dead_cb, (NVNmemoryPool *)&g_stress_pool, 0, sizeof g_stress_cmds);
+    h_nvnCommandBufferAddControlMemory(&dead_cb, dead_ctl, sizeof dead_ctl);
+    h_nvnCommandBufferBeginRecording(&dead_cb);
+    h_nvnCommandBufferSetScissor(&dead_cb, 1, 2, 3, 4);
+    NVNcommandHandle dead_h = h_nvnCommandBufferEndRecording(&dead_cb);
+    copy_touch(dead_h, submits_now());
+    h_nvnCommandBufferAddControlMemory(&dead_cb, dead_ctl, sizeof dead_ctl);   /* retires dead_h */
+    h_nvnCommandBufferFinalize(&dead_cb);
+
+    sigjmp_buf die_jb;
+    t_die_caught = 0; t_die_msg[0] = '\0'; t_die_jb = &die_jb;
+    if (!sigsetjmp(die_jb, 1)) (void)copy_acquire(dead_h, submits_now());
+    t_die_jb = NULL;
+    int single_die_ok = t_die_caught && strstr(t_die_msg, "not a live recording") != NULL;
+    int gcopy_free_1 = (pthread_mutex_trylock(&g_copy_mu) == 0);
+    if (gcopy_free_1) pthread_mutex_unlock(&g_copy_mu);
+    live_shard *dead_shard = &g_live_shards[live_copy_shard_idx(live_copy_hash((const uint8_t *)(uintptr_t)dead_h))];
+    int shard_free_1 = os_unfair_lock_trylock(&dead_shard->lock);
+    if (shard_free_1) os_unfair_lock_unlock(&dead_shard->lock);
+
+    NVNcommandHandle bad_batch[3] = {shared_hs[0], shared_hs[1], dead_h};
+    NVNcommandHandle bad_out[3] = {0, 0, 0};
+    t_die_caught = 0; t_die_msg[0] = '\0'; t_die_jb = &die_jb;
+    if (!sigsetjmp(die_jb, 1)) copy_acquire_batch(bad_batch, bad_out, 3, submits_now());
+    t_die_jb = NULL;
+    int batch_die_ok = t_die_caught && strstr(t_die_msg, "not a live recording") != NULL;
+    int gcopy_free_2 = (pthread_mutex_trylock(&g_copy_mu) == 0);
+    if (gcopy_free_2) pthread_mutex_unlock(&g_copy_mu);
+    int shard_free_2 = os_unfair_lock_trylock(&dead_shard->lock);
+    if (shard_free_2) os_unfair_lock_unlock(&dead_shard->lock);
+    uint32_t r0 = atomic_load_explicit(&copy_of(shared_hs[0])->refs, memory_order_acquire);
+    uint32_t r1 = atomic_load_explicit(&copy_of(shared_hs[1])->refs, memory_order_acquire);
+
+    check_cond("fatal copy_acquire / copy_acquire_batch error paths unlock shard + g_copy_mu and roll back batch refs",
+               single_die_ok && gcopy_free_1 && shard_free_1 &&
+               batch_die_ok && gcopy_free_2 && shard_free_2 && r0 == 1 && r1 == 1,
+               "lock leaked or partial batch ref leaked on not-live abort");
+
+    /* Touch any remaining untouched shared handles and retire all 512 cleanly. */
+    for (int i = 0; i < NSHARED; i++) copy_touch(shared_hs[i], submits_now());
+    h_nvnCommandBufferAddControlMemory(&rec, ctl, ctl_sz);
+    h_nvnCommandBufferFinalize(&rec);
+    free(ctl);
+
+    pthread_mutex_lock(&g_copy_mu);
+    size_t left = g_ncopies, ndet = g_ndetached, live_n = live_copy_count();
+    pthread_mutex_unlock(&g_copy_mu);
+    check_cond("8-thread 64-shard stress completes with zero leak and exact live index count",
+               left == copies0 && live_n == copies0 && ndet == 0 && atomic_load(&g_copy_bytes) == bytes0,
+               "copy leak or live index mismatch after 8-thread 64-shard stress");
+}
+
+/* --- Test 12 (W6-2): GAME_BOTW2 boot-handle / unused-recording lifetime across AddControlMemory --- */
+static void test_bw2_unused_boot_handle_lifetime(void) {
+    /* Reproduces the 1/16 Mac mini M4 W5-12 startup crash:
+       handle made at submit 0, AddControlMemory re-added overlapping range at submit 0 while handle is unused
+       (last use 0), then first called/submitted 2600+ submits later. Must survive until used, then retire cleanly
+       once used, while genuinely overwritten unused recordings are still reclaimed promptly. */
+    size_t pg = 4096;
+    uint8_t *buf = NULL;
+    if (posix_memalign((void **)&buf, pg, pg * 2) != 0 || !buf) abort();
+    memset(buf, 0, pg * 2);
+    static uint8_t small_ctl[48], dummy_ctl[256], cmds[4096];
+    memset(small_ctl, 0, sizeof small_ctl);
+    memset(dummy_ctl, 0, sizeof dummy_ctl);
+    pool_t pool = {.mem = cmds};
+
+    size_t copies0 = g_ncopies;
+    uint64_t bytes0 = atomic_load(&g_copy_bytes);
+    uint64_t sub0 = submits_now();
+
+    NVNcommandBuffer cb, cb_small, cb_dummy;
+    h_nvnCommandBufferInitialize(&cb, NULL);
+    h_nvnCommandBufferInitialize(&cb_small, NULL);
+    h_nvnCommandBufferInitialize(&cb_dummy, NULL);
+    h_nvnCommandBufferAddCommandMemory(&cb, (NVNmemoryPool *)&pool, 0, sizeof cmds);
+    h_nvnCommandBufferAddCommandMemory(&cb_small, (NVNmemoryPool *)&pool, 0, sizeof cmds);
+    h_nvnCommandBufferAddCommandMemory(&cb_dummy, (NVNmemoryPool *)&pool, 0, sizeof cmds);
+
+    /* Place boot recording at 8-byte-aligned offset buf + 0x1d8 (matching 0x...6d8 alignment from crash log). */
+    h_nvnCommandBufferAddControlMemory(&cb, buf + 0x1d8, pg - 0x1d8);
+    h_nvnCommandBufferBeginRecording(&cb);
+    h_nvnCommandBufferSetScissor(&cb, 77, 88, 99, 111);
+    NVNcommandHandle h_boot = h_nvnCommandBufferEndRecording(&cb);
+
+    /* Also test an unused < 64-byte (token == 0) boot handle recorded at submit 0. */
+    h_nvnCommandBufferAddControlMemory(&cb_small, small_ctl, sizeof small_ctl);
+    h_nvnCommandBufferBeginRecording(&cb_small);
+    h_nvnCommandBufferSetScissor(&cb_small, 12, 34, 56, 78);
+    NVNcommandHandle h_small = h_nvnCommandBufferEndRecording(&cb_small);
+
+    /* Re-add the ENTIRE control memory region overlapping buf + 0x1d8 (and small_ctl) at submit 0 while unused! */
+    h_nvnCommandBufferAddControlMemory(&cb, buf, pg);
+    h_nvnCommandBufferAddControlMemory(&cb_small, small_ctl, sizeof small_ctl);
+
+    /* Record earlier handles into buf + 0 and buf + 64 without overwriting buf + 0x1d8. */
+    h_nvnCommandBufferBeginRecording(&cb);
+    h_nvnCommandBufferSetScissor(&cb, 1, 2, 3, 4);
+    NVNcommandHandle h_early0 = h_nvnCommandBufferEndRecording(&cb);
+    h_nvnCommandBufferBeginRecording(&cb);
+    h_nvnCommandBufferSetScissor(&cb, 5, 6, 7, 8);
+    NVNcommandHandle h_early1 = h_nvnCommandBufferEndRecording(&cb);
+    copy_touch(h_early0, submits_now());
+    copy_touch(h_early1, submits_now());
+    h_nvnCommandBufferAddControlMemory(&cb, buf, pg);   /* retires used early handles, MUST preserve unused h_boot! */
+
+    int survived_readd = live_copy_has((const uint8_t *)(uintptr_t)h_boot) &&
+                         live_copy_has((const uint8_t *)(uintptr_t)h_small) &&
+                         !live_copy_has((const uint8_t *)(uintptr_t)h_early0) &&
+                         !live_copy_has((const uint8_t *)(uintptr_t)h_early1);
+
+    /* Advance past 2600 submits (exceeding submit 2598 + 4 pin_sweep windows!). */
+    h_nvnCommandBufferAddControlMemory(&cb_dummy, dummy_ctl, sizeof dummy_ctl);
+    h_nvnCommandBufferBeginRecording(&cb_dummy);
+    h_nvnCommandBufferSetScissor(&cb_dummy, 9, 9, 9, 9);
+    NVNcommandHandle h_dummy = h_nvnCommandBufferEndRecording(&cb_dummy);
+    NVNqueue q;
+    memset(&q, 0, sizeof q);
+    ((queue_t *)&q)->magic = MAGIC('Q', 'U', 'E', 'U');
+    for (int i = 0; i < 2600; i++) h_nvnQueueSubmitCommands(&q, 1, &h_dummy);
+    pin_sweep(submits_now(), 1);
+
+    /* Now use h_boot and h_small for the very first time at submit >= 2600! */
+    uint64_t ops0 = atomic_load_explicit(&g_exec_ops_read, memory_order_relaxed);
+    NVNcommandHandle boot_pair[2] = {h_boot, h_small};
+    h_nvnQueueSubmitCommands(&q, 2, boot_pair);
+    uint64_t ops1 = atomic_load_explicit(&g_exec_ops_read, memory_order_relaxed);
+
+    /* Once used, re-adding their control memory MUST retire both immediately (zero leak!). */
+    h_nvnCommandBufferAddControlMemory(&cb, buf, pg);
+    h_nvnCommandBufferAddControlMemory(&cb_small, small_ctl, sizeof small_ctl);
+    h_nvnCommandBufferAddControlMemory(&cb_dummy, dummy_ctl, sizeof dummy_ctl);
+    int retired_after_use = !live_copy_has((const uint8_t *)(uintptr_t)h_boot) &&
+                            !live_copy_has((const uint8_t *)(uintptr_t)h_small) &&
+                            g_ncopies == copies0 && atomic_load(&g_copy_bytes) == bytes0;
+
+    check_cond("GAME_BOTW2 unused boot handle survives submit-0 AddControlMemory to submit 2600+ and retires after use",
+               sub0 == 0 && survived_readd && ops1 > ops0 && retired_after_use,
+               "boot handle prematurely freed or leaked after use");
+
+    /* Memory-bound check 1: unused recording overwritten at same/overlapping slot by new EndRecording is reclaimed immediately. */
+    uint64_t bytes_before_ow = atomic_load(&g_copy_bytes);
+    for (int i = 0; i < 200; i++) {
+        h_nvnCommandBufferAddControlMemory(&cb, buf, pg);
+        h_nvnCommandBufferBeginRecording(&cb);
+        h_nvnCommandBufferSetScissor(&cb, i, i + 1, 16, 16);
+        (void)h_nvnCommandBufferEndRecording(&cb);
+    }
+    /* Only the single most recent unused copy at buf+0 may remain live (199 overwritten ones reclaimed immediately). */
+    size_t after_ow_copies = g_ncopies - copies0;
+    /* Overwrite its mark via guest memory write + pin_sweep (memory-bound check 2). */
+    uint64_t tok_drops0 = g_copy_drop_token;
+    memset(buf, 0xaa, 16);
+    pin_sweep(submits_now(), 1);
+    int tok_reclaimed = (g_copy_drop_token == tok_drops0 + 1) && g_ncopies == copies0 &&
+                        atomic_load(&g_copy_bytes) == bytes_before_ow;
+
+    /* Page-straddling unused mark overwritten by next-page EndRecording is also reclaimed immediately. */
+    h_nvnCommandBufferAddControlMemory(&cb, buf + pg - 8, 256);
+    h_nvnCommandBufferBeginRecording(&cb);
+    h_nvnCommandBufferSetScissor(&cb, 3, 4, 5, 6);
+    NVNcommandHandle h_strad = h_nvnCommandBufferEndRecording(&cb);
+    h_nvnCommandBufferAddControlMemory(&cb, buf + pg, 256);
+    int strad_preserved_before_ow = live_copy_has((const uint8_t *)(uintptr_t)h_strad);
+    h_nvnCommandBufferBeginRecording(&cb);
+    h_nvnCommandBufferSetScissor(&cb, 7, 8, 9, 10);
+    NVNcommandHandle h_nextpg = h_nvnCommandBufferEndRecording(&cb);
+    int strad_dropped_on_ow = !live_copy_has((const uint8_t *)(uintptr_t)h_strad) &&
+                              live_copy_has((const uint8_t *)(uintptr_t)h_nextpg);
+    copy_touch(h_nextpg, submits_now());
+    h_nvnCommandBufferAddControlMemory(&cb, buf + pg, 256);
+
+    h_nvnCommandBufferFinalize(&cb);
+    h_nvnCommandBufferFinalize(&cb_small);
+    h_nvnCommandBufferFinalize(&cb_dummy);
+    free(buf);
+
+    check_cond("unused recordings stay memory-bounded via EndRecording overlap drop and pin_scan mark check",
+               after_ow_copies == 1 && tok_reclaimed && strad_preserved_before_ow && strad_dropped_on_ow &&
+               g_ncopies == copies0 && live_copy_count() == copies0 && atomic_load(&g_copy_bytes) == bytes0,
+               "overwritten unused recordings accumulated or failed to reclaim");
 }
 
 int main(int argc, char **argv) {
@@ -1816,6 +2162,7 @@ int main(int argc, char **argv) {
         setenv("OOT_QUEUE_ORDER", "0", 1);
         setenv("TOTK_ASYNC_REPLAY", "0", 1);
         check_cond("sync mode enforces OOT_QUEUE_ORDER=0 and TOTK_ASYNC_REPLAY=0", qo_on() == 0 && async_replay() == 0, "qo_on != 0 or async_replay != 0");
+        test_bw2_unused_boot_handle_lifetime();
         test_concurrent_present_diag_frame_reads();
         test_ctl_callback_enabled();
         test_mark_span_and_wraparound();
@@ -1823,6 +2170,7 @@ int main(int argc, char **argv) {
         test_deterministic_refcount_barriers_sync();
         test_no_retired_starvation_under_overlapping_readers();
         test_multithread_stress_and_provenance();
+        test_sharded_live_index_and_lock_independence();
         test_unended_recorder_pin_protection();
         test_end_recording_already_scanned_bucket_pin_mark();
         test_vpool_migration_and_pool_issue_fast_path();

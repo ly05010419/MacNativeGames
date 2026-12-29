@@ -42,6 +42,7 @@
 #include <unistd.h>
 #include <stdarg.h>
 #include <pthread.h>
+#include <os/lock.h>
 #if TARGET_OS_OSX
 #define DM_MEM_CAP_DEFAULT_GB 24
 #else
@@ -1276,51 +1277,96 @@ static inline uint64_t submits_now(void) { return __atomic_load_n(&g_submits, __
 typedef struct { uintptr_t h; uint64_t freed_at, stale_at, used_at, made_at; uintptr_t lo; uint8_t by_token; } freed_rec;
 static freed_rec g_freed[FREED_RING]; static unsigned g_nfreed;
 static freed_rec g_freed_token[FREED_TOKEN_RING]; static unsigned g_nfreed_token;
-/* Live copy-pointer index (guarded by g_copy_mu): lets handle validation verify liveness and acquire a per-copy
-   reference inside g_copy_mu WITHOUT dereferencing a potentially freed handle, eliminating both UAF windows and
-   global-reader g_retired starvation. */
+/* Sharded live copy-pointer index: 64 cacheline-aligned shards let !GAME_BOTW copy_acquire / copy_acquire_batch
+   verify liveness and acquire a per-copy reference under ONLY the target handle's shard lock (zero g_copy_mu on the
+   hot path), eliminating multi-core contention while preserving UAF/ABA safety.
+   Strict lock hierarchy: g_copy_mu -> g_pin_mu -> shard->lock (never reverse). */
 #define COPY_REFCOUNT_AVAILABLE 1
-static uint8_t **g_live_tab; static size_t g_live_cap, g_live_n;
-static size_t live_copy_slot(const uint8_t *p, size_t cap) {
-    return (size_t)((((uintptr_t)p >> 4) * 0x9E3779B97F4A7C15ull) >> 16) & (cap - 1);
+#define LIVE_SHARDS 64u
+#define LIVE_SHARD_MASK (LIVE_SHARDS - 1u)
+typedef struct {
+    _Alignas(128) os_unfair_lock lock;
+    uint8_t **tab;
+    size_t cap, n;
+} live_shard;
+_Static_assert(sizeof(live_shard) >= 64 && sizeof(live_shard) % 64 == 0 && _Alignof(live_shard) >= 64, "live_shard must be cacheline-aligned");
+static live_shard g_live_shards[LIVE_SHARDS];
+static inline uint64_t live_copy_hash(const uint8_t *p) {
+    uint64_t x = ((uintptr_t)p >> 4) * UINT64_C(0x9E3779B97F4A7C15);
+    return x ^ (x >> 33);
 }
-static void live_copy_add(uint8_t *p) {   /* g_copy_mu held */
-    if ((g_live_n + 1) * 2 > g_live_cap) {
-        size_t nc = g_live_cap ? g_live_cap * 2 : 4096;
+static inline size_t live_copy_shard_idx(uint64_t h) { return (size_t)(h >> 58) & LIVE_SHARD_MASK; }
+static inline size_t live_copy_slot_hash(uint64_t h, size_t cap) { return (size_t)(h >> 16) & (cap - 1); }
+static void live_shard_add_locked(live_shard *s, uint8_t *p, uint64_t h) {   /* s->lock held */
+    if ((s->n + 1) * 2 > s->cap) {
+        size_t nc = s->cap ? s->cap * 2 : 64;
         uint8_t **nt = calloc(nc, sizeof *nt); if (!nt) die("live copy index");
-        for (size_t i = 0; i < g_live_cap; i++) if (g_live_tab[i]) {
-            size_t j = live_copy_slot(g_live_tab[i], nc);
+        for (size_t i = 0; i < s->cap; i++) if (s->tab[i]) {
+            size_t j = live_copy_slot_hash(live_copy_hash(s->tab[i]), nc);
             while (nt[j]) j = (j + 1) & (nc - 1);
-            nt[j] = g_live_tab[i];
+            nt[j] = s->tab[i];
         }
-        free(g_live_tab); g_live_tab = nt; g_live_cap = nc;
+        free(s->tab); s->tab = nt; s->cap = nc;
     }
-    size_t j = live_copy_slot(p, g_live_cap);
-    while (g_live_tab[j]) j = (j + 1) & (g_live_cap - 1);
-    g_live_tab[j] = p; g_live_n++;
+    size_t j = live_copy_slot_hash(h, s->cap);
+    while (s->tab[j]) j = (j + 1) & (s->cap - 1);
+    s->tab[j] = p; s->n++;
 }
-static int live_copy_has(const uint8_t *p) {   /* g_copy_mu held; never dereferences p */
-    if (!p || !g_live_cap) return 0;
-    for (size_t j = live_copy_slot(p, g_live_cap); g_live_tab[j]; j = (j + 1) & (g_live_cap - 1))
-        if (g_live_tab[j] == p) return 1;
+static int live_shard_has_locked(const live_shard *s, const uint8_t *p, uint64_t h) {   /* s->lock held; never dereferences p */
+    if (!p || !s->cap) return 0;
+    for (size_t j = live_copy_slot_hash(h, s->cap); s->tab[j]; j = (j + 1) & (s->cap - 1))
+        if (s->tab[j] == p) return 1;
     return 0;
 }
-static void live_copy_del(const uint8_t *p) {   /* g_copy_mu held; Knuth Algorithm R (zero tombstones) */
-    if (!p || !g_live_cap) return;
-    size_t i = live_copy_slot(p, g_live_cap);
-    while (g_live_tab[i] && g_live_tab[i] != p) i = (i + 1) & (g_live_cap - 1);
-    if (!g_live_tab[i]) return;
+static void live_shard_del_locked(live_shard *s, const uint8_t *p, uint64_t h) {   /* s->lock held; Knuth Algorithm R (zero tombstones) */
+    if (!p || !s->cap) return;
+    size_t i = live_copy_slot_hash(h, s->cap);
+    while (s->tab[i] && s->tab[i] != p) i = (i + 1) & (s->cap - 1);
+    if (!s->tab[i]) return;
     for (size_t j = i;;) {
-        g_live_tab[i] = NULL;
+        s->tab[i] = NULL;
         for (;;) {
-            j = (j + 1) & (g_live_cap - 1);
-            if (!g_live_tab[j]) { g_live_n--; return; }
-            size_t k = live_copy_slot(g_live_tab[j], g_live_cap);
+            j = (j + 1) & (s->cap - 1);
+            if (!s->tab[j]) { s->n--; return; }
+            size_t k = live_copy_slot_hash(live_copy_hash(s->tab[j]), s->cap);
             if (i <= j ? (i < k && k <= j) : (i < k || k <= j)) continue;
             break;
         }
-        g_live_tab[i] = g_live_tab[j]; i = j;
+        s->tab[i] = s->tab[j]; i = j;
     }
+}
+static void live_copy_add(uint8_t *p) {   /* g_copy_mu held; lock order: g_copy_mu -> shard->lock */
+    uint64_t h = live_copy_hash(p);
+    live_shard *s = &g_live_shards[live_copy_shard_idx(h)];
+    os_unfair_lock_lock(&s->lock);
+    live_shard_add_locked(s, p, h);
+    os_unfair_lock_unlock(&s->lock);
+}
+__attribute__((unused)) static int live_copy_has(const uint8_t *p) {   /* shard->lock only; safe with or without g_copy_mu */
+    if (!p) return 0;
+    uint64_t h = live_copy_hash(p);
+    live_shard *s = &g_live_shards[live_copy_shard_idx(h)];
+    os_unfair_lock_lock(&s->lock);
+    int found = live_shard_has_locked(s, p, h);
+    os_unfair_lock_unlock(&s->lock);
+    return found;
+}
+static void live_copy_del(const uint8_t *p) {   /* g_copy_mu held; lock order: g_copy_mu -> shard->lock */
+    if (!p) return;
+    uint64_t h = live_copy_hash(p);
+    live_shard *s = &g_live_shards[live_copy_shard_idx(h)];
+    os_unfair_lock_lock(&s->lock);
+    live_shard_del_locked(s, p, h);
+    os_unfair_lock_unlock(&s->lock);
+}
+__attribute__((unused)) static size_t live_copy_count(void) {   /* diagnostic / probe helper; lock order: (optional g_copy_mu) -> shard->lock */
+    size_t total = 0;
+    for (size_t i = 0; i < LIVE_SHARDS; i++) {
+        os_unfair_lock_lock(&g_live_shards[i].lock);
+        total += g_live_shards[i].n;
+        os_unfair_lock_unlock(&g_live_shards[i].lock);
+    }
+    return total;
 }
 #ifndef NVN_COPY_HOOK_AFTER_INLINE_ACQUIRE
 #define NVN_COPY_HOOK_AFTER_INLINE_ACQUIRE(h) ((void)0)
@@ -1363,7 +1409,7 @@ typedef struct copy_prefix {
     _Atomic uint64_t magic; _Atomic uint64_t used_at; uint64_t made_at;
     uint32_t body_bytes, last_size; _Atomic uint32_t used; _Atomic uint32_t refs;
     uint64_t *ubo, *call; uint32_t nubo, ncall; uint32_t *ubo_last, *call_off;
-    uint32_t len; uint8_t detached, has_deferred, has_pins, pad_b1_;
+    uint32_t len; _Atomic uint8_t detached; uint8_t has_deferred, has_pins, pad_b1_;
     struct copy_prefix *det_prev, *det_next;
     uint64_t pad3_;
 } copy_prefix;   // used: called or submitted at least once (NVN 53 lifetime, release_copies); refs: 1 = live table + active readers/submissions
@@ -1372,7 +1418,12 @@ typedef struct copy_prefix {
     _Atomic uint64_t magic; _Atomic uint64_t used_at; uint64_t made_at;
     uint32_t body_bytes, last_size, hw_bytes; _Atomic uint32_t refs;
     uint64_t *ubo, *call; uint32_t nubo, ncall; uint32_t *ubo_last, *call_off;
-    uint32_t len; uint8_t detached, has_deferred, has_pins, pad_b1_;
+    uint32_t len; _Atomic uint8_t detached; uint8_t has_deferred, has_pins;
+#ifdef GAME_BOTW2
+    _Atomic uint8_t used;
+#else
+    uint8_t pad_b1_;
+#endif
     struct copy_prefix *det_prev, *det_next;
     uint64_t pad3_;
 } copy_prefix;   // hw_bytes: the recording's command memory on hardware (EndRecording); refs: 1 = live table + active readers/submissions; ubo / call: the recording's uniform ranges and OP_CALL; ubo_last / call_off / len: see flat_note (2026-11-10)
@@ -1667,7 +1718,13 @@ static void flat_store(copy_prefix *c, flat_lists *l, size_t len) {
 #ifdef FLAT_SORT_INC
     c->pad2_ = 0; c->pad3_ = 0;
 #else
-    c->detached = 0; c->has_deferred = l->has_deferred; c->has_pins = l->has_pins; c->pad_b1_ = 0;
+    atomic_store_explicit(&c->detached, 0, memory_order_relaxed);
+    c->has_deferred = l->has_deferred; c->has_pins = l->has_pins;
+#ifdef GAME_BOTW2
+    atomic_store_explicit(&c->used, 0, memory_order_relaxed);
+#else
+    c->pad_b1_ = 0;
+#endif
     c->det_prev = c->det_next = NULL; c->pad3_ = 0;
 #endif
 }
@@ -1796,21 +1853,21 @@ static uint64_t g_copy_mark_late;   /* Breath of the Wild: handles called after 
 static copy_prefix *g_detached_head;
 static size_t g_ndetached;
 static void detached_add_locked(copy_prefix *pf) {   /* g_copy_mu held */
-    if (pf->detached) return;
-    pf->detached = 1;
+    if (atomic_load_explicit(&pf->detached, memory_order_relaxed)) return;
     pf->det_prev = NULL;
     pf->det_next = g_detached_head;
     if (g_detached_head) g_detached_head->det_prev = pf;
     g_detached_head = pf;
     g_ndetached++;
+    atomic_store_explicit(&pf->detached, 1, memory_order_release);
 }
 static void detached_del_locked(copy_prefix *pf) {   /* g_copy_mu held */
-    if (!pf->detached) return;
+    if (!atomic_load_explicit(&pf->detached, memory_order_relaxed)) return;
     if (pf->det_prev) pf->det_prev->det_next = pf->det_next;
     else g_detached_head = pf->det_next;
     if (pf->det_next) pf->det_next->det_prev = pf->det_prev;
     pf->det_prev = pf->det_next = NULL;
-    pf->detached = 0;
+    atomic_store_explicit(&pf->detached, 0, memory_order_relaxed);
     g_ndetached--;
 }
 static void copy_destroy_now(copy_prefix *pf) {
@@ -1821,15 +1878,17 @@ static void copy_destroy_now(copy_prefix *pf) {
 static void copy_unref_locked(copy_prefix *pf) {   /* g_copy_mu held */
     if (!pf) return;
     if (atomic_fetch_sub_explicit(&pf->refs, 1, memory_order_acq_rel) != 1) return;
-    if (pf->detached) detached_del_locked(pf);
+    if (atomic_load_explicit(&pf->detached, memory_order_relaxed)) detached_del_locked(pf);
     copy_destroy_now(pf);
 }
-static void copy_unref(copy_prefix *pf) {   /* g_copy_mu NOT held */
+static void copy_unref(copy_prefix *pf) {   /* g_copy_mu NOT held: only locks g_copy_mu when refs hits 0 and pf->detached is set */
     if (!pf) return;
     if (atomic_fetch_sub_explicit(&pf->refs, 1, memory_order_acq_rel) != 1) return;
-    pthread_mutex_lock(&g_copy_mu);
-    if (pf->detached) detached_del_locked(pf);
-    pthread_mutex_unlock(&g_copy_mu);
+    if (atomic_load_explicit(&pf->detached, memory_order_acquire)) {
+        pthread_mutex_lock(&g_copy_mu);
+        if (atomic_load_explicit(&pf->detached, memory_order_relaxed)) detached_del_locked(pf);
+        pthread_mutex_unlock(&g_copy_mu);
+    }
     copy_destroy_now(pf);
 }
 /* Clone a live recording copy for a submission that resolves deferred binds, so the shared live copy in g_cbk is never
@@ -1879,6 +1938,10 @@ static copy_prefix *copy_clone_for_submit(const copy_prefix *src) {
         memcpy(dst->call, src->call, (size_t)src->ncall * sizeof *dst->call);
         memcpy(dst->call_off, src->call_off, (size_t)src->ncall * sizeof *dst->call_off);
     }
+    atomic_store_explicit(&dst->detached, 0, memory_order_relaxed);
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
+    atomic_store_explicit(&dst->used, 1, memory_order_relaxed);
+#endif
     atomic_store_explicit(&dst->refs, 1, memory_order_relaxed);
     atomic_store_explicit(&dst->magic, COPY_MAGIC, memory_order_release);
     g_copy_bytes += malloc_size(out);
@@ -1904,24 +1967,41 @@ static void copy_not_live_die_locked(NVNcommandHandle h, uint64_t now) {
     pthread_mutex_unlock(&g_copy_mu);
     die("command handle %#llx is not a live recording (freed or never recorded)", (unsigned long long)h);
 }
-/* g_copy_mu held: validate handle membership in g_live_tab without dereferencing h first, update used_at/used,
-   and optionally acquire a caller reference before unlocking g_copy_mu. Returns 0 on failure (caller unlocks/dies). */
-static int copy_validate_locked(NVNcommandHandle h, uint64_t now, int add_ref) {
-    if (!live_copy_has((const uint8_t *)(uintptr_t)h)) return 0;
+/* s->lock held: validate handle membership in shard s without dereferencing h first, update used_at/used,
+   and optionally acquire a caller reference before unlocking s->lock. Returns 0 on failure. */
+static int copy_validate_in_shard(live_shard *s, NVNcommandHandle h, uint64_t hh, uint64_t now, int add_ref) {
+    if (!live_shard_has_locked(s, (const uint8_t *)(uintptr_t)h, hh)) return 0;
     copy_prefix *c = copy_of(h);
     if (atomic_load_explicit(&c->magic, memory_order_acquire) != COPY_MAGIC) return 0;
-    atomic_store_explicit(&c->used_at, now, memory_order_relaxed);
-#ifdef GAME_BOTW
-    atomic_store_explicit(&c->used, 1, memory_order_relaxed);
+    if (atomic_load_explicit(&c->used_at, memory_order_relaxed) != now)
+        atomic_store_explicit(&c->used_at, now, memory_order_relaxed);
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
+    if (!atomic_load_explicit(&c->used, memory_order_relaxed))
+        atomic_store_explicit(&c->used, 1, memory_order_relaxed);
 #endif
     if (add_ref) atomic_fetch_add_explicit(&c->refs, 1, memory_order_acq_rel);
     return 1;
 }
 /* Track handle use for diagnostics (probes); lifetime depends on control-memory reuse, never elapsed frames. */
 static void copy_touch(NVNcommandHandle h, uint64_t now) {
+    uint64_t hh = live_copy_hash((const uint8_t *)(uintptr_t)h);
+    live_shard *s = &g_live_shards[live_copy_shard_idx(hh)];
+#ifdef GAME_BOTW
     pthread_mutex_lock(&g_copy_mu);
-    if (!copy_validate_locked(h, now, 0)) copy_not_live_die_locked(h, now);
+    os_unfair_lock_lock(&s->lock);
+    int ok = copy_validate_in_shard(s, h, hh, now, 0);
+    os_unfair_lock_unlock(&s->lock);
+    if (!ok) copy_not_live_die_locked(h, now);
     pthread_mutex_unlock(&g_copy_mu);
+#else
+    os_unfair_lock_lock(&s->lock);
+    int ok = copy_validate_in_shard(s, h, hh, now, 0);
+    os_unfair_lock_unlock(&s->lock);
+    if (!ok) {
+        pthread_mutex_lock(&g_copy_mu);
+        copy_not_live_die_locked(h, now);
+    }
+#endif
 }
 #ifdef GAME_BOTW
 /* g_copy_mu held: resolve a BotW control-memory position handle to its current live copy (or keep h if direct). */
@@ -1945,34 +2025,70 @@ __attribute__((unused)) static NVNcommandHandle botw_handle_copy(NVNcommandHandl
     return r;
 }
 #endif
-/* Validate h inside g_copy_mu and acquire one caller reference (released via copy_unref(copy_of(ret))). */
+/* Validate h and acquire one caller reference (released via copy_unref(copy_of(ret))).
+   On !GAME_BOTW, acquires ONLY the target handle's shard lock (zero g_copy_mu on the hot path). */
 static NVNcommandHandle copy_acquire(NVNcommandHandle h, uint64_t now) {
-    pthread_mutex_lock(&g_copy_mu);
 #ifdef GAME_BOTW
+    pthread_mutex_lock(&g_copy_mu);
     h = botw_resolve_locked(h);
-#endif
-    if (!copy_validate_locked(h, now, 1)) copy_not_live_die_locked(h, now);
+    uint64_t hh = live_copy_hash((const uint8_t *)(uintptr_t)h);
+    live_shard *s = &g_live_shards[live_copy_shard_idx(hh)];
+    os_unfair_lock_lock(&s->lock);
+    int ok = copy_validate_in_shard(s, h, hh, now, 1);
+    os_unfair_lock_unlock(&s->lock);
+    if (!ok) copy_not_live_die_locked(h, now);
     pthread_mutex_unlock(&g_copy_mu);
+#else
+    uint64_t hh = live_copy_hash((const uint8_t *)(uintptr_t)h);
+    live_shard *s = &g_live_shards[live_copy_shard_idx(hh)];
+    os_unfair_lock_lock(&s->lock);
+    int ok = copy_validate_in_shard(s, h, hh, now, 1);
+    os_unfair_lock_unlock(&s->lock);
+    if (!ok) {
+        pthread_mutex_lock(&g_copy_mu);
+        copy_not_live_die_locked(h, now);
+    }
+#endif
     return h;
 }
 static void copy_release_batch(const NVNcommandHandle *h, int n) {
     for (int i = 0; i < n; i++) copy_unref(copy_of(h[i]));
 }
-/* Validate and acquire one caller reference for every handle in a submission in a single g_copy_mu critical section. */
+/* Validate and acquire one caller reference for every handle in a submission.
+   On !GAME_BOTW, each handle takes ONLY its own shard lock (zero g_copy_mu on the hot path). */
 static void copy_acquire_batch(const NVNcommandHandle *in, NVNcommandHandle *out, int n, uint64_t now) {
+#ifdef GAME_BOTW
     pthread_mutex_lock(&g_copy_mu);
     for (int i = 0; i < n; i++) {
-        NVNcommandHandle cur = in[i];
-#ifdef GAME_BOTW
-        cur = botw_resolve_locked(cur);
-#endif
-        if (!copy_validate_locked(cur, now, 1)) {
+        NVNcommandHandle cur = botw_resolve_locked(in[i]);
+        uint64_t hh = live_copy_hash((const uint8_t *)(uintptr_t)cur);
+        live_shard *s = &g_live_shards[live_copy_shard_idx(hh)];
+        os_unfair_lock_lock(&s->lock);
+        int ok = copy_validate_in_shard(s, cur, hh, now, 1);
+        os_unfair_lock_unlock(&s->lock);
+        if (!ok) {
             for (int k = 0; k < i; k++) copy_unref_locked(copy_of(out[k]));
             copy_not_live_die_locked(cur, now);
         }
         out[i] = cur;
     }
     pthread_mutex_unlock(&g_copy_mu);
+#else
+    for (int i = 0; i < n; i++) {
+        NVNcommandHandle cur = in[i];
+        uint64_t hh = live_copy_hash((const uint8_t *)(uintptr_t)cur);
+        live_shard *s = &g_live_shards[live_copy_shard_idx(hh)];
+        os_unfair_lock_lock(&s->lock);
+        int ok = copy_validate_in_shard(s, cur, hh, now, 1);
+        os_unfair_lock_unlock(&s->lock);
+        if (!ok) {
+            for (int k = 0; k < i; k++) copy_unref(copy_of(out[k]));
+            pthread_mutex_lock(&g_copy_mu);
+            copy_not_live_die_locked(cur, now);
+        }
+        out[i] = cur;
+    }
+#endif
 }
 
 /* Per-copy reference counting guarantees every in-flight inline_recording, synchronous submit, translation-thread job,
@@ -2009,10 +2125,12 @@ static void release_bucket_range_locked(copy_bucket *b, uintptr_t lo, uintptr_t 
     for (uint32_t i = 0; i < b->n;) {
         cmd_copy *c = &b->v[i];
         if (!(c->ctl_lo < hi && lo < c->ctl_hi)) { i++; continue; }
-#ifdef GAME_BOTW
-        /* NVN 53 (botw.md): a recording the game has not used yet stays, though the command memory it went into is handed
-           out again: Breath of the Wild recycles its 512-byte command chunks within a frame and calls such handles later
-           in the same frame (boot37 / boot38). Once used, a recycled chunk retires it. */
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
+        /* Breath of the Wild (NVN 53 and Switch 2 Edition NVN2): a recording the game has not used yet stays when
+           control memory is re-added (boot37 / boot38, and bw2 boot handles recorded at submit 0 before first use at
+           world entry). Once used (called or submitted), re-adding control memory retires it immediately; unused
+           recordings whose control memory is actually overwritten or unmapped are reclaimed by EndRecording overlap
+           drop and pin_scan (copy_token_intact). */
         if (!atomic_load_explicit(&((const copy_prefix *)(c->copy - sizeof(copy_prefix)))->used, memory_order_relaxed)) { i++; continue; }
 #endif
         copy_drop(b, i, 0);
@@ -2175,6 +2293,25 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
         copy_destroy_now(copy_of((NVNcommandHandle)(uintptr_t)copy));
         die("control memory %#lx is not writable while writing recording mark", (unsigned long)lo);
     }
+#ifdef GAME_BOTW2
+    /* copy_token_write_guarded just overwrote [lo, hi): immediately retire any prior marked copy whose 16-byte mark
+       span overlaps [lo, hi) (including page-straddling marks) so preserved unused copies whose slot is genuinely
+       overwritten do not wait for pin_scan or accumulate across repeated record/re-add cycles. */
+    if (token && g_cbk_cap) {
+        uintptr_t pg0 = lo >> COPY_PAGE_SHIFT;
+        if (pg0 > 0 && (lo & ((1u << COPY_PAGE_SHIFT) - 1)) < 16) pg0--;
+        uintptr_t pg1 = (hi - 1) >> COPY_PAGE_SHIFT;
+        for (uintptr_t pg = pg0; pg <= pg1; pg++) {
+            copy_bucket *ob = cbk_get(pg, 0);
+            if (!ob) continue;
+            for (uint32_t i = 0; i < ob->n;) {
+                cmd_copy *ec = &ob->v[i];
+                if (ec->token && ec->ctl_lo < hi && lo < ec->ctl_hi) copy_drop(ob, i, 0);
+                else i++;
+            }
+        }
+    }
+#endif
     { copy_bucket *b = cbk_get(lo >> COPY_PAGE_SHIFT, 1);
 #ifdef GAME_BOTW
       if (lo) for (uint32_t i = 0; i < b->n; i++) if (b->v[i].ctl_lo == lo) { copy_drop(b, i, 0); break; }   /* re-recorded at this position */
