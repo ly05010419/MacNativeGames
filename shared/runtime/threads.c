@@ -1103,9 +1103,18 @@ static void core_wait_complete(thr_t *t, uint64_t granted_ns) {
    kept that core while others stood idle: Pokemon Pokopia's 0x1009 (priority 44, core 1) behind 0x1023 (priority 30,
    cores 1-2) with cores 2-5 free, and the frame loop stopped (2026-11-03, at a different frame each run). Holding G. */
 static uint64_t g_core_migrations;
+static int core_migrate_on(void) {
+    static int on = -1;
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (__builtin_expect(v < 0, 0)) {
+        const char *e = getenv("TOTK_CORE_MIGRATE");
+        v = !(e && !strcmp(e, "0"));
+        __atomic_store_n(&on, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
 static int core_migrate(thr_t *w) {
-    static int on = -1; if (on < 0) { const char *e = getenv("TOTK_CORE_MIGRATE"); on = !(e && !strcmp(e, "0")); }
-    if (!on) return 0;
+    if (!core_migrate_on()) return 0;
     for (int c = 0; c < NCORE; c++) {
         thr_t *o = g_core_owner[c];
         if (!o || o == w || !core_allowed(w, c)) continue;
@@ -2148,7 +2157,9 @@ static int core_beats(const thr_t *w, const thr_t *o, uint64_t now) {   // holdi
     return wp < op || (wp == op && op == 59 && now - o->core_since >= 10000000ull)
         || (starved(w, now) && now - o->core_since >= STARVE_NS);
 }
-static int core_should_yield(const thr_t *t) {   // holding G: does a waiter that may run on t's core beat t?
+static int core_should_yield(const thr_t *t) {   // holding G: does a waiter that may run on t's core beat t, or is t's core disallowed?
+    if (t->cur_core < 0) return 0;
+    if (!core_allowed(t, t->cur_core)) return 1;
     uint64_t now = now_ns();
     for (const thr_t *w = g_core_wait; w; w = w->cnext) if (core_allowed(w, t->cur_core) && core_beats(w, t, now)) return 1;
     return 0;
@@ -2315,8 +2326,9 @@ static int totk_ap_on(void) {   // holding G
     }
     return g_totk_ap;
 }
-static int totk_should_yield(const thr_t *t) {   // holding G: does a better waiter that may run on t's core wait?
+static int totk_should_yield(const thr_t *t) {   // holding G: does a better waiter that may run on t's core wait, or is t's core disallowed?
     if (t->cur_core < 0) return 0;
+    if (!core_allowed(t, t->cur_core)) return 1;
     int op = eff_prio(t);   // an owner that holds a mutex a better thread waits for is not preempted by worse ones
     for (const thr_t *w = g_core_wait; w; w = w->cnext) if (core_allowed(w, t->cur_core) && eff_prio(w) < op) return 1;
     return 0;
@@ -2427,15 +2439,127 @@ static void core_waiter_recheck(thr_t *t) {
         else pthread_cond_signal(&t->cv);
     }
 }
+/* True when running core owner `t` should immediately yield `t->cur_core` (disallowed core or outranked by a waiter). Holding G. */
+static int core_owner_beaten(const thr_t *t) {
+    if (!cores_enabled() || t->cur_core < 0) return 0;
+    if (!core_allowed(t, t->cur_core)) return 1;
+#ifdef GAME_BOTW
+    return core_should_yield(t);
+#else
+    if (totk_ap_on()) return totk_should_yield(t);
+    for (const thr_t *w = g_core_wait; w; w = w->cnext)
+        if (core_allowed(w, t->cur_core) && w->prio < t->prio) return 1;
+    return 0;
+#endif
+}
+/* Re-evaluate virtual core `o->cur_core` after running owner `o` changed priority, effective priority (PI),
+   or core mask: migrate `o` to an idle allowed core so `core_grant` wakes the highest-priority waiter on
+   `o->cur_core`, or preempt `o` and wake the best eligible waiter's kick timer. Holding G. */
+static void core_owner_recheck(thr_t *o) {
+    if (!cores_enabled() || o->cur_core < 0) return;
+    int c = o->cur_core;
+    int allowed = core_allowed(o, c);
+    int has_waiter = 0;
+    for (const thr_t *w = g_core_wait; w; w = w->cnext)
+        if (core_allowed(w, c)) { has_waiter = 1; break; }
+    if (!allowed || (has_waiter && core_migrate_on())) {
+        int f = (o->core >= 0 && o->core < NCORE && o->core != c && core_allowed(o, o->core) && !g_core_owner[o->core]) ? o->core : -1;
+        for (int i = 0; f < 0 && i < NCORE; i++)
+            if (i != c && core_allowed(o, i) && !g_core_owner[i]) f = i;
+        if (f >= 0) {
+            __atomic_store_n(&o->cur_core, f, __ATOMIC_RELEASE);
+            g_core_owner[f] = o;
+            g_core_owner[c] = NULL;
+            core_grant(c);
+            if (has_waiter && g_core_owner[c] && g_core_migrations++ < 8)
+                fprintf(stderr, "[threads] thread %#x moved from core %d to idle core %d for thread %#x (priority %d, mask %#llx)\n",
+                        o->handle, c, f, g_core_owner[c]->handle, g_core_owner[c]->prio, (unsigned long long)g_core_owner[c]->mask);
+            return;
+        }
+    }
+#ifdef GAME_BOTW
+    uint64_t now = now_ns();
+    thr_t *b = NULL; int bpri = 0, bst = 0;
+    for (thr_t *w = g_core_wait; w; w = w->cnext) {
+        if (!core_allowed(w, c) || !core_beats(w, o, now)) continue;
+        int st = starved(w, now), pr = eff_prio(w);
+        if (!b || st > bst || (st == bst && (pr < bpri || (pr == bpri && w->cseq < b->cseq)))) {
+            b = w; bpri = pr; bst = st;
+        }
+    }
+    if (b) {
+        if (core_kick(b)) {
+            if (b->park_mode == 2) { b->park_mode = 0; sched_unpark(b); }
+            else pthread_cond_signal(&b->cv);
+        }
+        return;
+    }
+    if (!allowed) {
+        __atomic_store_n(&o->preempt, 1, __ATOMIC_RELEASE);
+        if (async_preempt_on()) {
+            int send = 1;
+            if (kick_filter_on()) {
+                volatile uintptr_t *slot = __atomic_load_n(&o->hle_slot, __ATOMIC_ACQUIRE);
+                uint64_t sent = __atomic_load_n(&o->ap_sig_ns, __ATOMIC_ACQUIRE);
+                if (slot && !*slot) { g_kick_skip_host++; send = 0; }
+                else if (sent && now - sent < KICK_PENDING_NS) { g_kick_skip_pending++; send = 0; }
+            }
+            if (send) {
+                __atomic_store_n(&o->ap_sig_ns, now, __ATOMIC_RELEASE);
+                if (!pthread_kill(o->pt, SIGUSR2)) g_preempt_kicks++;
+                else __atomic_store_n(&o->ap_sig_ns, 0, __ATOMIC_RELEASE);
+            }
+        }
+    }
+#else
+    int ap = totk_ap_on(), op = ap ? eff_prio(o) : o->prio;
+    thr_t *b = NULL; int bpri = 0;
+    for (thr_t *w = g_core_wait; w; w = w->cnext) {
+        if (!core_allowed(w, c)) continue;
+        int pr = ap ? eff_prio(w) : w->prio;
+        if (pr >= op) continue;
+        if (!b || pr < bpri || (pr == bpri && w->cseq < b->cseq)) { b = w; bpri = pr; }
+    }
+    if (b) {
+        int kick = totk_kick(b) && ap;
+        if (kick) {
+            if (b->park_mode == 2) { b->park_mode = 0; sched_unpark(b); }
+            else pthread_cond_signal(&b->cv);
+        }
+        return;
+    }
+    if (!allowed) {
+        __atomic_store_n(&o->preempt, 1, __ATOMIC_RELEASE);
+        if (ap) {
+            volatile uintptr_t *slot = __atomic_load_n(&o->hle_slot, __ATOMIC_ACQUIRE);
+            if (slot && !*slot) g_ap_skip_host++;
+            else if (slot && o->tlr16 && o->tlr16[0x100 / 2]) { o->tlr16[0x102 / 2] = 1; g_ap_skip_disabled++; }
+            else {
+                uint64_t now = now_ns();
+                if (o->ap_sig_ns && now - o->ap_sig_ns < AP_RESIGNAL_NS) g_ap_skip_recent++;
+                else if (!pthread_kill(o->pt, SIGUSR2)) { g_ap_kicks++; o->ap_sig_ns = now; }
+            }
+        }
+    }
+#endif
+}
 /* Re-evaluate the owner of guest mutex `addr` after a lock waiter attaches (0x1A or lock_acquire_for)
    or changes priority (0x0D): refreshes g_core_wait_prio with eff_prio, grants a free/migrated core if
-   the owner is queued, or kicks running owners it now outranks. Holding G. */
+   the owner is queued, or re-evaluates/preempts the owner if it currently holds a core. Holding G. */
 static void pi_recheck_owner(uint64_t addr) {
     if (!addr || !cores_enabled()) return;
     uint32_t owner_h = __atomic_load_n((const uint32_t *)(uintptr_t)addr, __ATOMIC_RELAXED) & ~WAITERS_BIT;
     if (!owner_h) return;
     for (thr_t *o = g_core_wait; o; o = o->cnext) {
         if (o->handle == owner_h) { core_waiter_recheck(o); return; }
+    }
+    thr_t *me = me_or_null();
+    for (int c = 0; c < NCORE; c++) {
+        thr_t *o = g_core_owner[c];
+        if (o && o->handle == owner_h) {
+            if (o != me || (o->tlr16 && o->tlr16[0x100 / 2])) core_owner_recheck(o);
+            break;
+        }
     }
     if (g_core_wait) core_wait_prio_refresh();
 }
@@ -8434,8 +8558,13 @@ static uint64_t yield_backoff_ns(uint64_t run_ns) {
 #ifdef SCHED_OPT_SUPPORTED
 static int yield_backoff_active(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("TOTK_YIELD_BACKOFF"); on = e && *e && (strcmp(e, "on") == 0 || atoll(e) > 0); }
-    return on;
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (__builtin_expect(v < 0, 0)) {
+        const char *e = getenv("TOTK_YIELD_BACKOFF");
+        v = e && *e && (strcmp(e, "on") == 0 || atoll(e) > 0);
+        __atomic_store_n(&on, v, __ATOMIC_RELAXED);
+    }
+    return v;
 }
 #endif
 
@@ -8643,6 +8772,14 @@ int svc_thread(int num, uint64_t *regs) {
             __atomic_store_n(&t->prio, (int)regs[1], __ATOMIC_RELAXED);
             if (t->cqueued) core_waiter_recheck(t);
             if (t->wkind == 1 && t->waddr) pi_recheck_owner(t->waddr);
+            thr_t *me = me_or_null();
+            if (me && me->cur_core >= 0 && !(me->tlr16 && me->tlr16[0x100 / 2]) && core_owner_beaten(me)) {
+                regs[0] = 0;
+                core_put(me);
+                core_take_and_unlock(me, &wb, prev_wb);
+                return 1;
+            }
+            if (t->cur_core >= 0) core_owner_recheck(t);
         }
         regs[0] = t ? 0 : R_BAD_HANDLE;
         g_wb_cur = prev_wb;
@@ -8691,7 +8828,8 @@ int svc_thread(int num, uint64_t *regs) {
                  if (!r) { t->core = c; t->mask = m;
 #ifdef SCHED_OPT_SUPPORTED
                            if (t->cqueued) core_waiter_recheck(t);
-                           if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); regs[0] = 0; core_take_and_unlock(t, &wb, prev_wb); return 1; }
+                           else if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); regs[0] = 0; core_take_and_unlock(t, &wb, prev_wb); return 1; }
+                           else if (t->cur_core >= 0) core_owner_recheck(t);
 #else
                            if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); core_take(t); }
 #endif
@@ -8707,7 +8845,8 @@ int svc_thread(int num, uint64_t *regs) {
         if (t) { int c = (int)regs[1]; if (c >= 0) t->core = c; else if (c == -1) t->core = 0; if (regs[2]) t->mask = regs[2];
 #ifdef SCHED_OPT_SUPPORTED
                  if (t->cqueued) core_waiter_recheck(t);
-                 if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); regs[0] = 0; core_take_and_unlock(t, &wb, prev_wb); return 1; }
+                 else if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); regs[0] = 0; core_take_and_unlock(t, &wb, prev_wb); return 1; }
+                 else if (t->cur_core >= 0) core_owner_recheck(t);
 #else
                  if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); core_take(t); }
 #endif

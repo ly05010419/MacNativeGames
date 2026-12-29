@@ -1173,6 +1173,266 @@ static void run_regression_r6_p2_and_modes(void) {
     ksvc(0x35, s4);
     need(s4[0] == R_BAD_STATE, "R6b SignalToAddress mismatch must return R_BAD_STATE");
 }
+
+/* R8 (PR #2680 R1 P1-1): Running core owner lowers priority (0x0D SetThreadPriority) while a higher-priority
+   waiter is parked on that core (external demotion, self-demotion without subsequent SVCs, and PI loss when
+   a blocked lock waiter lowers priority). */
+static struct {
+    _Atomic int holder_up;
+    _Atomic int go;
+    _Atomic int stop;
+    _Atomic int abort_spin;
+    _Atomic int waiter_ran;
+    _Atomic int ran_before_ret;
+    uint32_t mu;
+    _Atomic int owner_locked;
+    _Atomic int lock_waiter_done;
+} r8;
+
+static void r8_svc_holder(void *arg) {
+    (void)arg;
+    atomic_store_explicit(&r8.holder_up, 1, memory_order_release);
+    while (!atomic_load_explicit(&r8.stop, memory_order_acquire)) (void)cur_vcore();
+}
+static void r8_self_demote_holder(void *arg) {
+    (void)arg;
+    atomic_store_explicit(&r8.holder_up, 1, memory_order_release);
+    while (!atomic_load_explicit(&r8.go, memory_order_acquire)) __asm__ volatile("yield");
+    uint64_t p[31] = {H_CUR_THREAD, 55};
+    ksvc(0x0D, p);
+    need(p[0] == 0, "R8b self SetThreadPriority failed");
+    atomic_store_explicit(&r8.ran_before_ret, atomic_load_explicit(&r8.waiter_ran, memory_order_acquire), memory_order_release);
+    /* Pure user-mode wait (no SVCs): waiter MUST already have taken core 1 during 0x0D. */
+    while (!atomic_load_explicit(&r8.waiter_ran, memory_order_acquire) &&
+           !atomic_load_explicit(&r8.abort_spin, memory_order_acquire)) {
+        __asm__ volatile("yield");
+    }
+}
+static void r8_pi_holder(void *arg) {
+    (void)arg;
+    uint32_t tag = runtime_thread_current_handle();
+    guest_mutex_lock(&r8.mu, tag);
+    atomic_store_explicit(&r8.owner_locked, 1, memory_order_release);
+    while (!atomic_load_explicit(&r8.stop, memory_order_acquire)) (void)cur_vcore();
+    guest_mutex_unlock(&r8.mu, tag);
+}
+static void r8_pi_lock_waiter(void *arg) {
+    (void)arg;
+    uint32_t tag = runtime_thread_current_handle();
+    guest_mutex_lock(&r8.mu, tag);
+    guest_mutex_unlock(&r8.mu, tag);
+    atomic_store_explicit(&r8.lock_waiter_done, 1, memory_order_release);
+}
+static void r8_core_waiter(void *arg) {
+    (void)arg;
+    need(cur_vcore() == 1, "R8 waiter expected core 1");
+    atomic_store_explicit(&r8.waiter_ran, 1, memory_order_release);
+}
+
+static int wait_flag_300ms(_Atomic int *flag) {
+    for (int i = 0; i < 3000; i++) {
+        if (atomic_load_explicit(flag, memory_order_acquire)) return 1;
+        usleep(100);
+    }
+    return atomic_load_explicit(flag, memory_order_acquire) != 0;
+}
+
+static void run_regression_r8_subcases(int test_pi) {
+    /* 8a: External SetThreadPriority lowers running core-1 owner 44 -> 55 while prio-48 waiter is parked on core 1. */
+    memset(&r8, 0, sizeof r8);
+    gthread_t th, tw;
+    gthread_spawn(&th, r8_svc_holder, NULL, 44, 1, 1ull << 1);
+    need(wait_flag_300ms(&r8.holder_up), "R8a holder_up timeout");
+    gthread_spawn(&tw, r8_core_waiter, NULL, 48, 1, 1ull << 1);
+    wait_until_cqueued(tw.handle, 2);
+    uint64_t p[31] = {th.handle, 55};
+    ksvc(0x0D, p);
+    need(p[0] == 0, "R8a SetThreadPriority failed");
+    int ok = wait_flag_300ms(&r8.waiter_ran);
+    atomic_store_explicit(&r8.stop, 1, memory_order_release);
+    need(ok, "R8a core-1 waiter starved after running owner lowered priority 44->55");
+    gthread_join(&tw);
+    gthread_join(&th);
+
+    /* 8b: Self SetThreadPriority(H_CUR_THREAD, 55) on core-1 owner followed by pure user-mode spin (no further SVCs). */
+    memset(&r8, 0, sizeof r8);
+    gthread_spawn(&th, r8_self_demote_holder, NULL, 44, 1, 1ull << 1);
+    need(wait_flag_300ms(&r8.holder_up), "R8b holder_up timeout");
+    gthread_spawn(&tw, r8_core_waiter, NULL, 48, 1, 1ull << 1);
+    wait_until_cqueued(tw.handle, 2);
+    atomic_store_explicit(&r8.go, 1, memory_order_release);
+    ok = wait_flag_300ms(&r8.waiter_ran);
+    if (!ok) atomic_store_explicit(&r8.abort_spin, 1, memory_order_release);
+    need(ok, "R8b core-1 waiter deadlocked after owner self-lowered priority 44->55");
+    gthread_join(&tw);
+    gthread_join(&th);
+    need(atomic_load(&r8.ran_before_ret) == 1, "R8b self-demoted owner returned from 0x0D before higher-prio waiter ran");
+
+    if (!test_pi) return;
+    /* 8c: PI drop on running core-1 owner (raw prio 52, boosted to 30 by lock waiter) when lock waiter lowers 30 -> 55. */
+    memset(&r8, 0, sizeof r8);
+    gthread_t to, tlk;
+    gthread_spawn(&to, r8_pi_holder, NULL, 52, 1, 1ull << 1);
+    need(wait_flag_300ms(&r8.owner_locked), "R8c owner_locked timeout");
+    gthread_spawn(&tlk, r8_pi_lock_waiter, NULL, 30, 2, 1ull << 2);
+    wait_until_wkind(tlk.handle, 1, -1);
+    gthread_spawn(&tw, r8_core_waiter, NULL, 44, 1, 1ull << 1);
+    wait_until_cqueued(tw.handle, 2);
+    uint64_t pd[31] = {tlk.handle, 55};
+    ksvc(0x0D, pd);
+    need(pd[0] == 0, "R8c SetThreadPriority on lock waiter failed");
+    ok = wait_flag_300ms(&r8.waiter_ran);
+    atomic_store_explicit(&r8.stop, 1, memory_order_release);
+    need(ok, "R8c core-1 waiter starved after running owner lost PI boost via 0x0D");
+    gthread_join(&tw);
+    gthread_join(&to);
+    gthread_join(&tlk);
+    need(atomic_load(&r8.lock_waiter_done) == 1, "R8c lock waiter did not complete");
+}
+
+static void run_regression_r8_owner_prio_drop(void) {
+    run_regression_r8_subcases(1);
+#ifndef GAME_BOTW
+    /* Also verify the iOS / TOTK_ASYNC_PREEMPT=0 non-AP raw-priority path on 8a and 8b. */
+    pthread_mutex_lock(&G);
+    int saved_ap = totk_ap_on();
+    g_totk_ap = 0;
+    pthread_mutex_unlock(&G);
+    run_regression_r8_subcases(0);
+    pthread_mutex_lock(&G);
+    g_totk_ap = saved_ap;
+    pthread_mutex_unlock(&G);
+#endif
+}
+
+/* R9 (PR #2680 R1 P1-2): Running core owner changes affinity mask (0x0F SetThreadCoreMask), freeing its core
+   for blocked waiters via migration to an idle core (self and external, respecting waiter priority over LIFO
+   queue order) or preemption off a disallowed core when t != cur(). */
+static struct {
+    _Atomic int holder_up;
+    _Atomic int busy2_up;
+    _Atomic int go;
+    _Atomic int stop;
+    _Atomic int stop_busy2;
+    _Atomic int abort_spin;
+    _Atomic int waiter_ran;
+    _Atomic int order_seq;
+    _Atomic int hi_order;
+    _Atomic int lo_order;
+    _Atomic int holder_after_core;
+} r9;
+
+static void r9_self_expand_holder(void *arg) {
+    (void)arg;
+    atomic_store_explicit(&r9.holder_up, 1, memory_order_release);
+    while (!atomic_load_explicit(&r9.go, memory_order_acquire)) __asm__ volatile("yield");
+    uint64_t m[31] = {H_CUR_THREAD, 2, (1ull << 1) | (1ull << 2)};
+    ksvc(0x0F, m);
+    need(m[0] == 0, "R9a self SetThreadCoreMask failed");
+    /* Pure user-mode spin (no SVCs): waiter pinned to core 1 MUST run concurrently while we now own core 2! */
+    while (!atomic_load_explicit(&r9.waiter_ran, memory_order_acquire) &&
+           !atomic_load_explicit(&r9.abort_spin, memory_order_acquire)) {
+        __asm__ volatile("yield");
+    }
+    atomic_store_explicit(&r9.holder_after_core, cur_vcore(), memory_order_release);
+}
+static void r9_pure_spin_holder(void *arg) {
+    (void)arg;
+    atomic_store_explicit(&r9.holder_up, 1, memory_order_release);
+    while (!atomic_load_explicit(&r9.stop, memory_order_acquire)) __asm__ volatile("yield");
+    atomic_store_explicit(&r9.holder_after_core, cur_vcore(), memory_order_release);
+}
+static void r9_svc_holder(void *arg) {
+    (void)arg;
+    atomic_store_explicit(&r9.holder_up, 1, memory_order_release);
+    while (!atomic_load_explicit(&r9.stop, memory_order_acquire)) (void)cur_vcore();
+    atomic_store_explicit(&r9.holder_after_core, cur_vcore(), memory_order_release);
+}
+static void r9_busy_core2(void *arg) {
+    (void)arg;
+    atomic_store_explicit(&r9.busy2_up, 1, memory_order_release);
+    while (!atomic_load_explicit(&r9.stop_busy2, memory_order_acquire)) (void)cur_vcore();
+}
+static void r9_waiter_one(void *arg) {
+    (void)arg;
+    need(cur_vcore() == 1, "R9 waiter expected core 1");
+    atomic_store_explicit(&r9.waiter_ran, 1, memory_order_release);
+}
+static void r9_waiter_hi(void *arg) {
+    (void)arg;
+    need(cur_vcore() == 1, "R9b hi waiter expected core 1");
+    int ord = atomic_fetch_add_explicit(&r9.order_seq, 1, memory_order_acq_rel) + 1;
+    atomic_store_explicit(&r9.hi_order, ord, memory_order_release);
+}
+static void r9_waiter_lo(void *arg) {
+    (void)arg;
+    need(cur_vcore() == 1, "R9b lo waiter expected core 1");
+    int ord = atomic_fetch_add_explicit(&r9.order_seq, 1, memory_order_acq_rel) + 1;
+    atomic_store_explicit(&r9.lo_order, ord, memory_order_release);
+    atomic_store_explicit(&r9.waiter_ran, 1, memory_order_release);
+}
+
+static void run_regression_r9_owner_mask_change(void) {
+    /* 9a: Running prio-30 owner on core 1 expands its own mask {1} -> {1, 2} while prio-44 waiter is parked on core 1
+       and core 2 is idle, then spins in user mode waiting for the core-1 waiter. */
+    memset(&r9, 0, sizeof r9);
+    gthread_t th, tw;
+    gthread_spawn(&th, r9_self_expand_holder, NULL, 30, 1, 1ull << 1);
+    need(wait_flag_300ms(&r9.holder_up), "R9a holder_up timeout");
+    gthread_spawn(&tw, r9_waiter_one, NULL, 44, 1, 1ull << 1);
+    wait_until_cqueued(tw.handle, 2);
+    atomic_store_explicit(&r9.go, 1, memory_order_release);
+    int ok = wait_flag_300ms(&r9.waiter_ran);
+    if (!ok) atomic_store_explicit(&r9.abort_spin, 1, memory_order_release);
+    need(ok, "R9a core-1 waiter deadlocked after owner expanded mask {1}->{1,2} with core 2 idle");
+    gthread_join(&tw);
+    gthread_join(&th);
+    need(atomic_load(&r9.holder_after_core) == 2, "R9a migrated owner expected virtual core 2");
+
+    /* 9b: External SetThreadCoreMask expands pure-spinning prio-30 owner {1} -> {1, 2} while TWO waiters
+       (tw_hi prio 44 queued first, tw_lo prio 52 at LIFO head of g_core_wait) wait on core 1 -> tw_hi runs first! */
+    memset(&r9, 0, sizeof r9);
+    gthread_t tw_hi, tw_lo;
+    gthread_spawn(&th, r9_pure_spin_holder, NULL, 30, 1, 1ull << 1);
+    need(wait_flag_300ms(&r9.holder_up), "R9b holder_up timeout");
+    gthread_spawn(&tw_hi, r9_waiter_hi, NULL, 44, 1, 1ull << 1);
+    wait_until_cqueued(tw_hi.handle, 2);
+    gthread_spawn(&tw_lo, r9_waiter_lo, NULL, 52, 1, 1ull << 1);
+    wait_until_cqueued(tw_lo.handle, 2);
+    uint64_t m[31] = {th.handle, 2, (1ull << 1) | (1ull << 2)};
+    ksvc(0x0F, m);
+    need(m[0] == 0, "R9b external SetThreadCoreMask failed");
+    ok = wait_flag_300ms(&r9.waiter_ran);
+    atomic_store_explicit(&r9.stop, 1, memory_order_release);
+    need(ok, "R9b core-1 waiters starved after external owner mask expansion {1}->{1,2}");
+    gthread_join(&tw_hi);
+    gthread_join(&tw_lo);
+    gthread_join(&th);
+    need(atomic_load(&r9.hi_order) == 1 && atomic_load(&r9.lo_order) == 2, "R9b migrated core did not wake highest-prio waiter first");
+    need(atomic_load(&r9.holder_after_core) == 2, "R9b externally migrated owner expected virtual core 2");
+
+    /* 9c: External SetThreadCoreMask moves running owner (t != cur()) to disjoint mask {2} while core 2 is busy,
+       releasing core 1 to lower-priority waiter tw! */
+    memset(&r9, 0, sizeof r9);
+    gthread_t tb2;
+    gthread_spawn(&tb2, r9_busy_core2, NULL, 30, 2, 1ull << 2);
+    need(wait_flag_300ms(&r9.busy2_up), "R9c busy2_up timeout");
+    gthread_spawn(&th, r9_svc_holder, NULL, 30, 1, 1ull << 1);
+    need(wait_flag_300ms(&r9.holder_up), "R9c holder_up timeout");
+    gthread_spawn(&tw, r9_waiter_one, NULL, 50, 1, 1ull << 1);
+    wait_until_cqueued(tw.handle, 2);
+    uint64_t md[31] = {th.handle, 2, 1ull << 2};
+    ksvc(0x0F, md);
+    need(md[0] == 0, "R9c external disjoint SetThreadCoreMask failed");
+    ok = wait_flag_300ms(&r9.waiter_ran);
+    atomic_store_explicit(&r9.stop_busy2, 1, memory_order_release);
+    atomic_store_explicit(&r9.stop, 1, memory_order_release);
+    need(ok, "R9c core-1 waiter starved after external SetThreadCoreMask disallowed core 1 on t != cur()");
+    gthread_join(&tw);
+    gthread_join(&tb2);
+    gthread_join(&th);
+    need(atomic_load(&r9.holder_after_core) == 2, "R9c owner expected virtual core 2 after vacating disallowed core 1");
+}
 #endif
 
 /* ============================================================================
@@ -1215,7 +1475,7 @@ static void run_phase5(int opt) {
     ksvc(0x25, r); need(r[0] == 0 && r[1] != 0, "GetThreadId(H_CUR_THREAD) mismatch");
 
 #ifdef SCHED_OPT_SUPPORTED
-    /* Run all deterministic regressions R1..R7 when opt == 1 */
+    /* Run all deterministic regressions R1..R9 when opt == 1 */
     if (opt) {
         run_regression_r1_p0_1();
         run_regression_r2_p0_2();
@@ -1224,6 +1484,8 @@ static void run_phase5(int opt) {
         run_regression_r5_overflow_64();
         run_regression_r6_p2_and_modes();
         run_regression_r7_botw_mode3_unqueue();
+        run_regression_r8_owner_prio_drop();
+        run_regression_r9_owner_mask_change();
     }
 #else
     (void)opt;
