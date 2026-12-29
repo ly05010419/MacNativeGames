@@ -3880,8 +3880,8 @@ def check_dlc(paths, expected):
 def dlc_pack_valid(folder, pin):
     try:
         report = json.loads((folder / 'index.json').read_text())
-        return (report.get('status') == 'pass' and report['romfs_sha256'] == pin['sha256'] and (folder / 'runtime-index.bin').is_file()
-                and (folder / 'romfs.bin').stat().st_size == pin['size'])
+        return (isinstance(report, dict) and report.get('status') == 'pass' and report['romfs_sha256'] == pin['sha256']
+                and (folder / 'runtime-index.bin').is_file() and (folder / 'romfs.bin').stat().st_size == pin['size'])
     except (OSError, ValueError, KeyError):
         return False
 

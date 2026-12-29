@@ -264,11 +264,12 @@ class Bw2ShaderUpdate(unittest.TestCase):
             # Missing Upgrade Pack (aoc/3) must be caught before entering translation
             missing_reason = su.can_translate(app, 'bw2', tree)
             self.assertIn('aoc/3', missing_reason)
-            # Invalid aoc/3 (failed/unverified report) must also be rejected
+            # Invalid aoc/3 (failed/unverified report or non-object JSON like null / []) must also be rejected cleanly
             aoc3 = tree / 'extracted/bw2/aoc/3'
             aoc3.mkdir(parents=True)
-            (aoc3 / 'index.json').write_text(json.dumps({'status': 'fail', 'romfs_sha256': 'wrong'}))
-            self.assertIn('aoc/3', su.can_translate(app, 'bw2', tree))
+            for bad in (json.dumps({'status': 'fail', 'romfs_sha256': 'wrong'}), 'null', '[]'):
+                (aoc3 / 'index.json').write_text(bad)
+                self.assertIn('aoc/3', su.can_translate(app, 'bw2', tree))
             # Verified aoc/3 passes dlc_pack_valid and allows translation
             fake_pin = {'title_id': 'test-upgrade', 'size': 4, 'sha256': 'abcd' * 16, 'required': True}
             (aoc3 / 'index.json').write_text(json.dumps({'status': 'pass', 'romfs_sha256': fake_pin['sha256']}))
