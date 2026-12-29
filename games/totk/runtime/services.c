@@ -49,6 +49,9 @@ static uint64_t alias_size(void){if(!alias_len)alias_len=alias_requested();retur
 static int dram_8gb(void){
 #if TARGET_OS_IPHONE
  return 0;
+#elif defined(GAME_NS2)
+ (void)runtime_texture_pack_active();   /* freeze choice before guest memory is reserved; NS2 already uses a 10 GiB pool */
+ return 0;
 #else
  static int v=-1;if(v<0){const char *e=getenv("TOTK_DRAM_8GB");v=e?(*e&&strcmp(e,"0")):runtime_texture_pack_active();
   if(!v&&runtime_texture_pack_active())runtime_fail("texture pack requires the 8 GB layout; remove TOTK_DRAM_8GB=0");}return v;
@@ -109,7 +112,7 @@ static uint8_t user_exception_context[0x1000] __attribute__((aligned(0x1000)));
 #else
 #define APP_POOL_DEFAULT (dram_8gb()?0x1b3400000ULL:0xcd500000ULL)
 #endif
-#ifdef TOTK_GAME_V143   /* mods: the constant the game keeps for its resources grows, and the pool with it */
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)   /* mods: the constant the game keeps for its resources grows, and the pool with it */
 #include "resource_memory.h"
 #define RESOURCE_EXTRA resource_memory_extra()
 #else

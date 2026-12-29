@@ -103,6 +103,8 @@
 /* Other picture shapes on the Mac: the settings panel (key 1, frontend.m) picks 16:9 (the game's own), 16:10, 21:9 or
    32:9, and the window takes that shape (user 2026-10-25; fitting the window's own shape was dropped then).
    TOTK_ASPECT=<w>:<h>, <w>x<h> or a ratio (2.39, 3440x1440) starts on that ratio, which the panel then also offers.
+   With ASPECT_AUTO_MAC (Tears of the Kingdom 1.2.1, 1.4.3 and Nintendo Switch 2 Edition) the panel also offers Auto: the
+   screen's shape in full screen, 16:9 in a window (runtime_aspect_fullscreen; PR #2280 by @oxyp1e). The start stays 16:9.
    iPhone / iPad: always the screen's shape (no panel; TOTK_ASPECT=0 keeps 16:9), see the TARGET_OS_IPHONE part of
    aspect_install.
    Not a stretched picture: the camera's projection takes the other aspect ratio, so more of the world is seen at the
@@ -165,15 +167,22 @@ static float g_aspect_wide;               /* key 4's wide step: TOTK_ASPECT's ra
 static float g_aspect_wide;               /* the ratio of the wide step: the panel's pick, TOTK_ASPECT's, or 21:9 */
 #endif
 static int g_aspect_named;                /* TOTK_ASPECT gave it */
+static float g_aspect_start;              /* immutable startup TOTK_ASPECT ratio (0 without it) */
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
 static atomic_int g_aspect_step;          /* key 4: ASPECT_STEP_GAME, _FIT or _WIDE (aspect_math.h) */
 static _Atomic(uint32_t) g_aspect_view;   /* the window's width / height (frontend.m), float bits */
 #else
-static atomic_int g_aspect_step;          /* ASPECT_STEP_GAME or _WIDE (the Mac), _FIT (the phone: the screen's shape) */
+static atomic_int g_aspect_step;          /* ASPECT_STEP_GAME or _WIDE, _FIT (the phone: the screen's shape; the Mac: Auto or fit) */
 static _Atomic(uint32_t) g_aspect_view;   /* the drawable's width / height (frontend.m, frontend_ios.m), float bits */
 #if defined(GAME_ALC)
 #else
 static atomic_int g_aspect_fit_wanted;    /* Mac: 自适应窗口分辨率 on (settings_game.h); may come before the stubs are in */
+#ifdef ASPECT_AUTO_MAC
+#if !TARGET_OS_IPHONE
+static atomic_int g_aspect_full;          /* Mac: the window is in full screen (frontend.m); Auto follows the screen only then */
+#endif
+static atomic_int g_aspect_vr_hold;       /* VR set the slot (runtime_aspect_vr): Auto's screen changes leave it alone */
+#endif
 #endif
 #endif
 #endif
@@ -359,12 +368,15 @@ static const char *aspect_step_name(int step) {
 float runtime_aspect_ratio(void) {
     if (!g_aspect_slot) return 0;
     int step = atomic_load(&g_aspect_step);
+#if defined(ASPECT_AUTO_MAC) && !TARGET_OS_IPHONE
+    if (step == ASPECT_STEP_FIT) { float a = runtime_aspect_now(); return a ? a : (float)ASPECT_GAME; }   /* Auto: the ratio it took */
+#endif
     return step == ASPECT_STEP_WIDE ? g_aspect_wide : step == ASPECT_STEP_FIT ? aspect_bits_float(atomic_load(&g_aspect_view)) : (float)ASPECT_GAME;
 #endif
 }
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
 #else
-float runtime_aspect_start(void) { return g_aspect_named ? g_aspect_wide : 0; }   /* TOTK_ASPECT's ratio, 0 without it */
+float runtime_aspect_start(void) { return g_aspect_start; }   /* immutable startup TOTK_ASPECT ratio, 0 without it */
 #endif
 
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
@@ -386,7 +398,11 @@ static inline void runtime_aspect_changed(float a) { (void)a; }
 #endif
 static void aspect_apply(void) {
     if (!g_aspect_slot) return;
-    double want = aspect_step_ratio(atomic_load(&g_aspect_step), aspect_bits_float(atomic_load(&g_aspect_view)), g_aspect_wide);
+    double view = aspect_bits_float(atomic_load(&g_aspect_view));
+#if defined(ASPECT_AUTO_MAC) && !TARGET_OS_IPHONE
+    if (!atomic_load(&g_aspect_full)) view = 0;   /* Auto in a window: the game's 16:9 (the window keeps its own shape) */
+#endif
+    double want = aspect_step_ratio(atomic_load(&g_aspect_step), view, g_aspect_wide);
     float a = aspect_effective(want), k = g_aspect_vert ? aspect_vert_factor(a) : 0;
     uint32_t old = atomic_exchange(g_aspect_slot, aspect_float_bits(a));
     if (g_aspect_vert) atomic_store(g_aspect_vert, aspect_float_bits(k));
@@ -412,7 +428,11 @@ static void aspect_apply(void) {
 void runtime_aspect_view(double w, double h) {
     if (!(w > 0 && h > 0)) return;
     atomic_store(&g_aspect_view, aspect_float_bits((float)(w / h)));
+#ifdef ASPECT_AUTO_MAC
+    if (atomic_load(&g_aspect_step) == ASPECT_STEP_FIT && !atomic_load(&g_aspect_vr_hold)) aspect_apply();
+#else
     if (atomic_load(&g_aspect_step) == ASPECT_STEP_FIT) aspect_apply();
+#endif
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
 }
 
@@ -448,6 +468,9 @@ int runtime_aspect_fit(int on) {
    gives the panel's choice back. Needs the Vert+ stubs, which VR turns on (game_patches_v143.c). 0 without them. */
 int runtime_aspect_vr(float a, float k) {
     if (!g_aspect_slot || !g_aspect_vert) return 0;
+#ifdef ASPECT_AUTO_MAC
+    atomic_store(&g_aspect_vr_hold, a > 0);
+#endif
     if (!(a > 0)) { aspect_apply(); return 1; }
     atomic_store(g_aspect_slot, aspect_float_bits(a));
     atomic_store(g_aspect_vert, aspect_float_bits(k));
@@ -456,6 +479,35 @@ int runtime_aspect_vr(float a, float k) {
     return 1;
 #endif
 }
+
+#if !defined(GAME_ALC) && defined(ASPECT_AUTO_MAC)
+/* Auto on the Mac (PR #2280 by @oxyp1e): in full screen the camera takes the screen's shape, so a MacBook's 16:10 area
+   below the camera housing is filled (3024x1898 or so: 1.6) and a 16:9 display stays the game's own 16:9; in a window
+   it is the game's 16:9 (the window keeps its own shape, with bars where it is not 16:9). A choice, not the start: that
+   is 16:9 (markers that follow objects in the world are not moved yet at other ratios). frontend.m reports full screen (windowDidEnter/ExitFullScreen and each
+   drawable change); the settings panel's Auto choice, saved as "auto" in graphics-aspect.txt, comes back to it. */
+void runtime_aspect_fullscreen(int on) {
+#if TARGET_OS_IPHONE
+    (void)on;
+#else
+    if (atomic_exchange(&g_aspect_full, on != 0) != (on != 0) && atomic_load(&g_aspect_step) == ASPECT_STEP_FIT &&
+        !atomic_load(&g_aspect_vr_hold)) aspect_apply();
+#endif
+}
+int runtime_aspect_set_auto(void) {
+#if TARGET_OS_IPHONE
+    return 0;
+#else
+    if (!g_aspect_slot) return 0;
+    atomic_store(&g_aspect_step, ASPECT_STEP_FIT);
+    aspect_apply();
+    fprintf(stderr, "[totk] aspect: auto (the screen's shape in full screen)\n");
+    return 1;
+#endif
+}
+int runtime_aspect_auto(void) { return !TARGET_OS_IPHONE && g_aspect_slot && atomic_load(&g_aspect_step) == ASPECT_STEP_FIT; }
+int runtime_aspect_auto_available(void) { return !TARGET_OS_IPHONE && g_aspect_slot != NULL; }
+#endif
 
 /* The settings panel: a ratio (0.5..8; within 1% of 16:9 the game's own). Returns 0 where it is not available (iPhone /
    iPad, other game versions) or the ratio is out of range. */
@@ -898,6 +950,7 @@ static inline void aspect_install(Module *m, const char *version, const uint64_t
     atomic_store(g_aspect_slot, 0);
     if (g_aspect_vert) atomic_store(g_aspect_vert, 0);
     g_aspect_named = req > 0;
+    g_aspect_start = req > 0 ? (float)req : 0;
     g_aspect_wide = req > 0 ? (float)req : (float)ASPECT_WIDE;
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
     int step = req > 0 ? ASPECT_STEP_WIDE : req == ASPECT_DISPLAY ? ASPECT_STEP_FIT : ASPECT_STEP_GAME;
@@ -910,13 +963,22 @@ static inline void aspect_install(Module *m, const char *version, const uint64_t
 #if defined(GAME_ALC)
     atomic_store(&g_aspect_step, req > 0 ? ASPECT_STEP_WIDE : ASPECT_STEP_GAME);
     aspect_apply();
-#else
-    atomic_store(&g_aspect_step, atomic_load(&g_aspect_fit_wanted) ? ASPECT_STEP_FIT : req > 0 ? ASPECT_STEP_WIDE : ASPECT_STEP_GAME);
-    aspect_apply();   /* FIT: the drawable frontend.m reported before main was loaded */
-#endif
     char start[48]; if (g_aspect_named) snprintf(start, sizeof start, "%.4f (TOTK_ASPECT)", g_aspect_wide); else snprintf(start, sizeof start, "16:9");
     fprintf(stderr, "[totk] %s aspect ratio: the settings panel picks 16:9 / 16:10 / 21:9 / 32:9, starts at %s; %u site(s), %s, stubs +%#llx\n",
             version, start, nsite,
+#elif defined(ASPECT_AUTO_MAC)
+    atomic_store(&g_aspect_step, req > 0 ? ASPECT_STEP_WIDE : ASPECT_STEP_GAME);
+    aspect_apply();
+    char start[48]; if (g_aspect_named) snprintf(start, sizeof start, "%.4f (TOTK_ASPECT)", g_aspect_wide); else snprintf(start, sizeof start, "16:9");
+    fprintf(stderr, "[totk] %s aspect ratio: the settings panel picks Auto / 16:9 / 16:10 / 21:9 / 32:9, starts at %s; %u site(s), %s, stubs +%#llx\n",
+            version, start, nsite,
+#else
+    atomic_store(&g_aspect_step, atomic_load(&g_aspect_fit_wanted) ? ASPECT_STEP_FIT : req > 0 ? ASPECT_STEP_WIDE : ASPECT_STEP_GAME);
+    aspect_apply();   /* FIT: the drawable frontend.m reported before main was loaded */
+    char start[48]; if (g_aspect_named) snprintf(start, sizeof start, "%.4f (TOTK_ASPECT)", g_aspect_wide); else snprintf(start, sizeof start, "16:9");
+    fprintf(stderr, "[totk] %s aspect ratio: the settings panel picks 16:9 / 16:10 / 21:9 / 32:9, starts at %s; %u site(s), %s, stubs +%#llx\n",
+            version, start, nsite,
+#endif
 #endif
             nvert ? "Vert+ below 16:9 (TOTK_ASPECT_VERT=1, experimental: some UI effects sit off)" : "vertical view kept below 16:9 (TOTK_ASPECT_VERT=1: Vert+, experimental)",
             (unsigned long long)stub_off);

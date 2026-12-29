@@ -1,7 +1,7 @@
 #pragma once
-#include "oot_pad_shapes.h"
+#include "playstation_pad_shapes.h"
 
-static void oot_playstation_key(CGContextRef ctx, CGRect cell, int input) {
+static void draw_playstation_key(CGContextRef ctx, CGRect cell, int input) {
     CGFloat cx = CGRectGetMidX(cell), cy = CGRectGetMidY(cell);
     CGFloat side = fmin(cell.size.width, cell.size.height);
     if (side <= 0) return;

@@ -6,6 +6,7 @@
 #include "world_survey.h"
 #include "game_version.h"
 #include <ctype.h>
+#include <errno.h>
 #include <limits.h>
 #include <mach/mach.h>
 #include "mach_vm_compat.h"
@@ -16,7 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#if defined(GAME_BOTW) || defined(GAME_NS2)   /* no survey: TOTK's offsets */
+#if defined(GAME_BOTW) || (defined(GAME_NS2) && !defined(GAME_TOTK2))   /* no survey: TOTK's offsets */
 /* Breath of the Wild 1.6.0: no frame-end hook (the survey sync object is never found, see runtime_survey_sync), so
    "survey pos" reads and "survey move" writes the player's position from the command thread. The pointer chains from
    main's data segment are the ones Bloom (Swiffy22) found for 1.6.0 (the botw-save-state tool uses them); the code is
@@ -184,26 +185,6 @@ int runtime_survey_command(const char *line) { (void)line; return 0; }
 #if defined(GAME_OOT)
 void runtime_player_init(Module *m) { (void)m; }   /* VR first person: TOTK only */
 uintptr_t runtime_player_pos_address(void) { return 0; }
-#elif defined(GAME_TOTK2)
-/* VR first person on the NS2 Edition: the Player actor as the bow trigger finds it (bow_state.h, the Edition's scene slot
-   main+0x3c28300 and scene +0x2b0, checked in game), his position at 1.4.3's +0x2b4 (game_version.h GAME_ACTOR_POS; the
-   Player's name +0x218 and flags +0x5ac are 1.4.3's too). Read on the VR thread once a second (totk_vr.m). */
-#include "bow_state.h"
-enum { TK2_ACTOR_POS = 0x2b4 };
-static uintptr_t tk2_player_main;
-static int tk2_player_read(uint64_t address, void *out, size_t size) {   /* fails instead of faulting on a bad address */
-    mach_vm_size_t got = 0;
-    return mach_vm_read_overwrite(mach_task_self(), address, size, (mach_vm_address_t)(uintptr_t)out, &got) == KERN_SUCCESS && got == size;
-}
-void runtime_player_init(Module *m) { if (!strcmp(m->name, "main")) tk2_player_main = (uintptr_t)m->base; }
-uintptr_t runtime_player_pos_address(void) {
-    static BowTotkCache cache;
-    const uint64_t actor = tk2_player_main ? bow_totk_player(tk2_player_main, TOTK2_SCENE_SLOT, TOTK2_SCENE, TOTK2_ACTOR_NAME, tk2_player_read, &cache) : 0;
-    float xyz[3];
-    if (!actor || !tk2_player_read(actor + TK2_ACTOR_POS, xyz, sizeof xyz)) return 0;
-    for (int i = 0; i < 3; i++) if (!isfinite(xyz[i]) || fabsf(xyz[i]) > 1e5f) return 0;
-    return (uintptr_t)(actor + TK2_ACTOR_POS);
-}
 #else
 void runtime_player_init(Module *m) {
 #ifdef GAME_BOTW160
@@ -227,8 +208,11 @@ static void (*survey_force)(void *, const float *, uint32_t);
 static _Atomic int survey_enabled;
 _Atomic int runtime_survey_pending;
 /* The frame-end sync, read by hle_nvn.c (built once for all versions): *(sys+[0]), then +[1] through one more pointer if
-   [1] >= 0. 1.4.3's frame controller (main+0x2db94c) first waits on *(*(sys+0x150)+0x78), found with TOTK_SURVEY_DEBUG. */
-#if defined(TOTK_GAME_V143)
+   [1] >= 0. 1.4.3's frame controller (main+0x2db94c) waits on *(*(sys+0x150)+0x78), found with TOTK_SURVEY_DEBUG;
+   NS2 1.4.3's frame-end (main+0x6ae034 / 0x6ae208) waits on *(*(sys+0x168)+0x78). */
+#if defined(GAME_TOTK2)
+const int32_t runtime_survey_sync[2] = {0x168, 0x78};
+#elif defined(TOTK_GAME_V143)
 const int32_t runtime_survey_sync[2] = {0x150, 0x78};
 #else
 const int32_t runtime_survey_sync[2] = {0x1d8, -1};
@@ -391,6 +375,7 @@ static void survey_debug_layout(uintptr_t module, uintptr_t scene) {
         }
     }
 }
+#if defined(GAME_TOTK)
 static uintptr_t player_actor(void) {
     uintptr_t module = read_ptr(survey_main + SCENE_SLOT);
     uintptr_t scene = module ? read_ptr(module + 0x1e8) : 0;
@@ -414,15 +399,60 @@ static uintptr_t player_actor(void) {
     }
     return 0;
 }
+#elif defined(GAME_TOTK2)
+/* NS2 Edition (1.4.3): Player actor via bow_state.h (scene slot main+0x3c28300, scene +0x2b0, name +0x218),
+   position at +0x2b4 (GAME_ACTOR_POS). Used by both survey ticks and VR first person (runtime_player_pos_address). */
+#include "bow_state.h"
+enum { TK2_ACTOR_POS = 0x2b4 };
+static int tk2_player_read(uint64_t address, void *out, size_t size) { return read_mem((uintptr_t)address, out, size); }
+static uintptr_t player_actor(void) {
+    static _Thread_local BowTotkCache cache;
+    uintptr_t module = read_ptr(survey_main + TOTK2_SCENE_SLOT);
+    uintptr_t scene = module ? read_ptr(module + TOTK2_SCENE) : 0;
+    survey_debug_layout(module, scene);
+    const uint64_t actor = survey_main ? bow_totk_player(survey_main, TOTK2_SCENE_SLOT, TOTK2_SCENE, TOTK2_ACTOR_NAME, tk2_player_read, &cache) : 0;
+    float xyz[3];
+    if (!actor || !read_mem((uintptr_t)actor + TK2_ACTOR_POS, xyz, sizeof xyz) || !valid_xyz(xyz)) return 0;
+    return (uintptr_t)actor;
+}
+/* Static fallback for the frame-end NVNsync* (main+0x3c17d10 -> +0x80 == *(sys+0x168) -> +0x78) when
+   nvnWindowSetPresentInterval is never called from the frame controller (e.g. locked 60 FPS on Apple Silicon). */
+uintptr_t runtime_survey_sync_address(void) {
+    uintptr_t gfx = survey_main ? read_ptr(survey_main + TOTK2_GRAPHICS_NVN_SLOT) : 0;
+    uintptr_t disp = gfx ? read_ptr(gfx + 0x80) : 0;
+    return disp ? read_ptr(disp + 0x78) : 0;
+}
+#else
+#error "world_survey.c: unexpected TOTK survey target"
+#endif
+/* The roots have fixed, normalized suffixes. Resolve the base first so the fallback is still an absolute,
+   normalized path when a user profile has not been created yet; existing roots also resolve symlinks. */
+static int profile_within_user_root(const char *target, const char *base, const char *suffix) {
+    char path[PATH_MAX], root[PATH_MAX];
+    if (!base || !base[0] || !realpath(base, root))
+        runtime_fail("survey cannot resolve user profile base");
+    int n = snprintf(path, sizeof path, "%s%s", !strcmp(root, "/") ? "" : root, suffix);
+    if (n < 0 || (size_t)n >= sizeof path) runtime_fail("survey user profile path too long");
+    if (!realpath(path, root)) {
+        if (errno != ENOENT) runtime_fail("survey cannot resolve user profile root");
+        strcpy(root, path);
+    }
+    size_t len = strlen(root);
+    return !strncmp(target, root, len) && (!target[len] || target[len] == '/');
+}
 void runtime_survey_init(Module *m) {
     const char *enabled = getenv("TOTK_SURVEY");
     if (!enabled || strcmp(enabled, "1")) return;
     const char *owner = getenv("TOTK_SLOT_OWNER"), *profile = getenv("TOTK_PROFILE_DIR");
-    char target[PATH_MAX], user[PATH_MAX];
-    if (!owner || !strcmp(owner, "user") || !profile || !realpath(profile, target) ||
-        (realpath("analysis/phase6-profile", user) && !strcmp(target, user)))
+    char target[PATH_MAX];
+    if (!owner || !owner[0] || !strcmp(owner, "user") || !profile || !realpath(profile, target))
         runtime_fail("TOTK_SURVEY requires an agent-owned session and a separate test profile");
-#if defined(TOTK_GAME_V143)
+    if (profile_within_user_root(target, getenv("HOME"), "/Library/Application Support/MacNativeGames/" GAME_FOLDER "/profile") ||
+        profile_within_user_root(target, ".", "/analysis/phase6-profile"))
+        runtime_fail("TOTK_SURVEY requires an agent-owned session and a separate test profile");
+#if defined(GAME_TOTK2)
+    const uint32_t expected[] = {0xd503237f, 0xa9bc7bfd, 0xa9015ff8, 0xa90257f6, 0xa9034ff4};   // NS2 1.4.3: pacibsp + 1.4.3 frame
+#elif defined(TOTK_GAME_V143)
     const uint32_t expected[] = {0xa9bc7bfd, 0xa9015ff8, 0xa90257f6, 0xa9034ff4};   // 1.4.3 inlines the physics call: larger frame
 #else
     const uint32_t expected[] = {0xa9bd7bfd, 0xf9000bf5, 0x910003fd, 0xa9024ff4};
@@ -536,6 +566,7 @@ static void clock_find(void) {
 }
 int runtime_survey_command(const char *line) {
     if (strncmp(line, "survey ", 7)) return 0;
+    if (!atomic_load(&survey_enabled)) { fprintf(stderr, "[survey] status=disabled\n"); return 1; }
     { float x, y;
       if (sscanf(line, "survey clockscan2 %f %f", &x, &y) == 2) { clock_scan(0, 0, 1, x, y); return 1; }
       if (!strncmp(line, "survey clockfind", 16)) { clock_find(); return 1; }   // the clock for route hours (about 6 s)

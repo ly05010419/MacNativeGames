@@ -1,6 +1,7 @@
 /* 1.4.3 has a new compiler and frame-controller layout. Every adapted game-code
    site below is checked before any write; older versions use game_patches.c. */
 #include "resource_memory.h"
+#define ASPECT_AUTO_MAC 1
 #include "aspect_patch.h"
 #include <time.h>
 #include "game_patches.h"

@@ -59,7 +59,7 @@ static int triggers_wanted(void) {
     if (strcmp(w, "on")) fprintf(stderr, "[triggers] dualsense-triggers.txt: not on or off; on\n");
     return triggerChoice = 1;
 }
-#if defined(GAME_BOTW190) || defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
+#if defined(GAME_BOTW190) || defined(GAME_BOTW2) || defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
 #define BOW_STATE_SUPPORTED 1
 #else
 #define BOW_STATE_SUPPORTED 0
@@ -71,22 +71,24 @@ static int bow_read(uint64_t address, void *out, size_t size) {   /* fails inste
     return mach_vm_read_overwrite(mach_task_self(), address, size, (mach_vm_address_t)(uintptr_t)out, &got) == KERN_SUCCESS && got == size;
 }
 #endif
-#if defined(TOTK_GAME_V143)
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
 static BowTotkCache bowPlayer;   /* the bow thread only: the Player actor, also for his moves */
 #endif
 static int bow_state_now(void) {   /* the bow thread only */
 #if defined(GAME_BOTW190)
     uint64_t main_base = (uintptr_t)runtime_module_base("main");
     return main_base ? bow_state_botw190(main_base, bow_read) : BOW_UNKNOWN;
+#elif defined(GAME_BOTW2)
+    uint64_t main_base = (uintptr_t)runtime_module_base("main");
+    return main_base ? bow_state_botw2(main_base, bow_read) : BOW_UNKNOWN;
 #elif defined(TOTK_GAME_V143)
     uint64_t main_base = (uintptr_t)runtime_module_base("main");
     if (!runtime_save_opened()) return BOW_UNKNOWN;   /* the title's start / continue menu has a Player too (player, 2026-12-14) */
     return main_base ? bow_state_totk143(main_base, GAME_ADDR(0x4663f08), GAME_ACTOR_NAME, bow_read, &bowPlayer) : BOW_UNKNOWN;
 #elif defined(GAME_TOTK2)
-    static BowTotkCache player;
     uint64_t main_base = (uintptr_t)runtime_module_base("main");
     if (!runtime_save_opened()) return BOW_UNKNOWN;   /* the title's start / continue menu has a Player too (as on 1.4.3) */
-    return main_base ? bow_state_totk_at(main_base, TOTK2_SCENE_SLOT, TOTK2_SCENE, TOTK2_ACTOR_NAME, bow_read, &player) : BOW_UNKNOWN;
+    return main_base ? bow_state_totk_at(main_base, TOTK2_SCENE_SLOT, TOTK2_SCENE, TOTK2_ACTOR_NAME, bow_read, &bowPlayer) : BOW_UNKNOWN;
 #else
     return BOW_UNKNOWN;
 #endif
@@ -142,7 +144,7 @@ static void triggers_off(void) {
 /* The game ends: both triggers off, and a moment for the report to reach the controller. At exit, and when the window
    closes (frontend.m): its _exit skips atexit, and a save can keep the game running a while after it. */
 void runtime_triggers_release(void) { if (triggerPad) { triggers_off(); usleep(50000); } }
-/* ---- a rumble for some of Link's moves (runtime/link_moves.h; version 1.4.3) ----
+/* ---- a rumble for some of Link's moves (runtime/link_moves.h; version 1.4.3 and NS2 Edition) ----
    Looked at by the bow thread, every 10 ms. Off by default (#2557: the moves are the port's, not the game's, so the player
    asks for them): link-rumble.txt next to controls.txt saying "on", or the settings panel's switch, turns it on
    (TOTK_LINK_RUMBLE=on / off decides first; an agent's test session leaves it off unless set). link-rumble-moves.txt there
@@ -159,7 +161,7 @@ static int moves_wanted(void) {
     return atomic_load(&movesChoice);
 }
 int runtime_moves_available(void) {
-#if defined(TOTK_GAME_V143)
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
     return 1;
 #else
     return 0;
@@ -172,7 +174,7 @@ void runtime_moves_choose(int on) {
     atomic_store(&movesChoice, !!on);
     runtime_setting_save("link-rumble.txt", on ? "on" : "off", "Link rumble setting");
 }
-#if defined(TOTK_GAME_V143)
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
 static const LinkMoves *moves_list(uint64_t now) {   /* the bow thread only */
     static LinkMoves moves; static uint64_t looked; static struct timespec seen; static int own = -1;
     if (looked && now - looked < 1000000000ull) return &moves;
@@ -205,7 +207,7 @@ static void moves_look(int bow) {   /* the bow thread only, after bow_state_now 
         if (hold != PULSE_LET_GO && how != hold) runtime_rumble_hold(hold = how);
         return;
     }
-    if (hitAt && runtime_now_ns() - hitAt > 80000000ull) hitAt = 0;
+    if (bow == BOW_UNKNOWN || (hitAt && runtime_now_ns() - hitAt > 80000000ull)) hitAt = 0;
     const int shield = hitAt && how == PULSE_HELD ? runtime_foe_shield_hit() : SHIELD_NONE;
     if (shield) {   /* 10 to 20 ms into the hit: the shield's takes its place */
         const RumblePulse *p = moves_pulse(shield == SHIELD_METAL ? "Hit_ShieldMetal" : "Hit_Shield"); hitAt = 0;
@@ -299,7 +301,7 @@ static void *bow_watch(void *arg) {
     for (;;) {
         int state = bow_state_now(), input = runtime_gamepad_game_input();
         uint64_t t = runtime_now_ns();
-#if defined(TOTK_GAME_V143)
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
         moves_look(state);
 #endif
         if (state != BOW_UNKNOWN && !found) { found = YES; fprintf(stderr, "[triggers] bow state found: R2 follows the bow\n"); }

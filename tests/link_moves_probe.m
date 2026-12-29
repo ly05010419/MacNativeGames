@@ -51,6 +51,9 @@ int runtime_feedback_choice(int gyro) { return !gyro && rumbleOn; }
 int runtime_gyro_enabled(void) { return 0; }
 void runtime_hid_feedback_stats(uint64_t *values, uint64_t *reads) { *values = *reads = 0; }
 static int opened; int runtime_save_opened(void) { return opened; }
+#ifdef PROBE_SHIELD_STUB
+extern int probeShield, probeShieldCalls;
+#endif
 static uint8_t image[16];
 uint8_t *runtime_module_base(const char *name) { (void)name; return image; }
 
@@ -62,7 +65,7 @@ static void link_does(const char *name, float frame) {
 static float peak(int ms) {   /* the strongest value on the weaker side */
     float p[2] = {0, 0};
     for (uint64_t end = runtime_now_ns() + ms * 1000000ull; runtime_now_ns() < end; usleep(1000)) {
-        pthread_mutex_lock(&wantLock); for (int s = 0; s < 2; s++) p[s] = fmaxf(p[s], want[s][0]); pthread_mutex_unlock(&wantLock);
+        pthread_mutex_lock(&wantLock); for (int s = 0; s < 2; s++) if (wantAt[s]) p[s] = fmaxf(p[s], want[s][0]); pthread_mutex_unlock(&wantLock);
     }
     return fminf(p[0], p[1]);
 }
@@ -77,6 +80,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     at(step, MOVE_STEP2, player); at(player, 0, image + MOVE_PLAYER_VTABLE); at(player, MOVE_COMMAND, text);
     bowPlayer.actor = (uintptr_t)actor;
 
+    assert(runtime_moves_available());
     assert(!runtime_moves_choice()); link_does("SwimDash", 0); assert(peak(40) == 0);   /* off without link-rumble.txt (#2557) */
     link_does("Move", 0); runtime_moves_choose(1); assert(!strcmp(saved, "link-rumble.txt=on")); assert(runtime_moves_choice());
 
@@ -109,6 +113,22 @@ int main(int argc, char **argv) { @autoreleasepool {
     link_does("Move", 0); runtime_moves_choose(1); link_does("SwimDash", 0); assert(peak(120) > 0.2f); usleep(600000);
     moves_look(BOW_UNKNOWN); link_does("SwimDash", 0); assert(peak(40) == 0);                    /* right after a load */
     link_does("Move", 0); link_does("SwimDash", 0); runtime_feedback_quiet(); assert(peak(40) == 0);   /* the controller went away */
+
+#ifdef PROBE_SHIELD_STUB
+    /* hit + shield within 80 ms queries runtime_foe_shield_hit; BOW_UNKNOWN clears hitAt before querying */
+    link_does("Move", 0); usleep(200000);
+    link_does("CutS1", 0.0f); usleep(50000); link_does("CutS1", 0.2f);   /* slow step -> hit sets hitAt */
+    usleep(20000); probeShield = SHIELD_METAL; probeShieldCalls = 0;
+    link_does("CutS1", 0.4f); assert(probeShieldCalls == 1);
+    probeShield = SHIELD_NONE; usleep(300000);
+
+    link_does("Move", 0); usleep(20000);
+    link_does("CutS1", 0.0f); usleep(50000); link_does("CutS1", 0.2f);   /* slow step -> hit sets hitAt */
+    usleep(20000); probeShield = SHIELD_METAL; probeShieldCalls = 0;
+    moves_look(BOW_UNKNOWN); assert(probeShieldCalls == 0);              /* BOW_UNKNOWN clears hitAt before querying */
+    usleep(10000); link_does("Move", 0); assert(probeShieldCalls == 0);  /* stays cleared even within 80 ms of the hit */
+    probeShield = SHIELD_NONE; usleep(300000);
+#endif
 
     tune(argv[1], "SwimDash 0:0.5@60 50:0.5 100:0\n"); link_does("Move", 0); link_does("SwimDash", 0); assert(peak(40) == 0.5f); usleep(150000);
     link_does("ClimbJump", 0); assert(peak(100) > 0.05f); usleep(700000);   /* not on the player's list: as built in */

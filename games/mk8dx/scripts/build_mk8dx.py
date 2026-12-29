@@ -46,6 +46,7 @@ HERE = Path(__file__).resolve().parents[1]
 ROOT = HERE.parents[1]
 if str(ROOT) not in sys.path:   # the repository root, after this folder's own modules
     sys.path.append(str(ROOT))
+from tools.port_app import adapter  # noqa: E402  a step whose failure says why
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)
 EXPECTED = json.loads((HERE / 'assets/expected-4.0.1.json').read_text())
 MODULES = ('main', 'sdk', 'subsdk0')
@@ -72,9 +73,10 @@ def say(message):
 
 def run(cmd, what, env=None, cwd=HERE):
     print('   $ ' + ' '.join(str(c) for c in cmd), flush=True)
-    done = subprocess.run([str(c) for c in cmd], cwd=cwd, env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', **(env or {})})
-    if done.returncode:
-        raise Stop(f'{what} failed (exit {done.returncode}; its output is above)')
+    try:
+        adapter.run_shown(cmd, what, env=env, cwd=cwd)
+    except ValueError as error:
+        raise Stop(str(error)) from None
 
 
 def sha(path):

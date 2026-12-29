@@ -147,8 +147,10 @@ static int par4_in_small_file(NSString *key) {
     return n && n <= PAR4_SMALL;
 }
 /* The pipeline from the key's Metal 4 file, or compiled through Metal 4 (captured into the archive when it has a key).
-   kind: PAR_RENDER / PAR_COMPUTE (desc4 matching). nil: take the old path. */
-static id par4_make(int kind, id desc4, NSString *key) {
+   kind: PAR_RENDER / PAR_COMPUTE (desc4 matching). out_hit: optional per-call archive-hit flag (1 on Metal 4 archive
+   hit, 0 otherwise). nil: take the old path. */
+static id par4_make(int kind, id desc4, NSString *key, int *out_hit) {
+    if (out_hit) *out_hit = 0;
     if (!desc4) { atomic_fetch_add(&g_par4_old_path, 1); return nil; }
     int old = 0; id ps = nil;
     /* packaging's pass over the rows kept before the title (g_par4_compact): a key in a large file is compiled again into
@@ -165,6 +167,7 @@ static id par4_make(int kind, id desc4, NSString *key) {
         ps = kind == PAR_RENDER ? (id)[a newRenderPipelineStateWithDescriptor:desc4 error:&why] : (id)[a newComputePipelineStateWithDescriptor:desc4 error:&why];
         par_pre_note(ps != nil); par_lookup_note(kind, key, 1, ps != nil, why);
         if (ps) {
+            if (out_hit) *out_hit = 1;
             atomic_fetch_add(&g_par4_hits, 1); par_count(1);
             return ps;
         }
@@ -181,7 +184,8 @@ static id par4_make(int kind, id desc4, NSString *key) {
                                    : (id)[c newComputePipelineStateWithDescriptor:desc4 compilerTaskOptions:nil error:&ce];
     /* Test TOTK_PSO4_TEST_DEATH=<n>: the n-th capture reports the compiler service's death (the error Metal gives then) instead
        of its pipeline, so a run shows par4_compiler_died / par4_write dropping the period (the pipeline is compiled again below). */
-    { static int nth = -1; static _Atomic int seen; if (nth < 0) { const char *t = getenv("TOTK_PSO4_TEST_DEATH"); nth = t ? atoi(t) : 0; }
+    { static int nth; static dispatch_once_t once; static _Atomic int seen;
+      dispatch_once(&once, ^{ const char *t = getenv("TOTK_PSO4_TEST_DEATH"); nth = t ? atoi(t) : 0; });
       if (p && ps && nth > 0 && atomic_fetch_add(&seen, 1) + 1 == nth) { ps = nil; ce = [NSError errorWithDomain:@"AGXMetalTest" code:2 userInfo:@{NSLocalizedDescriptionKey: @"Compiler encountered XPC_ERROR_CONNECTION_INTERRUPTED (TOTK_PSO4_TEST_DEATH)"}]; } }
     if (p) par4_leave(p, key, desc4, ps != nil);
     if (claimed) fn4_release(fid);

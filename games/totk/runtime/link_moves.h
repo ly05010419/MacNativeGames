@@ -1,9 +1,10 @@
 /* What Link is doing right now, by the name of his animation command (ClimbJump, SwimDash, ...), and a short rumble of our
    own for some of it: Tears of the Kingdom has none for his moves (its animation events only rumble for creatures and
-   horses, whose AI listens for them; Link's does not). Version 1.4.3 only. Found 2026-12-13 with runtime/mem_scan.h in the
-   running game, from the Player actor (runtime/bow_state.h finds it):
-     [actor+0x228]   his components; [+0x40] the animation one, vtable main+0x3947c00
-     [[that+0x70]+0x58]  the animation player, vtable main+0x3923f00; its
+   horses, whose AI listens for them; Link's does not). Version 1.4.3 and Nintendo Switch 2 Edition (GAME_TOTK2, 1.4.3's
+   code rebuilt with identical ASComponent / as::Controller layouts and identical AS/Player.root.asb.zs). Found 2026-12-13
+   with runtime/mem_scan.h in the running 1.4.3 game, from the Player actor (runtime/bow_state.h finds it):
+     [actor+0x228]   his components; [+0x40] the animation one (ASComponent), vtable main+0x3947c00 (NS2: main+0x3a8cd40)
+     [[that+0x70]+0x58]  the animation player (as::Controller), vtable main+0x3923f00 (NS2: main+0x3a69008); its
        +0xbb0        the command's name, text in Link's .asb
        +0xbac        float: frames (30 a second) since the command began. It starts again with each, so a repeat shows too.
        +0xf0         int: his weapon, the .asb's WeaponType: 0 in no hand, 1 one-handed, 2 heavy, 3 spear (2026-12-17; 3 from
@@ -20,7 +21,11 @@
 enum { MOVE_NAME = 48, MOVE_COMPONENTS = 0x228, MOVE_ANIMATION = 0x40, MOVE_STEP1 = 0x70, MOVE_STEP2 = 0x58, MOVE_FRAME = 0xbac,
        MOVE_COMMAND = 0xbb0, MOVE_WEAPON = 0xf0, MOVES_MAX = 96 };
 enum { WEAPON_NONE, WEAPON_SWORD, WEAPON_HEAVY, WEAPON_SPEAR };
+#if defined(GAME_TOTK2)
+static const uint64_t MOVE_ANIMATION_VTABLE = 0x3a8cd40, MOVE_PLAYER_VTABLE = 0x3a69008;
+#else
 static const uint64_t MOVE_ANIMATION_VTABLE = 0x3947c00, MOVE_PLAYER_VTABLE = 0x3923f00;
+#endif
 static inline uint64_t link_move_player(uint64_t main_base, uint64_t actor, BowRead read) {   /* the animation player; 0: none */
     uint64_t list, part, vtable, step, player;
     return bow_read_u64(read, actor + MOVE_COMPONENTS, &list) && bow_read_u64(read, list + MOVE_ANIMATION, &part) &&

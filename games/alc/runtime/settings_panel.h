@@ -469,7 +469,10 @@ static BOOL settings_drawings_fit(void) {
 }
 static BOOL settings_drawings_for(NSInteger page) { return page==SETTINGS_PAGE_BINDINGS&&!g_settings_bindings_list&&settings_drawings_fit(); }
 static NSString *settings_version_text(void) {
- const char *commit=getenv("TOTK_SOURCE_COMMIT");   /* the commit the app was built from (build_app.py, the launcher) */
+ /* which code the app is made of (user 2026-12-29: "显示 代码的 version"): its number, as MNG Launcher's title says it; an app
+    that recorded none names its commit. The HUD box and the log keep the commit. */
+ const char *number=getenv("TOTK_CODE_NUMBER"),*commit=getenv("TOTK_SOURCE_COMMIT");
+ if(number&&*number)return [NSString stringWithFormat:@(TOTK_UI("版本 %s · 代码 %s","Ver. %s · code %s")),TOTK_GAME_VERSION,number];
  if(commit&&*commit)return [NSString stringWithFormat:@(TOTK_UI("版本 %s · 构建 %s","Ver. %s · build %s")),TOTK_GAME_VERSION,commit];
  return [NSString stringWithFormat:@(TOTK_UI("版本 %s","Ver. %s")),TOTK_GAME_VERSION];
 }

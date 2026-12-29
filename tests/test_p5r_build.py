@@ -380,8 +380,11 @@ class TheApp(unittest.TestCase):
             bundle.sign(self.out, build.BUNDLE_ID, deep=False)
         self.assertIn('-r=designated => identifier "org.macnativegames.p5r"', calls[0])
         record = bundle.update_record(self.work, ROOT, '/work/venv/bin/python')
+        number = bundle.code_number.number_of(ROOT)
         self.assertEqual(record, {'MNGSourceRepo': str(ROOT), 'MNGWorkFolder': str(self.work),
-                                  'MNGBuildPython': '/work/venv/bin/python', 'MNGSourceCommit': bundle.source_commit(ROOT)})
+                                  'MNGBuildPython': '/work/venv/bin/python', 'MNGSourceCommit': bundle.source_commit(ROOT),
+                                  # none in a clone without the whole history (GitHub's)
+                                  **({'MNGCodeNumber': str(number)} if number else {})})
 
 
 if __name__ == '__main__':

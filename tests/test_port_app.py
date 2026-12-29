@@ -430,6 +430,25 @@ class Bundle(Temp):
         with mock.patch.object(build_app, 'REPO', self.root):
             self.assertEqual(build_app.source_commit(), '0123abc')
 
+    def test_the_app_records_its_code_s_number(self):
+        """User 2026-12-29: "显示 代码的 version，游戏设置页面也是". The number a code update has: of the record the source carries,
+        of a checkout its commits; an update never leaves the number of the code before it."""
+        import build_app
+        from tools import code_number, game_code
+        self.assertEqual(code_number.FILE, game_code.FILE)
+        here = subprocess.run(['git', '-C', str(build_app.REPO), 'rev-parse', '--is-shallow-repository'], capture_output=True, text=True).stdout.strip()
+        if here == 'false':
+            self.assertEqual(bundle.update_record(self.root, build_app.REPO)['MNGCodeNumber'], str(game_code.record()['number']))
+        self.assertNotIn('MNGCodeNumber', bundle.update_record(self.root, self.root))   # neither a record nor a checkout
+        info = {'MNGCodeNumber': '3419'}
+        with mock.patch.object(build_app, 'REPO', self.root):
+            build_app.record_update_source(info, self.root)
+            self.assertNotIn('MNGCodeNumber', info)
+            (self.root / game_code.FILE).write_text(json.dumps({'schema': game_code.SCHEMA, 'commit': 'a' * 40, 'number': 3460, 'games': {}}))
+            build_app.record_update_source(info, self.root)
+        self.assertEqual(info['MNGCodeNumber'], '3460')
+        self.assertEqual(bundle.update_record(self.root, self.root)['MNGCodeNumber'], '3460')
+
     def test_signing_requirement_is_build_app_s(self):
         source = (ROOT / 'build_app.py').read_text()
         sign_app = source[source.index('def sign_app('):]

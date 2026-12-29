@@ -28,6 +28,9 @@
 /* Mouse mode (the settings panel, mouse.txt): the mouse turns the camera and aims the gyro; its buttons are physical
    buttons 17-21 (mouse lines in controls.txt). No pointing. */
 #define GAMEPAD_MOUSE_MODE 1
+#if defined(GAME_MK8DX) || defined(GAME_JAMBOREE)
+#define GAMEPAD_MOUSE_AUTO 0   /* no camera for the mouse to turn: mouse mode only when picked (gamepad_mouse.h) */
+#endif
 
 /* ---- a worn stick's reach (commit 1b55dea4, 2026-10-25): "reach <lstick|rstick> <up|down|left|right> = <0.3..1>" lines in
    controls.txt (controller_map.h controller_reach_parse) say how far a direction still gets; that half-axis is scaled up

@@ -638,6 +638,7 @@ static void gamepad_start_gc(void) {
                    usingBlock:^(NSNotification *notification) { detach_keyboard(notification.object); }];
     attach_keyboard(GCKeyboard.coalescedKeyboard);
 #endif
+    mouse_auto_start();   /* now the controllers are known: mouse mode by itself where nothing is picked (gamepad_mouse.h) */
 }
 
 void runtime_gamepad_start(void) {

@@ -83,5 +83,40 @@ class ShaderLibraryCompiler(unittest.TestCase):
                 self.assertTrue(identity.startswith('Apple metal version 32023.1'))
 
 
+class BeforeTheFirstStep(unittest.TestCase):
+    """Report 2107: Ocarina of Time said it after 17 minutes, with everything imported and translated."""
+
+    def build(self, version, has, mode='full', platform='macos'):
+        import types
+        import build_app
+        steps = []
+        games = dict.fromkeys(('OOT_SHADERS', 'FEFW_SHADERS'), mode)
+        with mock.patch.object(build_app, 'metal_compiler', lambda: ('metal', '1', {}) if has else None), \
+                mock.patch.object(build_app, 'codec_libraries', lambda *_: steps.append('codecs') or self.stop()), \
+                mock.patch.dict(os.environ, games):
+            try:
+                build_app._build_standalone_ns2(types.SimpleNamespace(platform=platform), Path('/nowhere'), version, 'x', 'zero')
+            except build_app.BuildError as error:
+                return steps, str(error)
+            except InterruptedError:
+                return steps, ''
+
+    @staticmethod
+    def stop():
+        raise InterruptedError
+
+    def test_a_mac_without_the_compiler_is_told_before_anything_is_done(self):
+        for version in ('oot', 'fefw', 'cp77'):
+            with self.subTest(version=version):
+                steps, said = self.build(version, has=False)
+                self.assertEqual(steps, [])
+                self.assertIn('Metal Toolchain', said)
+                self.assertIn('请安装完整的 Xcode', said)
+                self.assertEqual(self.build(version, has=True), (['codecs'], ''))
+
+    def test_a_build_that_compiles_no_shaders_does_not_need_it(self):
+        self.assertEqual(self.build('oot', has=False, mode='none'), (['codecs'], ''))
+
+
 if __name__ == '__main__':
     unittest.main()

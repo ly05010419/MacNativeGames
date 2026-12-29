@@ -16,7 +16,6 @@ import os
 import argparse, importlib.util, json, struct
 from pathlib import Path
 import compression.zstd as zstd
-from PIL import Image, ImageDraw
 
 root = Path(os.path.abspath(__file__)).parents[1]
 PANES = (b'pan1', b'pic1', b'txt1', b'wnd1', b'bnd1', b'prt1', b'ali1', b'scr1')
@@ -33,6 +32,18 @@ def sarc_members(data):
         out[data[offset:data.index(0, offset, start)].decode()] = (start + lo, start + hi)
     return out
 
+def common_archive_path(files, version):
+    """The Common UI archive to inspect for `version`. A version known to make_romfs_patches must hold its expected
+    archive (never silently falling back to another platform's); unknown versions fall back to the first Common archive."""
+    spec = importlib.util.spec_from_file_location('make_romfs_patches', Path(os.path.abspath(__file__)).parent / 'make_romfs_patches.py')
+    mrp = importlib.util.module_from_spec(spec); spec.loader.exec_module(mrp)
+    if version in mrp.COMMON:
+        expected = mrp.common_archive(version)
+        if expected not in files:
+            raise FileNotFoundError(f'{version}: expected archive {expected} not found in RomFS')
+        return expected
+    return next(p for p in files if p.startswith('UI/LayoutArchive/Common.Product.') and p.endswith('.blarc.zs'))
+
 def load_blarc(version):
     manifest = json.loads((root / f'extracted/{version}/romfs/index.json').read_text())
     files = {f['path']: f for f in manifest['files']}
@@ -42,8 +53,7 @@ def load_blarc(version):
         pack = zstd.decompress(read('Pack/ZsDic.pack.zs'))
         for lo, hi in sarc_members(pack).values():
             d = zstd.ZstdDict(pack[lo:hi]); dictionaries[d.dict_id] = d
-        path = next(p for p in files if p.startswith('UI/LayoutArchive/Common.Product.') and p.endswith('.blarc.zs'))
-        raw = read(path)
+        raw = read(common_archive_path(files, version))
     blarc = bytearray(zstd.decompress(raw, zstd_dict=dictionaries[zstd.get_frame_info(raw).dictionary_id]))
     return blarc, sarc_members(blarc)
 
@@ -104,6 +114,7 @@ def flatten(blarc, members, layout):
 
 def draw(rects, width_px, height_px, ystretch, title):
     """A panel: layout units -> pixels at half size, the canvas width_px x height_px (before the half), y stretched."""
+    from PIL import Image, ImageDraw
     k = 0.62
     img = Image.new('RGB', (int(width_px * k), int(height_px * k) + 16), (24, 24, 28)); d = ImageDraw.Draw(img)
     d.text((4, 2), title, fill=(255, 255, 255))
@@ -132,6 +143,7 @@ def check(orig, edited, screen, canvas_h):
     return sorted(set(short)), sorted(set(gone))
 
 if __name__ == '__main__':
+    from PIL import Image
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('size'); parser.add_argument('--layout', nargs='*'); parser.add_argument('--out', type=Path, default=Path('layout-view'))
     parser.add_argument('--stretched', action='store_true', help='also draw the original stretched over the canvas'); parser.add_argument('--version', default='v143'); parser.add_argument('--hud', choices=('corner', 'center'), default='corner')

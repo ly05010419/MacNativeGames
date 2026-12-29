@@ -32,8 +32,10 @@ from tools.builder import game_state, mod_botw, mod_shared, mod_tkmm, mod_tools,
 MARKER, STATE, IMPORTED = '.made-by-builder', 'library.json', 'installed-before-the-builder'
 ICONS = 'builder-button-icons'      # E6 S6.3: the builder's icons mod, reserved, always last (its size table wins)
 CLARITY = 'builder-clarity'         # the 画面清晰度 mod (clarity_mod), reserved
-# tk2: the Nintendo Switch 2 Edition plays the Switch 1 game's data, and the mods players have sit under its title
-TITLE_IDS = {'v143': '0100F2C0115B6000', 'botw190': '01007EF00011E000', 'oot': '0400486024DEC000', 'tk2': '0100F2C0115B6000'}
+# tk2 / bw2: the Nintendo Switch 2 Editions play the Switch 1 game's data, and the mods players have sit under its title
+TITLE_IDS = {'v143': '0100F2C0115B6000', 'botw190': '01007EF00011E000', 'oot': '0400486024DEC000', 'tk2': '0100F2C0115B6000',
+             'bw2': '01007EF00011E000',
+             'acnh121': '01006F8002326000', 'acnh301': '01006F8002326000', 'acnh303': '01006F8002326000'}
 MARGIN = 1 << 30                    # free space kept beyond the composed size
 COPY_S = 1800.0
 

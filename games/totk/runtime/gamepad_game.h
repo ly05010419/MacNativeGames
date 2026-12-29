@@ -11,10 +11,10 @@
 #include "gamepad_prompts.h"
 
 /* ---- the ability wheel: L held (keys or controller) opens it, and the mouse points at an ability (mouse_look.h).
-   Breath of the Wild has no such wheel. ---- */
+   Breath of the Wild (Switch 1 and Switch 2 Edition) has no such wheel. ---- */
 #define GAMEPAD_GAME_POINTING 1
 static inline int gamepad_game_mouse_points(void) {
-#ifndef GAME_BOTW
+#if !defined(GAME_BOTW) && !defined(GAME_BOTW2)
     return (int)(((runtime_keyboard_buttons() | gamepadState.buttons) >> 6) & 1);
 #else
     return 0;

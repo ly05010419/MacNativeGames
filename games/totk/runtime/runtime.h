@@ -140,9 +140,11 @@ int runtime_render_res(unsigned *w, unsigned *h);   /* TOTK_RENDER_RES above 160
    canvas and scene (game_patches_v143.c runtime_output_res).
    runtime_output_modes: a bit (1 << mode) for each this game and start offer; 0 when the resolution cannot change. */
 /* OUTPUT_MODE_NATIVE_4K_METALFX (4K + MetalFX to the headset) and OUTPUT_MODE_NATIVE_6K: VR only (zeldaVR,
-   game_patches_v143.c vr_big_mode). Append new modes so old graphics-output.txt values keep their meaning. */
-enum { OUTPUT_MODE_OFF, OUTPUT_MODE_METALFX, OUTPUT_MODE_NATIVE, OUTPUT_MODE_NATIVE_METALFX, OUTPUT_MODE_720P, OUTPUT_MODE_NATIVE_4K, OUTPUT_MODE_NATIVE_5K, OUTPUT_MODE_NATIVE_4K_METALFX, OUTPUT_MODE_NATIVE_6K, OUTPUT_MODE_720P_METALFX, OUTPUT_MODE_4K_TO_5K_METALFX };
-enum { OUTPUT_MODE_LAST = OUTPUT_MODE_4K_TO_5K_METALFX };
+   game_patches_v143.c vr_big_mode). OUTPUT_MODE_1080P / _1080P_METALFX: Breath of the Wild NS2 (EDITION_OWN_IS_2K,
+   where OUTPUT_MODE_OFF / _METALFX are the game's own 2560x1440). Append new modes so old graphics-output.txt values
+   keep their meaning. */
+enum { OUTPUT_MODE_OFF, OUTPUT_MODE_METALFX, OUTPUT_MODE_NATIVE, OUTPUT_MODE_NATIVE_METALFX, OUTPUT_MODE_720P, OUTPUT_MODE_NATIVE_4K, OUTPUT_MODE_NATIVE_5K, OUTPUT_MODE_NATIVE_4K_METALFX, OUTPUT_MODE_NATIVE_6K, OUTPUT_MODE_720P_METALFX, OUTPUT_MODE_4K_TO_5K_METALFX, OUTPUT_MODE_1080P, OUTPUT_MODE_1080P_METALFX };
+enum { OUTPUT_MODE_LAST = OUTPUT_MODE_1080P_METALFX };
 int runtime_output_modes(void);
 int runtime_output_mode(void);
 int runtime_output_mode_set(int mode);                  /* returns 0 where that mode is not offered */
@@ -170,6 +172,10 @@ float runtime_aspect_ratio(void);        /* the ratio picked (16:9 = the game's 
 float runtime_aspect_start(void);        /* TOTK_ASPECT's ratio, 0 without it (the panel offers it too) */
 void runtime_aspect_view(double w, double h);   /* frontend.m: the window's drawable size, which key 4 follows */
 float runtime_aspect_now(void);     /* the ratio in force, 0 = the game's own 16:9 */
+void runtime_aspect_fullscreen(int on);   /* frontend.m: the window entered / left full screen (Auto follows the screen only then) */
+int runtime_aspect_set_auto(void);        /* the settings panel's Auto; 0 where unavailable */
+int runtime_aspect_auto(void);            /* Auto is in force */
+int runtime_aspect_auto_available(void);  /* the panel offers Auto (Tears of the Kingdom on the Mac) */
 void runtime_front_resize_aspect(double ratio);   /* Mac: resize the window to a selected picture ratio */
 int hud_compact(void);   /* gfx/nvn/fps_overlay.c: the overlay lines go to the window's corner panel (TOTK_HUD=corners: in the picture) */
 int hud_snapshot(int line, char *out, size_t n, int *highlight);   /* line: fps_overlay.h HUD_* (drawn in HUD_ORDER); 0 = not published */
@@ -260,6 +266,16 @@ void runtime_mouse_set_hook(void (*hook)(void));   /* the window (frontend.m): m
 void runtime_mouse_move(double dx, double dy);      /* points, AppKit's deltaX / deltaY (down positive) */
 void runtime_mouse_button(int button, int down);    /* main thread; 0 left, 1 right, 2 middle, 3 and 4 the side buttons */
 void runtime_mouse_release(void);                   /* main thread: buttons up, stick centred */
+#if (defined(GAME_BOTW190) || defined(GAME_BOTW2)) && TARGET_OS_OSX
+int runtime_botw_mouse_camera_active(void) __attribute__((weak_import));         /* botw_mouse_camera.h: direct camera input active */
+int runtime_botw_mouse_camera_move(double dx, double dy, int sensitivity, int invert_y) __attribute__((weak_import));
+void runtime_botw_mouse_camera_reset(void) __attribute__((weak_import));
+#endif
+#if defined(GAME_TOTK2) && TARGET_OS_OSX
+int runtime_tk2_mouse_camera_active(void) __attribute__((weak_import));         /* tk2_mouse_camera.h: direct camera input active */
+int runtime_tk2_mouse_camera_move(double dx, double dy, int sensitivity, int invert_y) __attribute__((weak_import));
+void runtime_tk2_mouse_camera_reset(void) __attribute__((weak_import));
+#endif
 /* The controller's capture button (runtime/gamepad.m): the Share button of a controller GameController reports, or bit 5 of
    a Switch controller's 0x30 HID report (a Pro Controller's square button below the D-pad). The hook is called once per
    press, on the main queue; the window (frontend.m) sets it to save a picture of the game's next frame (runtime/screenshot.h). */
@@ -303,6 +319,15 @@ int runtime_moves_locked(void);
 int runtime_moves_choice(void);
 void runtime_moves_choose(int on);
 void runtime_rumble_set(unsigned side, float amp_low, float freq_low, float amp_high, float freq_high);   /* side 0 left, 1 right */
+/* Optional arrow repeat (MIT PR #1632, @baromas): NS2 1.4.3 only, off until explicitly chosen.
+   tk2_patches.h reserves 288 bytes for the installer's stub; other builds are inert. */
+int runtime_front_game_input(void);   /* focused Mac window, with no settings/text capture */
+int runtime_auto_attach_available(void);
+int runtime_auto_attach_choice(void);
+int runtime_auto_attach_locked(void);
+void runtime_auto_attach_choose(int on);
+uint64_t runtime_auto_attach_input(uint64_t buttons);
+void runtime_auto_attach_install(Module *m, uint64_t stub);
 /* The settings panel's DualSense bow trigger switch (runtime/gamepad_feedback.m, main queue): available for Breath of the Wild
    1.9.0 and Tears of the Kingdom 1.4.3; locked when TOTK_DUALSENSE_TRIGGERS or an agent's test session decides; the choice
    in force; choosing saves dualsense-triggers.txt and turns the connected DualSense's triggers on or off at once. */
@@ -317,6 +342,14 @@ void runtime_motion_feed(const double acc_g[3], const double gyro_rad_s[3], uint
 int runtime_motion_axes(const char *spec);   /* TOTK_GYRO_AXES ("-x,y,-z"): 1 set, 0 unset, -1 malformed */
 void runtime_motion_deadzone_default(double deg_s);   /* when TOTK_GYRO_DEADZONE is unset: 1.2 for HID motion, else 0 */
 void runtime_motion_live(int on);   /* a controller with motion attached (1) / detached (0) */
+int runtime_motion_controller_live(void);   /* a controller with motion is attached now */
+int runtime_tilt_available(void);   /* runtime/gamepad.m: tilt mode (LB + LT, runtime/gyro_tilt.h) is built into this game */
+int runtime_tilt_allowed(void);     /* runtime/gamepad.m: canonical runtime & UI predicate (six-axis, TOTK_GYRO_EMU, controller gyro) */
+int runtime_tilt_active(void);      /* runtime/gamepad.m: tilt mode owns the sticks */
+int runtime_tilt_speed(void);       /* the settings panel's tilt rows: 60, 90, 180 or 360 degrees a second, saved in tilt.txt */
+void runtime_tilt_speed_set(int speed);
+int runtime_tilt_invert(void);      /* the stick axes reversed: TILT_INVERT_* bits (runtime/gyro_tilt.h), 0 none */
+void runtime_tilt_invert_set(int invert);
 int runtime_dsu_motion_active(void);     /* fresh DSU six-axis samples currently own motion, not just an open socket */
 typedef struct {
     int enabled, slot, locked;
@@ -336,6 +369,8 @@ void runtime_feedback_motion_source_changed(void);   /* switch between DSU and n
 void runtime_motion_phone(int on);  /* the iPhone's own sensor feeds the six-axis device (1) / stops (0) */
 void runtime_motion_mouse(int on);  /* mouse mode (key 7) takes the sensor over (1) / gives it back to the controller (0) */
 void runtime_motion_feed_mouse(const double acc_g[3], const double gyro_rad_s[3], uint64_t now_ns);   /* already in the reference frame */
+void runtime_motion_tilt(int on);   /* tilt mode (LB + LT) takes the sensor over (1) / gives it back to mouse or controller (0) */
+void runtime_motion_feed_tilt(const double acc_g[3], const double gyro_rad_s[3], uint64_t now_ns);   /* already in the reference frame */
 void runtime_feedback_quiet(void);   /* focus lost: stop rumbling */
 #ifdef __OBJC__
 @class GCController;

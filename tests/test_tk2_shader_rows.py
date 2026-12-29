@@ -79,6 +79,8 @@ class ComposeAndUpscale(unittest.TestCase):
         s1_totk = '0ac9a54938974396000000000000000000000000000000000000000000000000-0001'
         botw190 = 'f7ee6fe10b925543e905dfc9437ce67dc21a118d465b03bb3c9eccafdf2e33c4-0001'
         botw160 = 'd14b1c38f70d2ed8355a18183099d088e798b831f919c8be4d1f797a3cdc2689-0001'
+        botw2_sdr = '8df2e4b9effddb1f1a874a09914c37bac8e348df06315925efb3cecc1bddd15c-0001'
+        botw2_hdr = 'e10312019a4e8c0ea507142e5e0bc42ae8cd3131c180d5cf769a6e890b4ca9c0-0001'
         splr = '497030cc168cca360ac7728b0fb1ca59ae18a4970dce2046b4065fbbac141c01-0001'
         oot = '99d1ecbf2947464b000000000000000000000000000000000000000000000000-0001'
         negatives = [
@@ -89,7 +91,7 @@ class ComposeAndUpscale(unittest.TestCase):
             'd6317aa49af52d75000000000000000000000000000000000000000000000000-0001',  # TK2 UI blit
             '28e0e425f369e5e6000000000000000000000000000000000000000000000000-0001',  # TK2 PQ copy
         ]
-        all_keys = [tk2_sdr, tk2_hdr, s1_totk, botw190, botw160, splr, oot, *negatives]
+        all_keys = [tk2_sdr, tk2_hdr, s1_totk, botw190, botw160, botw2_sdr, botw2_hdr, splr, oot, *negatives]
         probe_c = (
             '#include <stdio.h>\n'
             '#include "nvn_obj.h"\n'
@@ -112,7 +114,7 @@ class ComposeAndUpscale(unittest.TestCase):
             ('botw160', ['-DGAME_BOTW=1', '-DGAME_BOTW160=1'], {botw160}, set()),
             ('splr', ['-DGAME_SPLR=1'], {splr}, set()),
             ('oot', ['-DGAME_OOT=1'], {oot}, set()),
-            ('botw2', ['-DGAME_BOTW2=1', '-DGAME_NS2=1'], {s1_totk}, set()),
+            ('botw2', ['-DGAME_BOTW2=1', '-DGAME_NS2=1'], {botw2_sdr, botw2_hdr}, set()),
         )
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / 'compose_probe.c'
@@ -234,7 +236,7 @@ class Page(unittest.TestCase):
         self.assertNotIn('#ifndef TOTK_GAME_V143', rows)                 # no rows of its own that say "not in this version"
         self.assertIn('settings_text("抗锯齿方式","Anti-aliasing method"),@[settings_text("关","Off"),@"FXAA",@"SMAA"]', rows)
         self.assertIn('#ifdef TOTK_GAME_V143   /* HDR: not on the NS2 Edition', rows)   # user 2026-12-11: HDR later
-        self.assertIn('#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(GAME_TOTK2)\n#define SETTINGS_HAS_AA_ROWS 1', PANEL)
+        self.assertIn('|| defined(GAME_TOTK2)\n#define SETTINGS_HAS_AA_ROWS 1', PANEL)
         self.assertIn('|| defined(GAME_TOTK2)\n#define SETTINGS_SSAO 1', PANEL)
         restore = branch(PANEL, 'static void settings_effects_restore(void) {\n char line[512];', '\n}\n')
         self.assertIn('#ifdef SETTINGS_EFFECTS_PATCHED   /* the AA and sharpening rows', restore)
