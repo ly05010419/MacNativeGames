@@ -6,6 +6,8 @@
    refuses. */
 #if defined(GAME_BOTW190) || defined(GAME_BOTW160)
 #include "../games/totk/runtime/game_patches_botw.c"
+#elif defined(GAME_BOTW2)
+#include "../games/totk/runtime/game_patches_ns2.c"
 #else
 #include "../games/totk/runtime/game_patches.c"
 #endif

@@ -421,7 +421,7 @@ void botw_ashot_poll(const void *t, long cur);   /* OOT (2026-11-09): "ashot" / 
 #else
 #define BOTW_ASHOT_POLL(t, cur)
 #endif
-#ifdef GAME_OOT   /* its tracker splits ranges too (NVN_DIRTY_SPLIT, nvn_dirty.c): the same reason as Breath of the Wild's */
+#if defined(GAME_OOT) || defined(GAME_BOTW2)   /* its tracker splits ranges too (NVN_DIRTY_SPLIT, nvn_dirty.c): the same reason as Breath of the Wild's */
 #define BOTW_REUP_TRACKED(pk, t) (pk)->tracked = nvn_dirty_tracked((t)->mem, (t)->L.size);
 #else
 #define BOTW_REUP_TRACKED(pk, t)

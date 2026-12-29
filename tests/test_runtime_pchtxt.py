@@ -187,6 +187,34 @@ class RuntimePchtxtBotw160(BotwChecks, PchtxtCases, unittest.TestCase):
     UPSTREAM = [(0xdddfe4, 4), (0xdde044, 16), (0xdde090, 4)]
 
 
+@unittest.skipUnless(sys.platform == 'darwin', 'the runtime builds on macOS only')
+class RuntimePchtxtBw2(PchtxtCases, unittest.TestCase):
+    """Breath of the Wild NS2 (GAME_BOTW2) compiles the reader in game_patches_ns2.c with bw2_pchtxt_sites.h."""
+    DEFINES = ['-DGAME_BOTW2=1', '-DGAME_NS2=1']
+    GAME_DIR = 'bw2'
+
+    def test_bw2_reserved_sites_stop(self):
+        for offset in (0x1220, 0x13cc988, 0xdb6df0, 0x16606d0):
+            for start in (offset, offset + 2, offset - 1):
+                code, out = self.run_patch(HEADER + f'@enabled\n{start:X} 0000\n@stop\n')
+                self.assertEqual(code, 3, (hex(start), out))
+                self.assertIn('touches a site the app patches or checks itself', out)
+
+    def test_bw2_next_to_reserved_site_is_applied(self):
+        code, out = self.run_patch(HEADER + '@enabled\n121E 0000\n1228 00\n40 aa\n@stop\n')
+        self.assertEqual(code, 0, out)
+
+    def test_bw2_reserved_table_matches_patch_sites(self):
+        sys.path.insert(0, str(ROOT / 'games/totk/scripts'))
+        import patch_sites
+        text = (ROOT / 'games/totk/runtime/bw2_pchtxt_sites.h').read_text()
+        table = re.search(r'g_pchtxt_reserved\[\] = \{(.*?)\n\};', text, re.S).group(1)
+        runtime = {o + i for o, n in ((int(a, 16), int(b, 16)) for a, b in re.findall(r'\{(0x[0-9a-f]+), (0x[0-9a-f]+)\}', table))
+                   for i in range(n)}
+        build = {s.offset + i for s in patch_sites.sites('bw2') for i in range(s.size)}
+        self.assertEqual(runtime, build)
+
+
 class MainBuildIdFile(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

@@ -91,6 +91,14 @@ static void edition_frame_step_update(uint64_t now_ns) {
     for (unsigned i = 0; i < frame_sample_count; i++) sum += frame_samples[i];
     frame_step_store((float)(sum / frame_sample_count));
 }
+/* The game time the frame being presented added, in seconds (0 with the real-time step off): the graphics layer's
+   transition hold (#2138, gfx/nvn/botw_transition_hold.h) counts it from the last frame that drew the world. */
+double runtime_frame_step_seconds(void) {
+    if (!frame_step_data) return 0;
+    uint32_t hi = (uint32_t)(atomic_load_explicit(frame_step_data, memory_order_relaxed) >> 32);
+    float seconds; memcpy(&seconds, &hi, 4);
+    return seconds > 0 && seconds < 1 ? seconds : 0;
+}
 /* The data page at <data> (offset in main) holds the step from here on; 1/60 s until the first presents are measured. */
 static void edition_frame_step_start(Module *m, uint64_t data) {
     frame_step_data = (_Atomic uint64_t *)(void *)(m->base + data);

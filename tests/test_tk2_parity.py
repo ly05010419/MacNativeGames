@@ -93,6 +93,8 @@ int main(void) {{
                 ('v121', ['-DTOTK_GAME_V121=1'], 'pt-BR', 'pt'),
                 ('botw190', ['-DGAME_BOTW=1', '-DGAME_BOTW190=1'], 'pt-BR', 'pt-BR'),
                 ('botw160', ['-DGAME_BOTW=1', '-DGAME_BOTW160=1'], 'pt-BR', 'pt'),
+                ('bw2', ['-DGAME_BOTW2=1', '-DGAME_NS2=1'], 'pt-BR', 'pt-BR'),
+                ('bw2_pt_pt', ['-DGAME_BOTW2=1', '-DGAME_NS2=1'], 'pt-PT', 'pt'),
             ]
             for label, defs, locale, expected in cases:
                 with self.subTest(label=label, locale=locale):
@@ -158,7 +160,7 @@ int main(void) {{
             app = root / 'Tears of the Kingdom NS2.app'
             info_path = app / 'Contents/Info.plist'
             info_path.parent.mkdir(parents=True)
-            for version, want_pt_br in (('tk2', True), ('v143', True), ('botw190', True), ('v121', False), ('botw160', False), ('dkb', False)):
+            for version, want_pt_br in (('tk2', True), ('v143', True), ('botw190', True), ('bw2', True), ('v121', False), ('botw160', False), ('dkb', False)):
                 with self.subTest(version=version):
                     info_path.write_bytes(plistlib.dumps({
                         'CFBundleName': 'Game',

@@ -20,7 +20,7 @@ import plistlib
 import tempfile
 
 # switch: (file, games that read it, what it is called, default)
-SWITCHES = {'memory_saver': ('memory-saver.txt', ('oot', 'botw'), 'memory saver mode', True),
+SWITCHES = {'memory_saver': ('memory-saver.txt', ('oot', 'botw', 'bw2'), 'memory saver mode', True),
             'diagnostics': ('diagnostics.txt', ('oot',), 'diagnostic mode', False)}
 FILE, GAMES = SWITCHES['memory_saver'][:2]   # the memory saver's, as before
 # a game whose switches only some versions read (nvn_mtl.m warm_resident_mode: GAME_BOTW190)
