@@ -1044,6 +1044,11 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
 #endif
  [rows addObject:settings_row(settings_text("后台手柄输入","Controller input in background"),nil,nil,
   ^int{return runtime_gamepad_background_enabled();},^(int v){runtime_gamepad_background_set(v);})];
+ NSString *autoArrow=settings_text("箭矢自动附加上次素材","Auto-attach last item to arrow");
+ if(runtime_auto_attach_available()) {
+  if(runtime_auto_attach_locked())[rows addObject:settings_fixed(autoArrow,settings_on_off(runtime_auto_attach_choice()))];
+  else [rows addObject:settings_row(autoArrow,nil,nil,^int{return runtime_auto_attach_choice();},^(int v){runtime_auto_attach_choose(v);})];
+ }
  NSString *bow=settings_text("DualSense 拉弓扳机（R2）","DualSense bow trigger (R2)");
  if(!runtime_triggers_available())[rows addObject:settings_fixed(bow,settings_text("这个版本没有","Not in this version"))];
  else if(runtime_triggers_locked())[rows addObject:settings_fixed(bow,settings_on_off(runtime_triggers_choice()))];

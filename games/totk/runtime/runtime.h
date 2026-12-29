@@ -319,6 +319,15 @@ int runtime_moves_locked(void);
 int runtime_moves_choice(void);
 void runtime_moves_choose(int on);
 void runtime_rumble_set(unsigned side, float amp_low, float freq_low, float amp_high, float freq_high);   /* side 0 left, 1 right */
+/* Optional arrow repeat (MIT PR #1632, @baromas): NS2 1.4.3 only, off until explicitly chosen.
+   tk2_patches.h reserves 288 bytes for the installer's stub; other builds are inert. */
+int runtime_front_game_input(void);   /* focused Mac window, with no settings/text capture */
+int runtime_auto_attach_available(void);
+int runtime_auto_attach_choice(void);
+int runtime_auto_attach_locked(void);
+void runtime_auto_attach_choose(int on);
+uint64_t runtime_auto_attach_input(uint64_t buttons);
+void runtime_auto_attach_install(Module *m, uint64_t stub);
 /* The settings panel's DualSense bow trigger switch (runtime/gamepad_feedback.m, main queue): available for Breath of the Wild
    1.9.0 and Tears of the Kingdom 1.4.3; locked when TOTK_DUALSENSE_TRIGGERS or an agent's test session decides; the choice
    in force; choosing saves dualsense-triggers.txt and turns the connected DualSense's triggers on or off at once. */

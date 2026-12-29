@@ -261,7 +261,7 @@ int main(void) {
              ['-DGAME_TOTK2=1', '-DGAME_NS2=1', '-DLINK_REAL_PATCHES=1',
               '-I' + str(TOTK / 'runtime'),
               '-I' + str(TOTK / 'third_party/d2r_gfx/gfx/nvn/include'),
-              str(TOTK / 'runtime/game_patches_ns2.c')]),
+              str(TOTK / 'runtime/game_patches_ns2.c'), '-Wl,-U,_runtime_auto_attach_install']),
             ('non-tk2-v143', 'OK non-tk2',
              ['-DGAME_TOTK_RT=1', '-DNON_TK2_TARGET=1']),
             ('non-tk2-bw2', 'OK non-tk2',

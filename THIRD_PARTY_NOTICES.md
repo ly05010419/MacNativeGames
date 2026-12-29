@@ -4,6 +4,7 @@ Code in this repository that comes from other projects keeps its license; the li
 
 | Code | From | License | File |
 |---|---|---|---|
+| `games/totk/runtime/auto_attach.c`, `auto_attach_state.h` and `tests/test_auto_attach*` | [PR #1632](https://github.com/ly05010419/MacNativeGames/pull/1632) by [@baromas](https://github.com/baromas), adapted for the NS2 Edition; original implementation `7bb0b03c18747458d3788b9f96554d9a8d0d6406` | MIT, copyright (c) 2026 MacNativeGames contributors | `LICENSE` |
 | `games/totk/third_party/d2r` (NSO rewriter, verification tools) | [d2r-mobile](https://github.com/jhaizhou-ops/d2r-mobile), adapted | MIT | `games/totk/third_party/d2r/LICENSE` |
 | `games/tmnt/third_party/d2r` (NSO rewriter, adapted via `games/dread` as recorded in `games/tmnt/third_party/COPIES.md`) | [d2r-mobile](https://github.com/jhaizhou-ops/d2r-mobile), adapted | MIT | `games/tmnt/third_party/d2r/LICENSE` |
 | `games/tmnt/third_party/d2r_gfx` (NVN on Metal, texture tools and host headers; adapted via `games/ssbu`) | d2r-mobile, extended for TMNT | MIT; texture layout from deko3d under zlib; bcdec under MIT or public domain | `games/tmnt/third_party/d2r_gfx/LICENSE`, `LICENSE.deko3d`, `third_party/bcdec/LICENSE` |

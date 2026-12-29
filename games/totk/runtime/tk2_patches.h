@@ -55,7 +55,8 @@ enum {
     TK2_STEPS = 1424,                       /* at least one physics step a frame (patch_physics_steps, 16 bytes) */
     TK2_RENDER_RES = 1440, TK2_RENDER_RES_WORDS = 16, /* manual render-resolution canvas sync (patch_render_res, 64 bytes) */
     TK2_MOUSE = 1504, TK2_MOUSE_WORDS = 62, /* direct mouse camera (tk2_mouse_camera.h, 248 bytes) */
-    TK2_VENEERS = 1760,                     /* the block */
+    TK2_AUTO_ATTACH = 1760, TK2_AUTO_ATTACH_BYTES = 288, /* PR #1632: poll + manual material request */
+    TK2_VENEERS = 2048,                     /* the block */
 };
 _Static_assert(TK2_BOUNCE + TK2_BOUNCE_WORDS * 4 <= TK2_FADE, "tk2 veneers: the bounce veneer overlaps the fade veneer");
 _Static_assert(TK2_FADE + TK2_FADE_WORDS * 4 <= TK2_CANVAS_OWN, "tk2 veneers: the fade veneer overlaps the canvas veneers");
@@ -482,6 +483,9 @@ static void patch_resource_memory(Module *m) {
 
 #include "tk2_mouse_camera.h"
 _Static_assert(TK2_MOUSE_WORDS == TK2_MOUSE_CAMERA_VENEER_WORDS, "tk2 mouse camera veneer word count mismatch");
+_Static_assert(TK2_AUTO_ATTACH % 16 == 0 && TK2_AUTO_ATTACH_BYTES % 16 == 0 &&
+               TK2_MOUSE + TK2_MOUSE_WORDS * 4 <= TK2_AUTO_ATTACH &&
+               TK2_AUTO_ATTACH + TK2_AUTO_ATTACH_BYTES <= TK2_VENEERS, "tk2 veneers: auto-attach overlaps");
 
 static void tk2_patches(Module *m) {
     patch_realtime(m);
@@ -491,6 +495,7 @@ static void tk2_patches(Module *m) {
     patch_bounce(m, block);
     patch_fade(m, block);
     patch_physics_steps(m, block);
+    runtime_auto_attach_install(m, block + TK2_AUTO_ATTACH);
     patch_canvas(m, block);
     patch_fixed_res(m);
     patch_render_res(m, block);

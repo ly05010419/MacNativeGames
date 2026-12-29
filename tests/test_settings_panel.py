@@ -20,13 +20,23 @@ INBOX = Path(os.environ.get('SHADER_INBOX_DIR') or ROOT.parent / 'MacNativeGames
 HAS_INBOX = bool(shutil.which('node')) and (INBOX / 'node_modules/@electric-sql/pglite').is_dir()
 
 
-def build_probe(compiler, executable):
-    """tests/settings_panel_probe.m as the base game (Tears of the Kingdom 1.2.1), with ImageIO for the shared pictures."""
+def build_probe(compiler, executable, *, extra_flags=(), fixture_flags=()):
+    """Settings frontend plus a synthetic NS1 display fixture; row probes may select their Edition flags."""
     gfx = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn'
-    return subprocess.run([compiler, '-std=c11', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-Wno-deprecated-declarations',
+    fixture = ROOT / 'tests/settings_output_fixture.c'
+    if extra_flags:
+        # Row-only NS2 probes reuse an NS1 display fixture with the same getter interface.
+        # Its version flags stay separate from the settings frontend's Edition flags.
+        fixture = Path(executable).with_suffix('.output.o')
+        build = subprocess.run([compiler, *fixture_flags, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wno-deprecated-declarations',
+                                '-I' + str(gfx / 'include'), '-c', str(ROOT / 'tests/settings_output_fixture.c'),
+                                '-o', str(fixture)], capture_output=True, text=True, timeout=120)
+        if build.returncode:
+            return build
+    return subprocess.run([compiler, *extra_flags, '-std=c11', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-Wno-deprecated-declarations',
                            '-I' + str(gfx / 'include'), '-Wl,-undefined,dynamic_lookup', '-Wl,-dead_strip',
                            str(ROOT / 'tests/settings_panel_probe.m'), str(ROOT / 'games/totk/runtime/input_prompts.m'),
-                           '-framework', 'CoreText', '-framework', 'CoreGraphics', str(ROOT / 'tests/settings_output_fixture.c'),
+                           '-framework', 'CoreText', '-framework', 'CoreGraphics', str(fixture),
                            *[str(gfx / f) for f in ('totk_mfx.m', 'totk_mfx_up.m', 'totk_taa.m', 'fps_overlay.c')],
                            '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'MetalFX', '-framework', 'QuartzCore',
                            '-framework', 'CoreVideo', '-framework', 'ImageIO', '-o', str(executable)],

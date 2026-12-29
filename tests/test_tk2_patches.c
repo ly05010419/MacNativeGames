@@ -779,7 +779,7 @@ static void check_aspect(float want) {
     check_unchanged(ASPECT_FROM + ASPECT_BRANCHES, ASPECT_FROM + ASPECT_SITES, "aspect stores");
     /* then the Vert+ stubs' room (unused here) and the effects page's 404 bytes of stubs (test_tk2_effects.h) at +992 */
     CHECK(empty(ASPECT_STUBS + ASPECT_STUB_BYTES * ASPECT_BRANCHES, BLOCK + 992) && empty(BLOCK + 992 + 404, BLOCK + 1408) &&
-          empty(VENEERS_END, HEADLOOK_V1), "a byte past the aspect stubs");   /* +1408: the button prompts' veneer, +1424: the physics steps' */
+          empty(BLOCK + 2048, HEADLOOK_V1), "a byte past the aspect stubs");   /* +1408: the button prompts' veneer, +1424: the physics steps' */
     CHECK(page_ratio() == want, "aspect ratio on the data page %g, want %g", page_ratio(), want);
 }
 /* The settings panel's ratios (runtime_aspect_set_ratio, settings_game.h), as on 1.4.3: Auto (PR #2280: the screen's
@@ -827,6 +827,10 @@ static void check_aspect_ratios(void) {
 }
 
 #include "test_tk2_effects.h"   /* the effects page's patches (effects_patch.h) */
+#include "../games/totk/runtime/auto_attach_sites.h"
+int runtime_front_game_input(void){return 0;}
+int runtime_setting_word(const char *name,char *word,size_t size){(void)name;(void)word;(void)size;return 0;}
+void runtime_setting_save(const char *name,const char *word,const char *what){(void)name;(void)word;(void)what;}
 #include "test_tk2_prompts.h"   /* the button prompts' hook (prompt_cache.h) */
 
 int main(int argc, char **argv) {
@@ -838,6 +842,8 @@ int main(int argc, char **argv) {
     m.base = mmap(NULL, m.size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (m.base == MAP_FAILED) return 2;
     for (unsigned i = 0; i < sizeof SITES / sizeof *SITES; i++) memcpy(m.base + SITES[i].off, &SITES[i].original, 4);
+    for(unsigned i=0;i<sizeof auto_attach_guards/sizeof *auto_attach_guards;i++)
+        memcpy(m.base+auto_attach_guards[i].off,&auto_attach_guards[i].word,4);
     place_effect_words();
     place_prompt_words();
     place_mouse_camera_words();
@@ -885,6 +891,8 @@ int main(int argc, char **argv) {
         test_allow_vert_symbols = 1;
     }
     runtime_game_patches(&m);
+    CHECK(runtime_auto_attach_available() && auto_attach_wrapped==2, "auto-attach callbacks not installed exactly once");
+    CHECK(bl_target(0x1da18e0)==BLOCK+1760 && bl_target(0xe53284)==BLOCK+1760+224, "auto-attach call targets");
     if (before) {
         for (uint64_t off = 0; off < TEXT_END; off += 4)
             if (before[off / 4] || word_at(off) != before[off / 4]) printf("%#llx\n", (unsigned long long)off);

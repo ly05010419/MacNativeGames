@@ -49,7 +49,7 @@ SWITCHES = ('TOTK_REALTIME', 'TOTK_HIGHFPS_FIX', 'TOTK_FADE_FIX', 'TOTK_EXCL_ACQ
             'TOTK_ROMFS_PATCHES_OUT', 'TOTK_ASPECT', 'TOTK_ASPECT_VERT', 'TOTK_LOD_SCALE', 'TOTK_FAR_SCALE',
             'TOTK_FOV_SCALE', 'TOTK_SHADOW_SCALE', 'TOTK_EXPORT_IOS', 'TOTK_VR_HEADLOOK', 'TOTK_VR_CONTROL',
             'TOTK_CAMERA_SETTINGS', 'TOTK_FIXED_RES', 'TOTK_RENDER_RES', 'TOTK_RESOURCE_EXTRA_MB', 'TOTK_ROMFS_MODS',
-            'TOTK_APP_POOL', 'TOTK_MOUSE_DIRECT')
+            'TOTK_APP_POOL', 'TOTK_MOUSE_DIRECT', 'TOTK_AUTO_ATTACH', 'TOTK_AUTO_ATTACH_LOG')
 ASPECT_LINE = ('Tears of the Kingdom NS2 aspect ratio: the settings panel picks Auto / 16:9 / 16:10 / 21:9 / 32:9, starts at %s; '
                '4 site(s), vertical view kept below 16:9')
 OVERLAY_SCRIPT = TOTK / 'scripts/make_output_res_overlay.py'
@@ -71,6 +71,7 @@ class Tk2Patches(unittest.TestCase):
              '-DGAME_TOTK2=1', '-DGAME_NS2=1', '-I' + str(TOTK / 'runtime'),
              '-I' + str(TOTK / 'third_party/d2r_gfx/gfx/nvn/include'),
              str(ROOT / 'tests/test_tk2_patches.c'), str(TOTK / 'runtime/game_patches_ns2.c'),
+             str(TOTK / 'runtime/auto_attach.c'),
              '-o', str(cls.executable)],
             capture_output=True, text=True)
         if build.returncode:
@@ -107,6 +108,12 @@ class Tk2Patches(unittest.TestCase):
         self.assertIn(ASPECT_LINE % 'auto', result.stderr)
         self.assertIn('Tears of the Kingdom NS2 effects page: LOD distance x1 at 12 sites, render distance x1, field of view '
                       'scaled, shadow resolution x1 (cascades and the sun\'s map), depth of field on', result.stderr)
+
+    def test_auto_attach_defaults_off(self):
+        self.assertIn('optional arrow repeat installed (off)', self.assert_passes('patch').stderr)
+
+    def test_auto_attach_explicit_opt_in(self):
+        self.assertIn('optional arrow repeat installed (on)', self.assert_passes('patch', TOTK_AUTO_ATTACH='1').stderr)
 
     def test_the_camera_distance_hook(self):
         """1.4.3's camera hook (totk_vr_headlook.h) at this program's camera update and view-0 setter: the harness checks
