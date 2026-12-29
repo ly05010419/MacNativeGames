@@ -26,7 +26,9 @@ import re
 import sys
 
 SCRIPTS = 'games/totk/scripts'     # Tears of the Kingdom and Breath of the Wild
-GAME_SCRIPTS = {'oot': 'games/oot/scripts'}   # a game whose mod tools are its own copy, by version (its RomFS folder)
+GAME_SCRIPTS = {'oot': 'games/oot/scripts',          # a game whose mod tools are its own copy, by version (its RomFS folder)
+                'acnh121': 'games/acnh/scripts', 'acnh301': 'games/acnh/scripts', 'acnh303': 'games/acnh/scripts'}
+ACNH_VERSIONS = ('acnh121', 'acnh301', 'acnh303')
 RULES = 3                           # S5.5: the validation rules a stored validation was made with (3, 2026-12-14:
                                     # a mod's own heap table counts as a file it replaces, not as one the app takes)
 PRODUCT = re.compile(r'\.Product\.(\d{3})(?=\.)')
@@ -150,8 +152,8 @@ def code_check(repo, version, exefs):
     exefs = Path(exefs)
     if not exefs.is_dir():
         return 'none'
-    if version.startswith('botw'):
-        return 'not_for_game'                        # S9.2: code mods are merged for Tears of the Kingdom only
+    if version.startswith('botw') or version in ACNH_VERSIONS:
+        return 'not_for_game'                        # S9.2: code mods are merged for Tears of the Kingdom and OoT only
     if (exefs / 'main').is_file():
         return 'whole_module'                        # S5.4 R3: mod_exefs refuses a whole replacement main
     key = main_key(repo) if version == 'v143' else other_key(repo, version)
@@ -176,6 +178,8 @@ def top_folders(repo, app, version):
 
 
 def _app_romfs(app, version):
+    if version in ACNH_VERSIONS:
+        return Path(app) / 'Contents/Resources/game/romfs'
     return Path(app) / 'Contents/Resources/totk/extracted' / version / 'romfs'
 
 

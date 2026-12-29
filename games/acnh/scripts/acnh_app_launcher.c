@@ -9,6 +9,9 @@
 #ifndef ACNH_DATA_FOLDER
 #error "ACNH_DATA_FOLDER: the packager passes the version's data folder name"
 #endif
+#ifndef ACNH_MODS_VERSION
+#error "ACNH_MODS_VERSION: the packager passes the version's mods folder key (acnh121, acnh301 or acnh303)"
+#endif
 
 int main(int argc, char **argv) {
     int check = launcher_check_asked(argc, argv, "Animal Crossing");
@@ -53,6 +56,11 @@ int main(int argc, char **argv) {
     char dlc[PATH_MAX]; launcher_join(dlc, b.game, "dlc");
     setenv("ACNH_DLC_DIR", dlc, 1);
     setenv("TOTK_CONTROLS", d.controls, 1);
+    /* The player's RomFS mods (docs/mods.md): this version's folder under the data folder, as the other ports';
+       runtime/romfs.c reads TOTK_ROMFS_MODS and validates each file against its manifest.tsv. */
+    char mods[PATH_MAX];
+    launcher_join(mods, d.data, "mods/" ACNH_MODS_VERSION);
+    setenv("TOTK_ROMFS_MODS", mods, 0);
     setenv("TOTK_MOVIE_PACE", "0", 1);
     setenv("TOTK_SHADER_ASYNC", "0", 0);
     /* Shader variants and pipelines the game met that the app's shader list lacks, sent to the shader inbox when the

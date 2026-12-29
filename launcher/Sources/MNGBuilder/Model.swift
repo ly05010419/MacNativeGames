@@ -134,7 +134,7 @@ final class Model: ObservableObject {
         "bw2": ["controls", "storage", "saves"],   // Settings and Mods once its panel has been checked in play (2026-12-16)
         "oot": ["mods", "controls", "storage", "saves"],   // Mods: 2026-12-04 (user: "做 12")
         "fefw": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)
-        "acnh": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)
+        "acnh": ["mods", "controls", "storage", "saves"],   // its settings are the game's own panel (key 1)
         "eow": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)
         "odyssey": ["controls", "storage", "saves"],
         "xc3": ["controls", "storage", "saves"],   // its settings are the game's own panel (key 1)

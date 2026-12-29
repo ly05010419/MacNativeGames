@@ -374,7 +374,7 @@ PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'bw2': ('controls', 'storage', 'saves'),   # Settings and Mods once its panel has been checked in play (2026-12-16)
          'oot': ('mods', 'controls', 'storage', 'saves'),   # Mods: RomFS mods and code patches (2026-12-04)
          'fefw': ('controls', 'storage', 'saves'),
-         'acnh': ('controls', 'storage', 'saves'),
+         'acnh': ('mods', 'controls', 'storage', 'saves'),   # Mods: RomFS mods on the Mods page (acnh303)
          'eow': ('controls', 'storage', 'saves'),
          'odyssey': ('controls', 'storage', 'saves'),
          'xc3': ('controls', 'storage', 'saves'),

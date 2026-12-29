@@ -131,8 +131,8 @@ TEXT = {
     'code.ok': ('Code patches for 1.4.3: switch on "its code" and build again to merge them.',
                 '有给 1.4.3 的代码补丁：打开“代码合进下次打包”，再打包才会合进去。'),
     'code.other_build': ('Code patches for another build of the game: not usable here.', '代码补丁是给游戏另一个版本的：这里用不了。'),
-    'code.not_for_game': ('Code patches (exefs/) are not supported for Breath of the Wild: only the romfs/ part is used.',
-                          '旷野之息不支持代码补丁（exefs/）：只用 romfs/ 部分。'),
+    'code.not_for_game': ('Code patches (exefs/) are not supported for Breath of the Wild or Animal Crossing: only the romfs/ part is used.',
+                          '旷野之息和动物森友会不支持代码补丁（exefs/）：只用 romfs/ 部分。'),
     'unread': ('The game reads its own version of these files, not these: {paths}', '游戏读的是这些文件它自己的版本，不读这些：{paths}'),
     'unread.tk2': ("The Nintendo Switch 2 Edition reads its own version of these files, not the Switch 1 game's: they do nothing "
                    'there: {paths}', 'NS2 版读的是这些文件它自己的版本，不读 Switch 1 版的：在这里不起作用：{paths}'),

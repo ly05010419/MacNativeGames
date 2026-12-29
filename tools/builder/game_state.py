@@ -23,8 +23,19 @@ def app_version(app):
     try:
         names = [p.name for p in folder.iterdir() if p.is_dir() and p.name != 'firmware']
     except OSError:
+        names = []
+    if len(names) == 1:
+        return names[0]
+    # Animal Crossing (games/acnh/build.py): its RomFS is Resources/game/romfs; the version key is its Info.plist version.
+    try:
+        import plistlib
+        info = plistlib.loads((Path(app) / 'Contents/Info.plist').read_bytes())
+    except (OSError, ValueError):
         return None
-    return names[0] if len(names) == 1 else None
+    if info.get('CFBundleIdentifier') == 'org.macnativegames.acnh':
+        return {'1.2.1': 'acnh121', '3.0.1': 'acnh301', '3.0.3': 'acnh303'}.get(
+            str(info.get('CFBundleShortVersionString', '')))
+    return None
 
 
 def _holder(path):
