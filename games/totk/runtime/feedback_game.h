@@ -59,7 +59,7 @@ static int triggers_wanted(void) {
     if (strcmp(w, "on")) fprintf(stderr, "[triggers] dualsense-triggers.txt: not on or off; on\n");
     return triggerChoice = 1;
 }
-#if defined(GAME_BOTW190) || defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
+#if defined(GAME_BOTW190) || defined(GAME_BOTW2) || defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
 #define BOW_STATE_SUPPORTED 1
 #else
 #define BOW_STATE_SUPPORTED 0
@@ -78,6 +78,9 @@ static int bow_state_now(void) {   /* the bow thread only */
 #if defined(GAME_BOTW190)
     uint64_t main_base = (uintptr_t)runtime_module_base("main");
     return main_base ? bow_state_botw190(main_base, bow_read) : BOW_UNKNOWN;
+#elif defined(GAME_BOTW2)
+    uint64_t main_base = (uintptr_t)runtime_module_base("main");
+    return main_base ? bow_state_botw2(main_base, bow_read) : BOW_UNKNOWN;
 #elif defined(TOTK_GAME_V143)
     uint64_t main_base = (uintptr_t)runtime_module_base("main");
     if (!runtime_save_opened()) return BOW_UNKNOWN;   /* the title's start / continue menu has a Player too (player, 2026-12-14) */

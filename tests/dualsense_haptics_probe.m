@@ -13,7 +13,7 @@ static AudioDeviceIOProc proc;
 static AudioObjectPropertyListenerBlock listener, outputListener;
 static AudioObjectID output = SPEAKERS;
 static dispatch_queue_t listenerQueue;
-static char saved[64];
+static char saved[64], hapticsFile[16];
 
 static UInt32 devices(AudioObjectID *d) { UInt32 n = 0; d[n++] = SPEAKERS; d[n++] = USB_DAC; if (plugged) d[n++] = PAD; return n; }
 OSStatus AudioObjectGetPropertyDataSize(AudioObjectID o, const AudioObjectPropertyAddress *a, UInt32 q, const void *qd, UInt32 *size) {
@@ -89,8 +89,14 @@ IOReturn IOHIDDeviceSetReport(IOHIDDeviceRef d, IOHIDReportType t, CFIndex id, c
 
 _Noreturn void runtime_fail(const char *what) { fprintf(stderr, "runtime_fail: %s\n", what); abort(); }
 uint64_t runtime_now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
-int runtime_setting_word(const char *name, char *word, size_t size) { (void)name; (void)word; (void)size; return 0; }
-void runtime_setting_save(const char *name, const char *word, const char *what) { (void)what; snprintf(saved, sizeof saved, "%s=%s", name, word); }
+int runtime_setting_word(const char *name, char *word, size_t size) {
+    if (!strcmp(name, "dualsense-haptics.txt") && hapticsFile[0]) { snprintf(word, size, "%s", hapticsFile); return 1; }
+    return 0;
+}
+void runtime_setting_save(const char *name, const char *word, const char *what) {
+    (void)what; snprintf(saved, sizeof saved, "%s=%s", name, word);
+    if (!strcmp(name, "dualsense-haptics.txt")) snprintf(hapticsFile, sizeof hapticsFile, "%s\n", word);
+}
 /* the rest of the runtime that gamepad_feedback.m names; not reached here */
 int runtime_dsu_motion_active(void) { return 0; }
 int runtime_gamepad_game_input(void) { return 1; }
@@ -191,8 +197,11 @@ int main(void) { @autoreleasepool {
     runtime_speaker_choose(1); settle(); assert(speakerOn && pad_speaker_active());
 
     runtime_haptics_choose(0); settle(); assert(!speakerOn && !pad_speaker_active()); assert(!dsPlaying && stops == 1 && !proc && !strcmp(saved, "dualsense-haptics.txt=off"));
-    cable(0); cable(1); assert(!dsPlaying);                          /* off stays off */
-    runtime_haptics_choose(1); settle(); assert(dsPlaying && starts == 2);
+    /* Issue #2672 persistence check: saved "off\n" survives a cold reload and reconnects. */
+    atomic_store(&dsChoice, -1); assert(!runtime_haptics_choice());
+    cable(0); cable(1); assert(!dsPlaying && !runtime_haptics_choice());   /* off stays off */
+    runtime_haptics_choose(1); settle(); assert(dsPlaying && starts == 2 && runtime_haptics_choice());
+    atomic_store(&dsChoice, -1); assert(runtime_haptics_choice());
 
     cable(0); assert(!dsPlaying && stops == 2 && hidCloses == hidOpens);                      /* unplugged */
     formatReady = 0; cable(1); assert(!dsPlaying && starts == 2);    /* not ready: tried again by itself */

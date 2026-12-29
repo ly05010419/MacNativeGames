@@ -151,6 +151,13 @@
    (blueprint_live.h BL_MGR_AT); shared into Tears of the Kingdom's list (blueprint_site.h BLUEPRINT_GAME) */
 #define SETTINGS_HAS_BLUEPRINTS 1
 #endif
+#if defined(GAME_BOTW2) && !TARGET_OS_IPHONE
+/* the 金手指 page on Breath of the Wild NS2 Edition: the app's own durability cheat for its build (417ADA05F4C747CD,
+   cheats_mng.h under GAME_BOTW2, scripts/make_mng_cheats.py BUILDS['bw2']); 下载 asks the same collection as 1.9.0 for
+   this build's file, which it has none of yet (the page says so cleanly) */
+#define SETTINGS_HAS_CHEATS 1
+#define SETTINGS_CHEATS_SOURCE "https://raw.githubusercontent.com/banwe1/Switch1-cheats/main/%%E9%%87%%91%%E6%%89%%8B%%E6%%8C%%87%%20AI%%E6%%95%%B4%%E7%%90%%86/cheats/%%E5%%A1%%9E%%E5%%B0%%94%%E8%%BE%%BE%%E4%%BC%%A0%%E8%%AF%%B4%%E6%%97%%B7%%E9%%87%%8E%%E4%%B9%%8B%%E6%%81%%AF_%%E7%%BE%%8E%%E7%%89%%88v1.9.0_%%E9%%87%%91%%E6%%89%%8B%%E6%%8C%%87_01007EF00011E000_%s.txt"
+#endif
 #if defined(TOTK_GAME_V143) || defined(GAME_BOTW190) || defined(GAME_TOTK2)
 #define SETTINGS_HAS_AA_ROWS 1   /* the effects page's quality row follows the method (settings_aa_rebuild, part 2) */
 #endif
@@ -1058,7 +1065,7 @@ static const SettingsAction *settings_actions(int *count) {
   {KEYMAP_Y,"攻击","Attack","Y"},
   {KEYMAP_ZR,"弓（按住拉弓）","Bow (hold to draw)","ZR"},
   {KEYMAP_ZL,"锁定 / 举盾","Lock on / Shield","ZL"},
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
   {KEYMAP_L,"希卡石能力","Rune","L"},
 #else
   {KEYMAP_L,"能力","Ability","L"},

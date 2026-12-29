@@ -28,7 +28,7 @@ static NSString *diagram_action_short(int action) {
   case KEYMAP_Y:return settings_text("攻击","Attack");
   case KEYMAP_ZR:return settings_text("弓","Bow");
   case KEYMAP_ZL:return settings_text("锁定","Lock on");
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
   case KEYMAP_L:return settings_text("希卡石","Rune");
 #else
   case KEYMAP_L:return settings_text("能力","Ability");

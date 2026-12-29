@@ -2993,7 +2993,7 @@ def write_rewritten_words(retail, res, version, game, python, logs):
     python: the work folder's environment (prepare_work: requirements.txt), which reads the retail main's LZ4-compressed
     segments; this process may be MNG Launcher's own Python, standard library only: reading it here stopped every update
     and build of both games on Launcher 1.2.2 and 1.2.3 (#2516, tests/test_rewritten_words.py WithTheLaunchersPython)."""
-    if game not in ('totk', 'botw', 'tk2'):   # tk2: the NS2 Edition's own cheats (make_mng_cheats.py BUILDS['tk2'])
+    if game not in ('totk', 'botw', 'tk2', 'bw2'):   # tk2, bw2: the NS2 Editions' own cheats (make_mng_cheats.py)
         return
     import rewritten_words
     patched = res / f'rewritten/{version}/main.patched.bin'
