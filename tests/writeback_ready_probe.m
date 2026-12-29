@@ -90,11 +90,24 @@ int main(void) {
     wb_ent *was_ready[] = {&cur};
     run(was_ready, 1, 0);                                                           /* read back, inside the section */
 #if defined(GAME_BOTW) || defined(GAME_BOTW2)
-    /* Late-slot targets (ser=11476 512x512 RGBA8): handed off to completion without taking the replay section or tagging a blit,
-       ONLY AFTER botw_late_commit arms late_fence == fence (a merely reserved late_pending entry must still take the replay section). */
+    /* Late-slot targets (ser=11476 512x512 RGBA8): botw_late_note pre-reserves Metal buffer, edge snapshot, and job slot
+       so late_pending == fence cannot fail in botw_late_commit and FlushMappedRange (force=0) skips nvn_replay_enter().
+       Allocation failure leaves late_pending == 0 (takes replay section). force=1/2 still take the replay section unless
+       GAME_BOTW2 learned async-staged (late_inv_ok == 1, force=2 only). */
     wb_ent late_reserved = {.fence=25, .late_pending=25, .late_fence=0};
     wb_ent *late_unarmed[] = {&late_reserved};
-    run(late_unarmed, 1, 0);
+    run(late_unarmed, 1, 1);
+    assert(last_blit == 0);
+    enters = leaves = bodies = steps4 = 0; body_ready = -1; last_blit = -1;
+    wb_write_list(late_unarmed, 1, 2);                                               /* force=2 (InvalidateMappedRange) still takes the replay section */
+    assert(bodies == 1 && body_ready == 0 && enters == 1 && leaves == 1 && last_blit == 1);
+    wb_ent late_failed = {.fence=25, .late_pending=0, .late_fence=0};                /* alloc failure in botw_late_note -> synchronous fallback */
+    wb_ent *late_fail_list[] = {&late_failed};
+    run(late_fail_list, 1, 0);
+    assert(last_blit == 1);
+    wb_ent late_stale_pend = {.fence=25, .late_pending=20, .late_fence=0};           /* stale late_pending != fence -> synchronous fallback */
+    wb_ent *late_sp_list[] = {&late_stale_pend};
+    run(late_sp_list, 1, 0);
     assert(last_blit == 1);
     wb_ent late_ok = {.fence=25, .late_pending=25, .late_fence=25};
     wb_ent *late_only[] = {&late_ok};
@@ -113,6 +126,31 @@ int main(void) {
     enters = leaves = bodies = steps4 = 0; body_ready = -1; last_blit = -1;
     wb_write_list(late_only, 1, 2);                                                 /* force=2 (InvalidateMappedRange) still takes the replay section */
     assert(bodies == 1 && body_ready == 0 && enters == 1 && leaves == 1 && last_blit == 1);
+#ifdef GAME_BOTW2
+    /* GAME_BOTW2 learned recurring small staged target: late_inv_ok == 1 hands off force=2 (InvalidateMappedRange) without
+       taking the replay section, while force=1 (eager), stale fences, and mixed non-ready lists still take it. */
+    wb_ent late_inv = {.fence=25, .late_pending=25, .late_fence=0, .late_inv_ok=1};
+    wb_ent *late_inv_only[] = {&late_inv};
+    enters = leaves = bodies = steps4 = 0; body_ready = -1; last_blit = -1;
+    wb_write_list(late_inv_only, 1, 2);
+    assert(bodies == 1 && body_ready == 1 && enters == 0 && leaves == 0 && steps4 == 1 && last_blit == 0);
+    enters = leaves = bodies = steps4 = 0; body_ready = -1; last_blit = -1;
+    wb_write_list(late_inv_only, 1, 1);                                             /* force=1 (eager) always waits strictly */
+    assert(bodies == 1 && body_ready == 0 && enters == 1 && leaves == 1 && last_blit == 1);
+    wb_ent *late_inv_and_staged[] = {&late_inv, &staged};
+    enters = leaves = bodies = steps4 = 0; body_ready = -1; last_blit = -1;
+    wb_write_list(late_inv_and_staged, 2, 2);
+    assert(bodies == 1 && body_ready == 1 && enters == 0 && leaves == 0 && last_blit == 0);
+    wb_ent *late_inv_and_plain[] = {&late_inv, &plain};
+    enters = leaves = bodies = steps4 = 0; body_ready = -1; last_blit = -1;
+    wb_write_list(late_inv_and_plain, 2, 2);
+    assert(bodies == 1 && body_ready == 0 && enters == 1 && leaves == 1 && last_blit == 1);
+    wb_ent late_inv_stale = {.fence=25, .late_pending=20, .late_fence=0, .late_inv_ok=1};
+    wb_ent *late_inv_stale_l[] = {&late_inv_stale};
+    enters = leaves = bodies = steps4 = 0; body_ready = -1; last_blit = -1;
+    wb_write_list(late_inv_stale_l, 1, 2);
+    assert(bodies == 1 && body_ready == 0 && enters == 1 && leaves == 1 && last_blit == 1);
+#endif
 #endif
     puts("ready write-back lists skip the replay section; others and the switch keep it; stale stages are read back");
     return 0;

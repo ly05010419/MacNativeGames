@@ -163,7 +163,9 @@ int main(void) {
     for (int k = 0; k < LATE_LEARN; k++) late_count(mask.serial);
     if (late_ring(mask.serial) < 0) MDIE("barrier: mask not learned");
 
-    /* (A) Pause between wb_note and botw_late_commit with injected allocation failure. */
+    /* (A1) HALF 1 fast-path: FlushMappedRange mid-submission (between wb_note and botw_late_commit) returns
+       IMMEDIATELY while submit thread still holds nvn_replay_enter(), with ZERO replay_enter stall, and
+       botw_late_commit + late_land still land 100% of pixels cleanly! */
     dm_guest_write_prepare(backing, span); memset(backing, 0, span);
     nvn_replay_enter();
     mtl_sub_begin(); op_hdr end = {OP_END, 8}; mtl_exec((const uint8_t *)&end);
@@ -175,20 +177,47 @@ int main(void) {
     id<MTL4RenderCommandEncoder> en = enc_r_begin(rp); enc_r_end(en);
     wb_note(&mask);
 
-    /* Confirm late_fence is STILL 0 while late_pending == fence (not prematurely armed). */
+    /* Confirm late_pending == fence (pre-reserved) while late_fence is still 0 before botw_late_commit. */
     pthread_mutex_lock(&g_smu);
     wb_ent *e = nvn_hm_get(&g_wb, &mask.serial);
-    if (!e || e->late_fence != 0 || e->late_pending != e->fence) MDIE("barrier A: premature late_fence arm before commit");
+    if (!e || e->late_fence != 0 || e->late_pending != e->fence) MDIE("barrier A1: expected late_pending == fence, late_fence == 0");
     pthread_mutex_unlock(&g_smu);
 
-    /* Start game thread calling FlushMappedRange right now while submit thread holds replay_enter! */
+    /* Start game thread calling FlushMappedRange right now while submit thread holds replay_enter!
+       It MUST complete WITHOUT waiting for nvn_replay_leave()! */
+    uint64_t freed_a1 = atomic_load(&g_late_freed);
     g_flusher_started = g_flusher_done = 0;
     pthread_t thr;
-    if (pthread_create(&thr, NULL, flusher_thread, NULL)) MDIE("pthread_create A");
+    if (pthread_create(&thr, NULL, flusher_thread, NULL)) MDIE("pthread_create A1");
+    pthread_join(thr, NULL);
+    if (atomic_load(&g_late_freed) != freed_a1 + 1) MDIE("barrier A1: FlushMappedRange did not fast-hand-off late_pending");
+    mtl_sub_commit();
+    nvn_replay_leave();
+    mtl_finish();
+    for (size_t i = 0; i < (size_t)side * side; i++) {
+        if (lm[i * bpp + 1] != 255) MDIE("barrier A1: fast late_pending handoff lost pixel %zu (%u != 255)", i, lm[i * bpp + 1]);
+    }
+
+    /* (A2) Allocation-failure fallback: inject reservation failure in botw_late_note (g_late_test_inject_fail=1).
+       e->late_pending stays 0 -> concurrent FlushMappedRange MUST block on nvn_replay_enter() and land 100% synchronously! */
+    dm_guest_write_prepare(backing, span); memset(backing, 0, span);
+    nvn_replay_enter();
+    mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+    id<MTL4RenderCommandEncoder> en_a2 = enc_r_begin(rp); enc_r_end(en_a2);
+    atomic_store(&g_late_test_inject_fail, 1);
+    wb_note(&mask);
+    atomic_store(&g_late_test_inject_fail, 0);
+
+    pthread_mutex_lock(&g_smu);
+    e = nvn_hm_get(&g_wb, &mask.serial);
+    if (!e || e->late_fence != 0 || e->late_pending != 0) MDIE("barrier A2: alloc failure still set late_pending/late_fence");
+    pthread_mutex_unlock(&g_smu);
+
+    g_flusher_started = g_flusher_done = 0;
+    if (pthread_create(&thr, NULL, flusher_thread, NULL)) MDIE("pthread_create A2");
     pthread_mutex_lock(&g_bmu);
     while (!g_flusher_started) pthread_cond_wait(&g_bcv, &g_bmu);
     pthread_mutex_unlock(&g_bmu);
-    /* Give flusher time to pop g_wb and hit nvn_replay_enter() — it MUST NOT finish early! */
     for (int w = 0; w < 50; w++) {
         pthread_mutex_lock(&g_smu); int gone = nvn_hm_get(&g_wb, &mask.serial) == NULL; pthread_mutex_unlock(&g_smu);
         if (gone) break;
@@ -196,18 +225,48 @@ int main(void) {
     }
     usleep(5000);
     pthread_mutex_lock(&g_bmu);
-    if (g_flusher_done) MDIE("barrier A: FlushMappedRange returned before botw_late_commit ran!");
+    if (g_flusher_done) MDIE("barrier A2: FlushMappedRange returned early despite allocation failure!");
     pthread_mutex_unlock(&g_bmu);
 
-    /* Inject allocation failure in botw_late_commit, commit, and release replay_enter! */
-    atomic_store(&g_late_test_inject_fail, 1);
     mtl_sub_commit();
-    atomic_store(&g_late_test_inject_fail, 0);
     nvn_replay_leave();
     pthread_join(thr, NULL);
-    /* Verify synchronous fallback landed EVERY SINGLE PIXEL! */
     for (size_t i = 0; i < (size_t)side * side; i++) {
-        if (lm[i * bpp + 1] != 255) MDIE("barrier A: alloc failure lost pixel %zu (%u != 255)", i, lm[i * bpp + 1]);
+        if (lm[i * bpp + 1] != 255) MDIE("barrier A2: alloc failure fallback lost pixel %zu (%u != 255)", i, lm[i * bpp + 1]);
+    }
+
+    /* (A3) HALF 1 strict InvalidateMappedRange coherency after Flush fast-drop BEFORE botw_late_commit():
+       1. Submit thread holds replay_enter, renders green=177, calls wb_note (in g_late_sub, NOT yet in g_late_fly).
+       2. FlushMappedRange fast-drops g_wb immediately (g_wb and g_wb_fly are now BOTH empty!).
+       3. Explicit InvalidateMappedRange runs BEFORE mtl_sub_commit(): MUST observe g_late_sub, wait for
+          botw_late_commit() -> GPU -> late_land, and see 100% green=177 without mtl_finish()! */
+    dm_guest_write_prepare(backing, span); memset(backing, 0, span);
+    nvn_replay_enter();
+    mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+    rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 177.0 / 255.0, 0, 1);
+    id<MTL4RenderCommandEncoder> en_a3 = enc_r_begin(rp); enc_r_end(en_a3);
+    wb_note(&mask);
+    g_flush_fn((const NVNmemoryPool *)&pool, (ptrdiff_t)off + 1, 2);
+    pthread_mutex_lock(&g_smu);
+    if (nvn_hm_get(&g_wb, &mask.serial) != NULL || g_wb_fly != NULL) MDIE("barrier A3: g_wb or g_wb_fly not empty after fast flush");
+    pthread_mutex_unlock(&g_smu);
+
+    g_inv_started = g_inv_done = 0;
+    pthread_t inv_a3;
+    if (pthread_create(&inv_a3, NULL, invalidator_thread, NULL)) MDIE("pthread_create A3 inv");
+    pthread_mutex_lock(&g_bmu);
+    while (!g_inv_started) pthread_cond_wait(&g_bcv, &g_bmu);
+    pthread_mutex_unlock(&g_bmu);
+    usleep(5000);
+    pthread_mutex_lock(&g_bmu);
+    if (g_inv_done) MDIE("barrier A3: InvalidateMappedRange returned before g_late_sub committed!");
+    pthread_mutex_unlock(&g_bmu);
+
+    mtl_sub_commit();
+    nvn_replay_leave();
+    pthread_join(inv_a3, NULL);
+    for (size_t i = 0; i < (size_t)side * side; i++) {
+        if (lm[i * bpp + 1] != 177) MDIE("barrier A3: InvalidateMappedRange missed g_late_sub pixel %zu (%u != 177)", i, lm[i * bpp + 1]);
     }
 
     /* (B) Concurrent mid-copy barrier: Frame 1 = green 64, Frame 2 = green 192 paused while c->busy == 1. */
@@ -404,6 +463,91 @@ int main(void) {
         if (lm[i * bpp + 1] != 222) MDIE("barrier D: 3-thread Invalidate missed late job at pixel %zu (%u != 222)", i, lm[i * bpp + 1]);
     }
 
+    /* (E) HALF 2: Learned recurring small staged target (128x128 RGBA8, 64 KiB) via InvalidateMappedRange:
+       (E1) InvalidateMappedRange returns IMMEDIATELY while submit thread holds nvn_replay_enter() (ZERO replay/GPU stall!),
+            and botw_late_commit + late_land land 100% of pixels cleanly!
+       (E2) Mid-copy tear-free sync while c->busy == 1: InvalidateMappedRange waits in botw_late_sync_busy until
+            late_land finishes writing green=205 over green=88 -> 100% uniform pixels, ZERO tearing! */
+    {
+        unsigned sside = 128;
+        tex_t st = {.serial = 0xffffdd20, .d = {.width = sside, .height = sside, .depth = 1, .levels = 1,
+            .target = 1, .format = NVN_FORMAT_RGBA8, .flags = 0x40,
+            .swizzle_r = 2, .swizzle_g = 3, .swizzle_b = 4, .swizzle_a = 5}};
+        nvn_tex_layout(&st.d, &st.L);
+        size_t sspan = (off + st.L.size + pg * 2 - 1) & ~(pg - 1);
+        uint8_t *sback = mmap(NULL, sspan, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (sback == MAP_FAILED) MDIE("barrier E mmap");
+        uint8_t *slm = sback + off;
+        pool_t spool = {.magic = MAGIC('P','O','O','L'), .mem = sback, .size = sspan, .flags = 0x24};
+        st.mem = slm; st.pool = &spool;
+        mtl_pool_add(sback, sspan); nvn_dirty_add_range(sback, sspan);
+        MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:sside height:sside mipmapped:NO];
+        sd.storageMode = MTLStorageModePrivate; sd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        id<MTLTexture> stex = [g_dev newTextureWithDescriptor:sd];
+        if (!stex) MDIE("barrier E texture");
+        res_add(stex); serial_put(st.serial, stex);
+        const pool_t *saved_pool = g_test_pool;
+        g_test_pool = &spool;
+
+        for (int k = 0; k < STAGED_ASYNC_LEARN; k++) botw_staged_async_count(st.serial);
+        dm_guest_write_prepare(sback, sspan); memset(sback, 0, sspan);
+        nvn_replay_enter();
+        mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+        MTL4RenderPassDescriptor *srp = [MTL4RenderPassDescriptor new];
+        srp.colorAttachments[0].texture = stex; srp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        srp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        srp.colorAttachments[0].clearColor = MTLClearColorMake(0, 88.0 / 255.0, 0, 1);
+        srp.renderTargetWidth = srp.renderTargetHeight = sside;
+        id<MTL4RenderCommandEncoder> sen1 = enc_r_begin(srp); enc_r_end(sen1);
+        wb_note(&st);
+        uint64_t freed_e1 = atomic_load(&g_late_freed);
+        g_inv_started = g_inv_done = 0;
+        pthread_t inv_e1;
+        if (pthread_create(&inv_e1, NULL, invalidator_thread, NULL)) MDIE("pthread_create E1");
+        pthread_join(inv_e1, NULL);   /* MUST finish while submit thread STILL holds nvn_replay_enter()! */
+        if (atomic_load(&g_late_freed) != freed_e1 + 1) MDIE("barrier E1: InvalidateMappedRange did not async-hand-off");
+        mtl_sub_commit();
+        nvn_replay_leave();
+        mtl_finish();
+        for (size_t i = 0; i < (size_t)sside * sside; i++) {
+            if (slm[i * bpp + 1] != 88) MDIE("barrier E1 pixel %zu: %u != 88", i, slm[i * bpp + 1]);
+        }
+
+        /* E2: Mid-copy tear-free sync on InvalidateMappedRange while c->busy == 1. */
+        g_busy_hit = g_busy_go = 0;
+        g_late_test_on_busy = on_late_busy;
+        nvn_replay_enter();
+        mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+        srp.colorAttachments[0].clearColor = MTLClearColorMake(0, 205.0 / 255.0, 0, 1);
+        id<MTL4RenderCommandEncoder> sen2 = enc_r_begin(srp); enc_r_end(sen2);
+        wb_note(&st); mtl_sub_commit();
+        nvn_replay_leave();
+        pthread_mutex_lock(&g_bmu);
+        while (!g_busy_hit) pthread_cond_wait(&g_bcv, &g_bmu);
+        pthread_mutex_unlock(&g_bmu);
+
+        g_inv_started = g_inv_done = 0;
+        if (pthread_create(&inv_e1, NULL, invalidator_thread, NULL)) MDIE("pthread_create E2");
+        pthread_mutex_lock(&g_bmu);
+        while (!g_inv_started) pthread_cond_wait(&g_bcv, &g_bmu);
+        pthread_mutex_unlock(&g_bmu);
+        usleep(5000);
+        pthread_mutex_lock(&g_bmu);
+        if (g_inv_done) MDIE("barrier E2: InvalidateMappedRange returned while late_land was busy mid-copy!");
+        g_busy_go = 1;
+        pthread_cond_broadcast(&g_bcv);
+        pthread_mutex_unlock(&g_bmu);
+        pthread_join(inv_e1, NULL);
+        g_late_test_on_busy = NULL;
+        for (size_t i = 0; i < (size_t)sside * sside; i++) {
+            if (slm[i * bpp + 1] != 205) MDIE("barrier E2 torn pixel %zu: %u != 205", i, slm[i * bpp + 1]);
+        }
+
+        g_test_pool = saved_pool;
+        mtl_finish(); serial_del(st.serial); defer_obj_release(stex);
+        nvn_dirty_remove_range(sback); mtl_pool_del(sback); munmap(sback, sspan);
+    }
+
     mtl_finish(); serial_del(mask.serial); defer_obj_release(rendered);
     nvn_dirty_remove_range(backing); mtl_pool_del(backing); munmap(backing, span);
     puts("ok: bw2 barrier tests passed");
@@ -412,14 +556,15 @@ int main(void) {
 """
 
 KILLSWITCH_HARNESS = COMMON_PREAMBLE + r"""
-/* Tests each kill-switch independently according to argv[1] = "late" | "tiny" | "alias",
-   verifying the targeted switch is OFF while the other two features remain ON. */
+/* Tests each kill-switch independently according to argv[1] = "late" | "tiny" | "alias" | "staged_async",
+   verifying the targeted switch is OFF while the other features remain ON. */
 int main(int argc, char **argv) {
     install_handlers();
     if (argc < 2) MDIE("missing mode");
     int off_late = !strcmp(argv[1], "late");
     int off_tiny = !strcmp(argv[1], "tiny");
     int off_alias = !strcmp(argv[1], "alias");
+    int off_staged_async = !strcmp(argv[1], "staged_async");
     if (![MTLCreateSystemDefaultDevice() supportsFamily:MTLGPUFamilyMetal4]) return 77;
     mtl_init();
 
@@ -507,6 +652,45 @@ int main(int argc, char **argv) {
         if (((float *)mem)[c] != expv) MDIE("tiny mode %s channel %d: %g != %g", argv[1], c, ((float *)mem)[c], expv);
     }
 
+    /* Check staged-async invalidate switch state (TOTK_BOTW_STAGED_ASYNC). */
+    tex_t st = {.serial = 0xffffcc03, .d = {.width = 128, .height = 128, .depth = 1, .levels = 1,
+        .target = 1, .format = NVN_FORMAT_RGBA8, .flags = 0x40,
+        .swizzle_r = 2, .swizzle_g = 3, .swizzle_b = 4, .swizzle_a = 5}};
+    nvn_tex_layout(&st.d, &st.L);
+    st.mem = mem; st.pool = &pool;
+    MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:128 height:128 mipmapped:NO];
+    sd.storageMode = MTLStorageModePrivate; sd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    id<MTLTexture> stex = [g_dev newTextureWithDescriptor:sd];
+    if (!stex) MDIE("killswitch staged texture");
+    res_add(stex); serial_put(st.serial, stex);
+    for (int k = 0; k < STAGED_ASYNC_LEARN; k++) botw_staged_async_count(st.serial);
+    dm_guest_write_prepare(mem, st.L.size); memset(mem, 0, st.L.size);
+    mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+    MTL4RenderPassDescriptor *srp = [MTL4RenderPassDescriptor new];
+    srp.colorAttachments[0].texture = stex; srp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    srp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    srp.colorAttachments[0].clearColor = MTLClearColorMake(0, 1, 0, 1);
+    srp.renderTargetWidth = srp.renderTargetHeight = 128;
+    id<MTL4RenderCommandEncoder> sen = enc_r_begin(srp); enc_r_end(sen);
+    wb_note(&st);
+    pthread_mutex_lock(&g_smu);
+    wb_ent *se = nvn_hm_get(&g_wb, &st.serial);
+    int inv_ok = se ? WB_LATE_INV_OK(se) : -1;
+    pthread_mutex_unlock(&g_smu);
+    int expect_inv_async = !off_late && !off_staged_async;
+    if (inv_ok != expect_inv_async) MDIE("staged_async mode %s: late_inv_ok=%d != %d", argv[1], inv_ok, expect_inv_async);
+    mtl_sub_commit();
+    uint64_t sfreed0 = atomic_load(&g_late_freed);
+    mtl_pool_invalidate(&pool, 1, 2);
+    if (expect_inv_async) {
+        if (atomic_load(&g_late_freed) != sfreed0 + 1) MDIE("staged_async mode %s did not hand off invalidate", argv[1]);
+        mtl_finish();
+    } else {
+        if (atomic_load(&g_late_freed) != sfreed0) MDIE("staged_async mode %s unexpectedly handed off invalidate", argv[1]);
+    }
+    if (mem[1] != 255) MDIE("staged_async mode %s did not land green (%u)", argv[1], mem[1]);
+    serial_del(st.serial); defer_obj_release(stex);
+
     res_remove(ttex); serial_del(mask.serial); defer_obj_release(rendered); mtl_finish();
     nvn_dirty_remove_range(mem); mtl_pool_del(mem); munmap(mem, span);
     printf("ok: bw2 kill switch %s verified\n", argv[1]);
@@ -558,11 +742,12 @@ class Botw2Writeback(unittest.TestCase):
                 ('late', {'TOTK_BOTW_LATE_WB': '0'}),
                 ('tiny', {'TOTK_BOTW_TINY_WB': '0'}),
                 ('alias', {'TOTK_BOTW_SAMPLED_COPY': '0'}),
+                ('staged_async', {'TOTK_BOTW_STAGED_ASYNC': '0'}),
             ]
             for mode, extra_env in cases:
                 with self.subTest(kill_switch=mode):
                     env = {k: v for k, v in os.environ.items()
-                           if k not in ('TOTK_BOTW_LATE_WB', 'TOTK_BOTW_TINY_WB', 'TOTK_BOTW_SAMPLED_COPY')}
+                           if k not in ('TOTK_BOTW_LATE_WB', 'TOTK_BOTW_TINY_WB', 'TOTK_BOTW_SAMPLED_COPY', 'TOTK_BOTW_STAGED_ASYNC')}
                     env.update(extra_env)
                     run = subprocess.run([str(prog), mode], env=env, capture_output=True, text=True, timeout=60)
                     if run.returncode == NO_METAL4:

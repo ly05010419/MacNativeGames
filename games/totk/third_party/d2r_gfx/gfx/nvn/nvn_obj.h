@@ -246,8 +246,8 @@ typedef struct { botw_wb_skip inline_s[BOTW_WB_SKIP_INLINE]; botw_wb_skip *heap_
 void botw_wb_skip_reset(botw_skip_list *sl);
 #define BOTW_WB_ENT_FIELDS uint64_t fence; void *stage; uint64_t stage_fence; uint64_t late_fence; uint64_t late_pending; uint64_t render_id; botw_skip_list skips;
 void botw_wb_sub_note(uint64_t serial);
-#define BOTW_WB_NOTED(e, k) (e)->fence = __atomic_load_n(&g_fence, __ATOMIC_RELAXED) + 1; botw_wb_skip_reset(&(e)->skips); (e)->late_fence = 0; (e)->render_id = botw_render_note(&(e)->t, (e)->obj, (e)->stamp, (e)->pools); (e)->late_pending = botw_late_note(&(e)->t, (e)->obj, (e)->stamp, (e)->pools, (e)->fence, (e)->render_id); botw_wb_sub_note(k);
-#define BOTW_WB_STAGE_FREE_AT(e, rf) if ((e)->stage) { defer_obj_at((__bridge id)(e)->stage, 0, (rf)); CFRelease((e)->stage); } botw_wb_skip_reset(&(e)->skips); if (!((e)->late_fence && (e)->late_fence == (e)->fence)) botw_render_gone((e)->t.mem, (e)->pools, (e)->render_id);
+#define BOTW_WB_NOTED(e, k) (e)->fence = __atomic_load_n(&g_fence, __ATOMIC_RELAXED) + 1; botw_wb_skip_reset(&(e)->skips); (e)->late_fence = 0; (e)->render_id = botw_render_note(&(e)->t, (e)->obj, (e)->stamp, (e)->pools); (e)->late_pending = botw_late_note(&(e)->t, (e)->obj, (e)->stamp, (e)->pools, (e)->fence, (e)->render_id, NULL); botw_wb_sub_note(k);
+#define BOTW_WB_STAGE_FREE_AT(e, rf) if ((e)->stage) { defer_obj_at((__bridge id)(e)->stage, 0, (rf)); CFRelease((e)->stage); } botw_wb_skip_reset(&(e)->skips); if (!(((e)->late_fence && (e)->late_fence == (e)->fence) || WB_LATE_PENDING(e))) botw_render_gone((e)->t.mem, (e)->pools, (e)->render_id);
 #define BOTW_WB_STAGE_FREE(e) BOTW_WB_STAGE_FREE_AT(e, ((e)->stage_fence > (e)->fence ? (e)->stage_fence : (e)->fence ? (e)->fence : __atomic_load_n(&g_fence, __ATOMIC_ACQUIRE) + 1))
 void botw_wb_stage_encode(void);
 #define BOTW_WB_STAGE() botw_wb_stage_encode();
@@ -256,8 +256,9 @@ void botw_wb_stage_encode(void);
    does not wait for them: the uploads the replay of the next frame keeps committing sit behind this frame's GPU work, and
    the 1 ms polls held the game's main thread there for about a quarter of its time (1.6.0, Hebra, 2026-10-27). */
 #define WB_STAGED(e) ((e)->stage && (e)->stage_fence >= (e)->fence)
-#define WB_LATE_FENCE(e) (e)->late_fence   /* armed in botw_late_commit after buffer/job/callback are ready */
+#define WB_LATE_FENCE(e) (e)->late_fence   /* armed in botw_late_commit after blit copy and callback are queued */
 #define WB_LATE_PENDING(e) ((e)->late_pending && (e)->late_pending == (e)->fence)
+#define WB_LATE_INV_OK(e) 0
 #define BOTW_WB_IS_STAGED(e) WB_STAGED(e)   /* TOTK_TIMELINE wb_out: a list with a read-back blit */
 #define WB_WAIT_GPU(list, nl) { uint64_t need_ = 0; int blit_ = 0; for (int i_ = 0; i_ < (nl); i_++) { if ((list)[i_]->fence > need_) need_ = (list)[i_]->fence; \
         if ((list)[i_]->stage_fence > need_) need_ = (list)[i_]->stage_fence; blit_ |= !WB_STAGED((list)[i_]); } if (need_) mtl_wait(need_, UINT64_MAX); \
@@ -348,21 +349,23 @@ void oot_mfx_no_ui_scene(void);   /* as Breath of the Wild's botw_mfx_no_ui_scen
    waited as long, and every other frame took 15 ms (ns2-tl-2, 2026-12-10). TOTK_WB_STAGE=0 turns the copies off. */
 #ifdef GAME_BOTW2
 /* Breath of the Wild NS2 Edition shares Switch 1's grass-mask late write-back, tiny completion write-back,
-   and pending-render aliasing (ser=11476 512x512 RGBA8 plus tiny 1x1/3x3/8x8 targets). */
+   pending-render aliasing (ser=11476 512x512 RGBA8 plus tiny 1x1/3x3/8x8 targets), and completion-time async
+   landing for recurring per-frame small staged invalidates (<= WB_STAGE_MAX; TOTK_BOTW_STAGED_ASYNC=0 disables). */
 #define BOTW_WB_SKIP_INLINE 4
 typedef struct { size_t lo, hi; } botw_wb_skip;
 typedef struct { botw_wb_skip inline_s[BOTW_WB_SKIP_INLINE]; botw_wb_skip *heap_s; int n, cap; } botw_skip_list;
 void botw_wb_skip_reset(botw_skip_list *sl);
-#define BOTW_WB_ENT_FIELDS uint64_t fence; void *stage; uint64_t stage_fence; uint64_t late_fence; uint64_t late_pending; uint64_t render_id; botw_skip_list skips;
+#define BOTW_WB_ENT_FIELDS uint64_t fence; void *stage; uint64_t stage_fence; uint64_t late_fence; uint64_t late_pending; uint64_t render_id; uint8_t late_inv_ok; botw_skip_list skips;
 void botw_wb_sub_note(uint64_t serial);
-#define BOTW_WB_NOTED(e, k) (e)->fence = __atomic_load_n(&g_fence, __ATOMIC_RELAXED) + 1; botw_wb_skip_reset(&(e)->skips); (e)->late_fence = 0; (e)->render_id = botw_render_note(&(e)->t, (e)->obj, (e)->stamp, (e)->pools); (e)->late_pending = botw_late_note(&(e)->t, (e)->obj, (e)->stamp, (e)->pools, (e)->fence, (e)->render_id); botw_wb_sub_note(k);
-#define BOTW_WB_STAGE_FREE_AT(e, rf) if ((e)->stage) { defer_obj_at((__bridge id)(e)->stage, 0, (rf)); CFRelease((e)->stage); } botw_wb_skip_reset(&(e)->skips); if (!((e)->late_fence && (e)->late_fence == (e)->fence)) botw_render_gone((e)->t.mem, (e)->pools, (e)->render_id);
+#define BOTW_WB_NOTED(e, k) (e)->fence = __atomic_load_n(&g_fence, __ATOMIC_RELAXED) + 1; botw_wb_skip_reset(&(e)->skips); (e)->late_fence = 0; (e)->late_inv_ok = 0; (e)->render_id = botw_render_note(&(e)->t, (e)->obj, (e)->stamp, (e)->pools); (e)->late_pending = botw_late_note(&(e)->t, (e)->obj, (e)->stamp, (e)->pools, (e)->fence, (e)->render_id, &(e)->late_inv_ok); botw_wb_sub_note(k);
+#define BOTW_WB_STAGE_FREE_AT(e, rf) if ((e)->stage) { defer_obj_at((__bridge id)(e)->stage, 0, (rf)); CFRelease((e)->stage); } botw_wb_skip_reset(&(e)->skips); if (!(((e)->late_fence && (e)->late_fence == (e)->fence) || WB_LATE_PENDING(e))) botw_render_gone((e)->t.mem, (e)->pools, (e)->render_id);
 #define BOTW_WB_STAGE_FREE(e) BOTW_WB_STAGE_FREE_AT(e, ((e)->stage_fence > (e)->fence ? (e)->stage_fence : (e)->fence ? (e)->fence : __atomic_load_n(&g_fence, __ATOMIC_ACQUIRE) + 1))
 void botw_wb_stage_encode(void);
 #define BOTW_WB_STAGE() botw_wb_stage_encode();
 #define WB_STAGED(e) ((e)->stage && (e)->stage_fence >= (e)->fence)
-#define WB_LATE_FENCE(e) (e)->late_fence   /* armed in botw_late_commit after buffer/job/callback are ready */
+#define WB_LATE_FENCE(e) (e)->late_fence   /* armed in botw_late_commit after blit copy and callback are queued */
 #define WB_LATE_PENDING(e) ((e)->late_pending && (e)->late_pending == (e)->fence)
+#define WB_LATE_INV_OK(e) ((e)->late_inv_ok != 0)
 #else
 #define BOTW_WB_ENT_FIELDS uint64_t fence; void *stage; uint64_t stage_fence;
 void botw_wb_sub_note(uint64_t serial);
@@ -374,6 +377,7 @@ void botw_wb_stage_encode(void);
 #define WB_STAGED(e) ((e)->stage && (e)->stage_fence >= (e)->fence)
 #define WB_LATE_FENCE(e) 0   /* Breath of the Wild's renderings that land on completion (botw_late_commit) */
 #define WB_LATE_PENDING(e) 0
+#define WB_LATE_INV_OK(e) 0
 #endif
 int totk_wb_fence_on(void);
 int botw_wb_staged_skip_on(void);   /* TOTK_WB_STAGED_NOWAIT=0 waits for the uploads also for staged lists */
@@ -440,22 +444,31 @@ void botw_tiny_note(const void *t, const void *o);
 #define BOTW_TINY_NOTE(t, o) botw_tiny_note((t), (__bridge const void *)(o));
 void botw_tiny_commit(void);
 /* Grass masks (end of nvn_mtl.m): a target the flush has waited for in many frames is written into its memory when its
-   submission completes, and the flush no longer waits for it. late_pending: reserved in wb_note; late_fence: armed in
-   botw_late_commit only after Metal buffer, in-flight slot, blit copy, and completion callback are all committed. */
-uint64_t botw_late_note(const tex_t *t, void *obj, uint64_t stamp, uint64_t pools, uint64_t fence, uint64_t render_id);
+   submission completes, and the flush no longer waits for it. late_pending: resources (Metal buffer, edge snapshot, job
+   slot) pre-reserved in wb_note so botw_late_commit cannot fail allocation and FlushMappedRange avoids stalling on
+   nvn_replay_enter(); late_fence: published in botw_late_commit after blit copy and completion callback are queued. */
+uint64_t botw_late_note(const tex_t *t, void *obj, uint64_t stamp, uint64_t pools, uint64_t fence, uint64_t render_id, uint8_t *inv_ok_out);
 void botw_late_commit(void);
 int botw_late_filter(void **list, int nl);
+int botw_late_filter_force(void **list, int nl, int force);
 void botw_late_drop(uintptr_t lo, uintptr_t hi);
 void botw_late_copy_drop(uintptr_t lo, uintptr_t hi);   /* a GPU copy into the memory (botw_gpu_copy_supersedes) */
 void botw_late_sync_busy(uintptr_t lo, uintptr_t hi);   /* wait only for an active in-progress copy in [lo, hi) */
 void botw_late_wait_range(uintptr_t lo, uintptr_t hi);  /* wait for GPU + completion of all in-flight late jobs overlapping [lo, hi) */
+void botw_late_wait_range_mode(uintptr_t lo, uintptr_t hi, int strict_all);
+int botw_late_has_sub_overlap(uintptr_t lo, uintptr_t hi, int strict_all);
+void botw_late_wait_sub_range(uintptr_t lo, uintptr_t hi, int strict_all);
 void botw_tiny_drop(uintptr_t lo, uintptr_t hi);
 void botw_tiny_copy_supersedes(uintptr_t lo, uintptr_t hi);
 #define BOTW_TINY_COMMIT() botw_tiny_commit(); botw_late_commit();
 #define BOTW_LATE_FILTER(list, nl) (nl) = botw_late_filter((void **)(list), (nl));
+#define BOTW_LATE_FILTER_FORCE(list, nl, force) (nl) = botw_late_filter_force((void **)(list), (nl), (force));
 #define BOTW_LATE_DROP(lo, hi) botw_late_drop((lo), (hi)); botw_tiny_drop((lo), (hi)); botw_render_drop_range((lo), (hi), 0);
 #define BOTW_LATE_SYNC_BUSY(lo, hi) botw_late_sync_busy((lo), (hi));
-#define BOTW_LATE_WAIT_RANGE(lo, hi) botw_late_wait_range((lo), (hi));
+#define BOTW_LATE_WAIT_RANGE(lo, hi) botw_late_wait_range_mode((lo), (hi), 1);
+#define BOTW_LATE_WAIT_RANGE_MODE(lo, hi, strict_all) botw_late_wait_range_mode((lo), (hi), (strict_all));
+#define BOTW_LATE_HAS_SUB_OVERLAP(lo, hi, strict_all) botw_late_has_sub_overlap((lo), (hi), (strict_all))
+#define BOTW_LATE_WAIT_SUB_RANGE(lo, hi, strict_all) botw_late_wait_sub_range((lo), (hi), (strict_all));
 /* Sinking legs (end of nvn_mtl.m): a write-back puts a GPU rendering into memory that other texture objects sample from
    copies uploaded earlier; their next use uploads the memory again, as their descriptors would read it on hardware. */
 void botw_wb_landed(const void *mem, uint64_t pools, uint64_t render_id);
@@ -483,9 +496,13 @@ extern _Thread_local int botw_bra_attach;   /* tex_mtl for a render target: its 
 #define BOTW_TINY_NOTE(t, o)
 #define BOTW_TINY_COMMIT()
 #define BOTW_LATE_FILTER(list, nl)
+#define BOTW_LATE_FILTER_FORCE(list, nl, force)
 #define BOTW_LATE_DROP(lo, hi)
 #define BOTW_LATE_SYNC_BUSY(lo, hi) ((void)0);
 #define BOTW_LATE_WAIT_RANGE(lo, hi) ((void)0);
+#define BOTW_LATE_WAIT_RANGE_MODE(lo, hi, strict_all) ((void)0);
+#define BOTW_LATE_HAS_SUB_OVERLAP(lo, hi, strict_all) 0
+#define BOTW_LATE_WAIT_SUB_RANGE(lo, hi, strict_all) ((void)0);
 #define BOTW_PKG_FIELDS
 #define BOTW_WB_LANDED_ID(t, pools, rid)
 #define BOTW_WB_LANDED(t)
