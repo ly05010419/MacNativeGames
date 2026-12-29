@@ -61,7 +61,8 @@ python3.14 games/totk/scripts/make_button_icons.py <mod-folder> \
   --bindings <keyboard.txt>
 ```
 
-The sibling `mouse.txt` determines whether mouse bindings are usable; `--mouse`
+The sibling `mouse.txt` determines whether mouse bindings are usable (without it they are, as mouse mode is
+on while no controller is connected); `--mouse`
 or `--no-mouse` overrides it. An invalid binding file stops generation before
 assets are written. Static mods still need regeneration and a restart; the live
 renderer does not.

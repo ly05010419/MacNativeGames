@@ -636,7 +636,7 @@ def main():
         mouse = args.mouse
         if mouse is None:
             mouse_file = args.bindings.with_name('mouse.txt')
-            mouse = mouse_file.is_file() and mouse_file.read_text().strip() == 'on'
+            mouse = not mouse_file.is_file() or mouse_file.read_text().strip() == 'on'   # no pick: on without a controller
         layout = str.maketrans('QWAZ', 'AZQW') if args.style == 'azerty' else None
         STYLES[args.style] = lambda g: keyboard_style(g, layout, parsed.bindings, mouse)
     version = args.version or (args.mod.name if args.mod.name in VERSIONS else None)

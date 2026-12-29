@@ -26,6 +26,16 @@ static int mouseGyro;                          /* the mouse feeds the gyro in th
 static dispatch_source_t mouseTimer;
 static int mouseTicksByHand;                   /* tests/mouse/probe.m drives mouse_tick itself */
 static void (*mouseHook)(void);                /* the window: mouse mode changed */
+/* With no pick saved (no mouse.txt) mouse mode follows the controllers (user 2026-12-29: "没有手柄的情况下 默认开 键鼠"): on
+   while none is connected, off while one is; that is never saved, and the first pick in the settings panel ends it.
+   mouse_auto_update, once a second on the main queue, asks every source at once (GameController, the generic HID pads, a
+   Switch 2 Pro Controller, DSU, a phone). A game whose camera the mouse does not turn sets GAMEPAD_MOUSE_AUTO 0. */
+#ifndef GAMEPAD_MOUSE_AUTO
+#define GAMEPAD_MOUSE_AUTO 1
+#endif
+static int mouseAuto;                          /* main thread */
+static int mouseAutoPads = -1;                 /* tests/mouse/probe.m: 0 no controller, 1 one connected; -1 ask */
+static dispatch_source_t mouseAutoTimer;       /* main thread */
 
 #if (defined(GAME_BOTW190) || defined(GAME_BOTW2)) && TARGET_OS_OSX
 /* Direct mouse camera hook (PR #2231 by @xiaoTN): optional; falls back to stick input when inactive or unlinked. */
@@ -127,9 +137,54 @@ static void mouse_apply(int on) {   /* start or stop the ticks and the gyro take
     if (mouseHook) dispatch_async(dispatch_get_main_queue(), ^{ mouseHook(); });
 }
 
+/* Not in an agent's test run, which would hold the user's pointer (TOTK_SLOT_OWNER, as hid_feedback.c), not in VR (the
+   headset's controllers), and not without a settings folder, where a pick could not be kept. */
+static int mouse_auto_allowed(void) {
+#if TARGET_OS_OSX && GAMEPAD_MOUSE_AUTO
+    const char *owner = getenv("TOTK_SLOT_OWNER"), *vr = getenv("TOTK_VR_CONTROL"), *controls = getenv("TOTK_CONTROLS");
+    return controls && *controls && !(vr && *vr) && !(owner && *owner && strcmp(owner, "user"));
+#else
+    return 0;
+#endif
+}
+static int mouse_auto_pad_connected(void) {   /* main thread */
+    if (mouseAutoPads >= 0) return mouseAutoPads;
+    int detected = -1;
+    runtime_gamepad_type(&detected);   /* GameController, Switch 2 Pro, generic HID */
+#if TARGET_OS_OSX
+    if (dsuAt) return 1;
+#endif
+#ifdef MNG_PHONE_GAMEPAD_IMPL
+    for (int i = 0; i < MNG_PHONE_SEATS; i++) if (phonePads[i].connected) return 1;   /* a phone as the controller (phone_input.h) */
+#endif
+    return detected >= 0;
+}
+static void mouse_auto_update(void) {   /* main thread */
+    if (!mouseAuto) return;
+    int on = !mouse_auto_pad_connected();
+    if (on == atomic_load(&mouseMode)) return;
+    fprintf(stderr, "[totk-input] mouse mode %s by itself: %s (no pick saved in mouse.txt)\n", on ? "on" : "off", on ? "no controller" : "a controller is connected");
+    atomic_store(&mouseMode, on);
+    gamepad_game_mouse_mode(on);
+    if (!on) runtime_mouse_release();
+    mouse_apply(on);
+}
+static void mouse_auto_start(void) {   /* main queue, once GameController has answered (gamepad_start_gc) */
+    if (!mouseAuto || mouseAutoTimer) return;
+    mouse_auto_update();
+    mouseAutoTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(mouseAutoTimer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC, 200 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(mouseAutoTimer, ^{
+        mouse_auto_update();
+        if (!mouseAuto && mouseAutoTimer) { dispatch_source_cancel(mouseAutoTimer); mouseAutoTimer = nil; }
+    });
+    dispatch_resume(mouseAutoTimer);
+}
+
 static void load_mouse_mode(void) {
     char path[4096], word[16] = {0};
-    if (!setting_read("mouse.txt", word, sizeof word, path, sizeof path)) return;
+    mouseAuto = 0;
+    if (!setting_read("mouse.txt", word, sizeof word, path, sizeof path)) { mouseAuto = mouse_auto_allowed(); return; }
     int on = !strcmp(word, "on\n") || !strcmp(word, "on");
     if (!on && strcmp(word, "off\n") && strcmp(word, "off")) fprintf(stderr, "[totk-input] %s: not on or off; mouse mode off\n", path);
     if (on != atomic_load(&mouseMode)) { atomic_store(&mouseMode, on); mouse_apply(on); }
@@ -141,7 +196,11 @@ void runtime_mouse_set_hook(void (*hook)(void)) { mouseHook = hook; }
 /* The settings panel (key 1, frontend.m). */
 int runtime_mouse_set(int on) {
     on = !!on;
-    if (on == atomic_load(&mouseMode)) return on;
+    if (on == atomic_load(&mouseMode)) {
+        if (mouseAuto) { mouseAuto = 0; setting_write("mouse.txt", on ? "on" : "off", "mouse mode"); }   /* now a pick */
+        return on;
+    }
+    mouseAuto = 0;
     atomic_store(&mouseMode, on);
     gamepad_game_mouse_mode(on);
     setting_write("mouse.txt", on ? "on" : "off", "mouse mode");
@@ -213,5 +272,6 @@ static inline uint64_t mouse_physical(void) { return 0; }
 static inline void mouse_reset_locked(void) {}
 static inline void mouse_stick_merge_locked(RuntimeGamepadState *out) { (void)out; }
 static inline void mouse_start(void) {}
+static inline void mouse_auto_start(void) {}
 #endif
 #endif
