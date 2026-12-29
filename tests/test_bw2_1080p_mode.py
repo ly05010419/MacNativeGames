@@ -38,6 +38,12 @@ _Noreturn void runtime_fail(const char *message) {
 }
 void *runtime_symbol(const char *name) { (void)name; return NULL; }
 
+void *runtime_hle_wrap_named(void *fn, const char *name) { (void)name; return fn; }
+int runtime_mouse_enabled(void) { return 0; }
+uint64_t runtime_now_ns(void) { return 0; }
+int runtime_setting_word(const char *name, char *word, size_t size) { (void)name; (void)word; (void)size; return 0; }
+void runtime_setting_save(const char *name, const char *word, const char *what) { (void)name; (void)word; (void)what; }
+
 static int mfx_output_flag, mfx_upscale_flag, mfx_target_flag;
 int mfxup_output_enabled(void) { return mfx_output_flag; }
 void dm_gfx_set_flag(const char *name, int v) {
@@ -363,6 +369,26 @@ int runtime_switch2_pro_connected(void) { return 0; }
 int runtime_switch2_pro_connecting(void) { return 0; }
 int runtime_phone_connected(void) { return 0; }
 int runtime_phone_port(void) { return 0; }
+int dm_gfx_fx_count(void) { return 0; }
+const char *dm_gfx_fx_id(int i) { (void)i; return ""; }
+const char *dm_gfx_fx_name(int i, int english) { (void)i; (void)english; return ""; }
+int dm_gfx_fx_available(int i) { (void)i; return 0; }
+int dm_gfx_fx_on(int i) { (void)i; return 0; }
+void dm_gfx_fx_set(int i, int on) { (void)i; (void)on; }
+void dm_gfx_fxaa_set(int on) { (void)on; }
+int dm_gfx_fxaa_quality(void) { return 0; }
+void dm_gfx_fxaa_quality_set(int q) { (void)q; }
+int dm_gfx_aa_method(void) { return 1; }
+void dm_gfx_aa_method_set(int m) { (void)m; }
+int dm_gfx_smaa_quality(void) { return 2; }
+void dm_gfx_smaa_quality_set(int q) { (void)q; }
+int dm_gfx_sharpen(void) { return 0; }
+void dm_gfx_sharpen_set(int pct) { (void)pct; }
+int runtime_auto_attach_available(void) { return 0; }
+void dm_gfx_lut_set(int pct) { (void)pct; }
+int dm_gfx_lut(void) { return 0; }
+int dm_gfx_lut_file(void) { return 0; }
+int dm_gfx_botw_fxaa_replaced(void) { return 0; }
 const char *runtime_phone_address(void) { return ""; }
 
 int main(void) {

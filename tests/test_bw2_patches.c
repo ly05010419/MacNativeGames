@@ -8,6 +8,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -785,6 +786,7 @@ static void check_phys_tick(void) {
     pthread_t rthr;
     unsigned torn_free = 0, torn_constr = 0;
     if (pthread_create(&rthr, NULL, recycle_race_writer, &rctx) == 0) {
+        while (!atomic_load_explicit(&rctx.cycles, memory_order_relaxed)) sched_yield();   /* a busy Mac starts it late */
         for (int iter = 0; iter < 50000; iter++) {
             uint8_t pf = motion_free[0xd], pc = motion_constr[0xd];
             memset(&reg, 0, sizeof reg); reg.x[0] = sinfo_a; reg.x[7] = (uintptr_t)motion_free;

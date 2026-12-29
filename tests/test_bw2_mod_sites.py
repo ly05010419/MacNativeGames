@@ -2,7 +2,7 @@
 (games/totk/scripts/bw2_runtime_sites.txt), mod_exefs.py refusal protection and build_app.py --mod enablement.
 
 Kept separate from tests/test_bw2_patches.py. Run with BW2_SITES_WRITE=1 to regenerate
-games/totk/scripts/bw2_runtime_sites.txt after adding or moving a patch in bw2_patches.h or bw2_canvas.h."""
+games/totk/scripts/bw2_runtime_sites.txt after adding or moving a patch in one of SITE_HEADERS."""
 import argparse
 import contextlib
 import hashlib
@@ -40,10 +40,13 @@ HEADER_COMMENT = (
 )
 
 
+SITE_HEADERS = ('bw2_patches.h', 'bw2_canvas.h', 'botw_mouse_camera.h')
+
+
 def derive_bw2_sites():
-    """Deterministically extract {offset: original_word} from every EditionWord table in bw2_patches.h and bw2_canvas.h."""
+    """Deterministically extract {offset: original_word} from every EditionWord table in SITE_HEADERS."""
     found = {}
-    for name in ('bw2_patches.h', 'bw2_canvas.h'):
+    for name in SITE_HEADERS:
         text = (RUNTIME / name).read_text()
         consts = {m.group(1): int(m.group(2), 16)
                   for m in re.finditer(r'\b([A-Z][A-Z0-9_]*)\s*=\s*(0x[0-9a-fA-F]+)', text)}
@@ -52,12 +55,14 @@ def derive_bw2_sites():
             body = re.sub(r'//.*', '', body)
             for entry in re.findall(r'\{([^{}]+)\}', body):
                 parts = [part.strip() for part in entry.split(',')]
-                expr, original = parts[0], int(parts[1], 16)
+                expr, original = parts[0], int(parts[1].rstrip('uU'), 16)
                 if '+' in expr:
                     lhs, rhs = (part.strip() for part in expr.split('+', 1))
                     offset = consts[lhs] + int(rhs, 0)
+                elif expr in consts:
+                    offset = consts[expr]
                 else:
-                    offset = int(expr, 16)
+                    offset = int(expr.rstrip('uU'), 16)
                 if offset in found and found[offset] != original:
                     raise AssertionError(f'conflicting original word at main+{offset:#x}')
                 found[offset] = original
@@ -111,6 +116,11 @@ _Noreturn void runtime_fail(const char *message) {
 void *runtime_symbol(const char *name) { (void)name; return NULL; }
 int mfxup_output_enabled(void) { return 0; }
 void dm_gfx_set_flag(const char *name, int v) { (void)name; (void)v; }
+void *runtime_hle_wrap_named(void *fn, const char *name) { (void)name; return fn; }
+int runtime_mouse_enabled(void) { return 0; }
+uint64_t runtime_now_ns(void) { return 0; }
+int runtime_setting_word(const char *name, char *word, size_t size) { (void)name; (void)word; (void)size; return 0; }
+void runtime_setting_save(const char *name, const char *word, const char *what) { (void)name; (void)word; (void)what; }
 
 enum {
     FILE_SIZE = 0x23178a8, TEXT_END = 0x16627f0, RO_OFF = 0x1663000, DATA_OFF = 0x1c70000,
@@ -184,7 +194,7 @@ class Bw2RuntimeSitesTable(unittest.TestCase):
         if os.environ.get('BW2_SITES_WRITE') == '1':
             TABLE.write_text(expected_text)
         self.assertEqual(TABLE.read_text(), expected_text,
-                         'run tests/test_bw2_mod_sites.py with BW2_SITES_WRITE=1 after changing bw2_patches.h or bw2_canvas.h')
+                         'run tests/test_bw2_mod_sites.py with BW2_SITES_WRITE=1 after changing ' + ', '.join(SITE_HEADERS))
 
     def test_patch_sites_loads_bw2_table_and_build_id(self):
         derived = derive_bw2_sites()
@@ -193,10 +203,11 @@ class Bw2RuntimeSitesTable(unittest.TestCase):
         self.assertEqual(len(patch_sites.bw2_runtime_sites()), len(derived))
         self.assertTrue(set(derived) <= found)
         self.assertEqual(reserved, patch_sites.sites('bw2', BW2_BUILD_ID[:32]))
-        # Representative anchor from each patch group in bw2_patches.h and bw2_canvas.h.
+        # Representative anchor from each patch group.
         for offset in (0x1220, 0x52074, 0x252548, 0x8c9f68, 0x9eacc8, 0xb69760,
                        0xdb6df0, 0xdb6e20, 0xf36900, 0xf38f4c, 0xf3da48, 0xf59070,
-                       0x1125f68, 0x13cc988, 0x1400fa8, 0x16606d0):
+                       0x1125f68, 0x13cc988, 0x1400fa8, 0x16606d0,
+                       0xf26600, 0xdb6de8, 0xfbfb6c, 0x1450f24, 0xfc3124, 0xfc4160, 0x1421464, 0x13cc998, 0x9ff660, 0x88a350):
             self.assertTrue(patch_sites.overlaps([(offset, 4)], reserved), hex(offset))
 
     @unittest.skipUnless(sys.platform == 'darwin', 'compiles game_patches_ns2.c on macOS')
@@ -220,6 +231,7 @@ class Bw2RuntimeSitesTable(unittest.TestCase):
                 capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             clean_env = {k: v for k, v in os.environ.items() if not k.startswith('TOTK_')}
+            clean_env['TOTK_SHADOW_RES'] = '2048'   # off by default: its words are checked only when it is on
             for label, five_k in (('4k', False), ('5k', True)):
                 with self.subTest(label):
                     run_dir = root / label
