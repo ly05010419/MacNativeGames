@@ -168,6 +168,72 @@ class Style(unittest.TestCase):
                 kind.write_text(word)
                 self.assertEqual(icons.default_style(kind), style)
 
+    def test_bw2_highres_non_square_sheet_and_96x96_keys_work_with_playstation_style(self):
+        """bw2 Upgrade Pack (aoc/3) uses 89x77 BC4 font cells and 96x96 R8 key textures."""
+        import subprocess
+        from test_mod_manifest import fake_romfs
+        cell_w, cell_h, cols, rows_n = 89, 77, 5, 2
+        width, height = 1 + cols * (cell_w + 1), rows_n * (cell_h + 1)
+        width, height = width + -width % 4, height + -height % 4
+        bw, bh = width // 4, height // 4
+        image = bytearray(((bw * 8 + 63) // 64) * 512 * ((bh + 7) // 8))
+        tex = bntx({'0': (ps.BC4_UNORM, width, height, bytes(image))})
+        codes = sorted(ps.GLYPH_SYMBOL)
+        lo, hi = 0xE040, 0xE04C
+        index = [codes.index(c) if c in codes else 0xFFFF for c in range(lo, hi + 1)]
+        table = struct.pack(f'<{len(index)}H', *index)
+        tglp_size, cmap_size = 0x20, 24 + len(table) + (-len(table) % 4)
+        sheet_at = 0x14 + tglp_size + cmap_size
+        tglp = b'TGLP' + struct.pack('<I', tglp_size) + struct.pack('<BBBBIHHHHHHI', cell_w, cell_h, 1, 0, len(tex),
+                                                                    0, 0, cols, rows_n, 0, 0, sheet_at)
+        tglp += bytes(tglp_size - len(tglp))
+        cmap = b'CMAP' + struct.pack('<IIIHHI', cmap_size, lo, hi, 1, 0, 0) + table
+        cmap += bytes(cmap_size - len(cmap))
+        ffnt = bytearray(b'FFNT\xfe\xff' + struct.pack('<HIIHH', 0x14, 0x04010000, sheet_at + len(tex), 2, 0) + tglp + cmap + tex)
+        sheet = ps.Sheet(bytes(ffnt)); a, n = sheet.image(); pixels = bytearray(ffnt[a:a + n])
+        # Build 89x77 cell with a white disc centred in the left-aligned 56x56 icon area (matching real bw2 aoc/3)
+        cell = [bytearray(cell_w) for _ in range(cell_h)]
+        for y in range(cell_h):
+            for x in range(cell_w):
+                if (x - 28) ** 2 + (y - 38) ** 2 <= 24 ** 2:
+                    cell[y][x] = 255
+        for y in range(33, 43):
+            cell[y][23:33] = bytes(10)
+        for code in codes:
+            sheet.put(pixels, code, cell)
+        ffnt[a:a + n] = pixels
+        ffnt_bytes = bytes(ffnt)
+        # 96x96 R8 textures (two GOBs wide, twelve GOBs high at block height 1)
+        key_names = ['Nt_KeyTexA_00^d', 'Nt_KeyTexB_00^d', 'Nt_KeyTexX_00^d', 'Nt_KeyTexY_00^d',
+                     'Nt_KeyTexL_00^d', 'Nt_KeyTexZL_00^d']
+        raw96 = bytes(512 * 2 * 12)
+        kbntx = bytearray(bntx({n: (ps.R8_UNORM, 96, 96, raw96) for n in key_names}))
+        kfound = ps.textures(bytes(kbntx))
+        for n in key_names:
+            ps.r8_write(kbntx, kfound[n], disc(96))
+        blarc = sarc({**{p: flyt() for p in icons.PARTS.values()}, ps.BNTX: bytes(kbntx)})
+        pack = sarc({icons.LAYOUT: icons.yaz0_stored(blarc, 0x1000)})
+        font_arc = sarc({'Ancient_00.bffnt': b'ns2', icons.MEMBER: ffnt_bytes})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            extracted = root / 'BW2.app/Contents/Resources/totk/extracted/bw2'
+            fake_romfs(extracted / 'romfs', {'Font/Font_US.sbfarc': b'unused', icons.LAYOUT_PACK: b'unused'})
+            fake_romfs(extracted / 'aoc/3', {
+                'Font/Font_US.sbfarc': icons.yaz0_stored(font_arc, 0x1000),
+                icons.LAYOUT_PACK: pack,
+            })
+            mod = root / 'mod'
+            plan = root / 'plan.json'
+            plan.write_text('{"glyphs": [[57408, 57409], [57409, 57408]], "diamond": {"a": "bottom"}}')
+            done = subprocess.run([sys.executable, '-I', str(ROOT / 'games/totk/scripts/make_botw_button_icons.py'),
+                                   str(mod), '--app', str(root / 'BW2.app'), '--version', 'bw2',
+                                   '--plan', str(plan), '--style', 'playstation', '--write-all'],
+                                  capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue(icons.own(mod / 'Font/Font_US.sbfarc', font_arc))
+            self.assertTrue(icons.own_pack(mod / icons.LAYOUT_PACK, pack, blarc))
+
 
 if __name__ == '__main__':
     unittest.main()

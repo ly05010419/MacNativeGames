@@ -248,7 +248,7 @@ int runtime_cheats_path(char *out, size_t n, const char *suffix) { (void)out; (v
 #define ASPECT_AUTO_MAC 1
 #include "aspect_patch.h"
 #else
-/* BotW NS2 (GAME_BOTW2): uses botw_aspect.h (no Auto aspect ratio). */
+/* BotW NS2 (GAME_BOTW2): uses botw_aspect.h (with Auto aspect ratio on Mac, PR #2280). */
 #define UW_CAMERA_SINGLETON 0x100
 #define UW_PERSPECTIVE_VTABLE 0x200
 #include "botw_aspect.h"
@@ -384,8 +384,9 @@ int main(int argc, char **argv) { @autoreleasepool {
     assert(aspectRow.choices.count == 5 && [aspectRow.choices[0] isEqualToString:@"Auto"]);
     assert(aspectRow.get() == SETTINGS_ASPECT_AUTO);   /* picked above */
 #else
-    assert(aspectRow.choices.count == 4 && [aspectRow.choices[0] isEqualToString:@"16:9"]);
-    assert(!runtime_aspect_auto_available() && !runtime_aspect_auto());
+    assert(aspectRow.choices.count == 5 && [aspectRow.choices[0] isEqualToString:@"Auto"]);
+    assert(runtime_aspect_auto_available() && !runtime_aspect_auto());   /* default start stays 16:9 */
+    assert(aspectRow.get() == 0);   /* 16:9 */
 #endif
 
     /* 2. Toggle notch row on -> saves "on", does not enter full panel until next full screen. */
@@ -394,8 +395,11 @@ int main(int argc, char **argv) { @autoreleasepool {
     char saved[32] = {0};
     assert(runtime_setting_word("fullscreen-notch.txt", saved, sizeof saved) && !strncmp(saved, "on", 2));
 
-#ifdef GAME_TOTK2
     /* 3. Simulate fullPanel + Auto aspect ratio on a 14" MBP notched panel (3024x1964). */
+#ifndef GAME_TOTK2
+    assert(runtime_aspect_set_auto() == 1 && runtime_aspect_auto());
+    assert(aspectRow.get() == SETTINGS_ASPECT_AUTO);
+#endif
     runtime_aspect_view(3024, 1964);
     assert(runtime_aspect_now() == 0);   /* windowed: 16:9 */
     fullPanel = YES;
@@ -404,11 +408,17 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSRect unclipped = NSMakeRect(0, 0, 1512, 982);
     assert(NSEqualRects([window constrainFrameRect:unclipped toScreen:nil], unclipped));
     runtime_aspect_fullscreen(win_full());
-    assert(fabsf(runtime_aspect_now() - 3024.0f / 1964.0f) < 0.001f);
     assert(fabsf(runtime_aspect_ratio() - 3024.0f / 1964.0f) < 0.001f);
+#ifdef GAME_TOTK2
+    assert(fabsf(runtime_aspect_now() - 3024.0f / 1964.0f) < 0.001f);
+#else
+    assert(fabsf(botw_aspect_bits_float(atomic_load(&uwWord)) - 3024.0f / 1964.0f) < 0.001f);
+#endif
     fullPanel = NO;
     runtime_aspect_fullscreen(win_full());
     assert(!win_full() && runtime_aspect_now() == 0 && runtime_aspect_auto());
+#ifndef GAME_TOTK2
+    assert(atomic_load(&uwWord) == 0);
 #endif
 
     /* 4. Cross-display fallback (P1): moving from notched screen (0,0,1512,982) to a non-notched external display

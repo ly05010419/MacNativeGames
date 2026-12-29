@@ -39,6 +39,7 @@ REPO = Path(__file__).resolve().parent
 SCRIPTS = REPO / 'games/totk/scripts'
 RAW = 'https://raw.githubusercontent.com/ly05010419/MacNativeGames/main'
 LISTS = {'totk': 'games/totk/assets/shader_list.tsv', 'botw': 'games/botw/assets/shader_list.tsv',
+         'bw2': 'games/botw2/assets/shader_list.tsv',
          'oot': 'games/oot/assets/shader_list.tsv', 'fefw': 'games/fefw/assets/shader_list.tsv'}
 TOOLS = {'oot': REPO / 'games/oot/scripts', 'fefw': REPO / 'games/fefw/scripts'}   # games with their own list tools
 
@@ -195,8 +196,12 @@ def tools():
     return build_app, update_runtime
 
 
+def seed_manifest(seed):
+    return json.loads((Path(seed) / 'seed-manifest.json').read_text())
+
+
 def seed_chain(seed):
-    return json.loads((Path(seed) / 'seed-manifest.json').read_text()).get('chain')
+    return seed_manifest(seed).get('chain')
 
 
 def tree_chain(tree):
@@ -207,22 +212,70 @@ def tree_chain(tree):
     return m.group(1) if m else None
 
 
+def tree_key_rule(tree):
+    """The Switch 2 shader key rule of the work folder's copy of the layer (nvn_ctl.h NVN2_KEY_RULE)."""
+    import re
+    text = (Path(tree) / 'third_party/d2r_gfx/gfx/nvn/nvn_ctl.h').read_text()
+    m = re.search(r'#define NVN2_KEY_RULE "([^"]+)"\s*/\* game: totk\b', text) or re.search(r'#define NVN2_KEY_RULE "([^"]+)"', text)
+    return m.group(1) if m else None
+
+
 def can_translate(app, version, tree):
     """'' when the work folder can translate new shaders for this app, else why not (in words). It must hold the build's
     game files the seed reads (update_runtime.check_work_files: the app's own RomFS index and modules) and be of the
     app's translation chain: the work folder's translator and scripts are used as they are, never this checkout's."""
     ba, ur = tools()
     res = Path(app) / 'Contents/Resources/totk'
-    if not Path(tree).is_dir():
+    tree = Path(tree)
+    if not tree.is_dir():
         return f'the build\'s work folder ({tree}) is not there'
     try:
-        ur.check_work_files(Path(tree), res / f'build/game-data/{version}', version)
+        ur.check_work_files(tree, res / f'build/game-data/{version}', version)
     except ba.BuildError as e:
         return f'the work folder does not hold this app\'s game files: {e}'
-    have, want = tree_chain(tree), seed_chain(res / 'build/shader-seed')
+    manifest = seed_manifest(res / 'build/shader-seed')
+    have, want = tree_chain(tree), manifest.get('chain')
     if have != want:
         return f'the work folder translates for chain {have}, the app\'s shaders are of {want}: update the app first'
+    ns2 = ba.ns2_game(version)
+    if ns2:
+        if not (tree / f'extracted/{version}/elf/main.elf').is_file():
+            return f'the work folder lacks extracted/{version}/elf/main.elf'
+        want_rule = manifest.get('shader_key_rule')
+        if want_rule and tree_key_rule(tree) != want_rule:
+            return f'the work folder uses shader key rule {tree_key_rule(tree)}, the app\'s shaders are of {want_rule}: update the app first'
+        translator = ba.game_translator(tree, version)
+        if not translator.is_file():
+            return f'the work folder lacks its shader translator ({translator})'
+        want_xlate = manifest.get('translator_code_sha256')
+        if want_xlate and ba.translator_code.code_sha256(translator) != want_xlate:
+            return 'the work folder\'s shader translator differs from the app\'s: update the app first'
+        if not (res / 'build/totk-native').is_file() and not (tree / f'build/totk-native-{version}').is_file():
+            return f'no game binary found to translate {version} shaders'
     return ''
+
+
+def translate_ns2(tree, app, ns2, listfile, logs):
+    """Translate new shaders for a Switch 2 game (e.g. bw2) with the work folder's prepare_ns2_seed.py and the given
+    shared shader list (never Switch 1 step_shaders / step_shaders_botw)."""
+    ba, _ = tools()
+    v = ns2['version']
+    if not (tree / 'build/spirv-cross/spirv-cross').exists():
+        ba.build_spirv_cross(tree, logs)
+    translator = ba.check_translator(tree, v)
+    py = tree / '.venv/bin/python'
+    py = py if py.is_file() else Path(sys.executable)
+    app_bin = Path(app) / 'Contents/Resources/totk/build/totk-native'
+    work_bin = tree / f'build/totk-native-{v}'
+    cmd_tail = ['--depth-mode', ns2['depth_mode'], '--list', Path(listfile).resolve(), '--logs', logs,
+                '--translator', translator]
+    if app_bin.is_file():
+        with ba.run_outside_bundle(app_bin, tree / f'build/seed-binary-{v}', tree / 'build/outside-bundle') as program:
+            ba.run([py, 'scripts/prepare_ns2_seed.py', '--version', v, '--binary', program, *cmd_tail],
+                   logs / f'prepare-ns2-seed-{v}.log', cwd=tree)
+    else:
+        ba.run([py, 'scripts/prepare_ns2_seed.py', '--version', v, '--binary', work_bin, *cmd_tail],
+               logs / f'prepare-ns2-seed-{v}.log', cwd=tree)
 
 
 def update(app, listfile, work=None):
@@ -248,7 +301,10 @@ def update(app, listfile, work=None):
             return {**result, 'done': 'nothing', 'reason': why_not}
     if translate:
         say('translating the new shaders (the work folder\'s translator; shaders translated before are reused)')
-        if game == 'botw':
+        ns2 = ba.ns2_game(version)
+        if ns2:
+            translate_ns2(tree, app, ns2, listfile, logs)
+        elif game == 'botw':
             ba.step_shaders_botw(tree, folder / 'botw', logs, version=version, shader_list=listfile)
         else:
             ba.step_shaders(tree, logs, version=version, shader_list=listfile)

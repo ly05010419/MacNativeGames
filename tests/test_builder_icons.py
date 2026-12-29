@@ -97,6 +97,8 @@ class BotwPlan(unittest.TestCase):
         used = {cp for layout in (turned, crossed, inputs(b'north = none\n'), cf.swap(letters, 'lstick', 'r3'))
                 for pair in glyphs(layout).items() for cp in pair}
         self.assertFalse(used & {0xE05C, 0xE070, 0xE068})               # code points 1.6.0's font has no icon for
+        for layout in (inputs(), turned, crossed, inputs(b'north = none\n'), cf.swap(letters, 'lstick', 'r3')):
+            self.assertEqual(icons_plan.botw_glyphs(layout, 'bw2'), glyphs(layout))
 
 
 class Env(unittest.TestCase):
@@ -265,6 +267,14 @@ class Mod(LibraryBase):
                                       self.tmp / 'Builder')     # nothing to move: the game's icons, still a valid mod
         self.assertEqual((seen['glyphs'], [p.name for p in (work / 'romfs/Font').iterdir()]), ([], ['Font_EU.sbfarc']))
         self.assertEqual(icons_mod.font_mods(self.library, 'botw190'), [])     # a .bfarc.zs is not Breath of the Wild's
+        with patch.object(icons_mod.cancellable, 'run', side_effect=run):
+            work, table = icons_mod.build(REPO, self.app, 'bw2', self.library, inputs(b'north = none\n'),
+                                          self.tmp / 'Builder', style='playstation')
+        self.assertEqual((seen['argv'][:4], seen['argv'][5:9], seen['argv'][-3:]),
+                         ([sys.executable, '-I', '-B', str(icons_mod.BOTW_SCRIPT)],
+                          ['--app', str(self.app), '--version', 'bw2'], ['--style', 'playstation', '--write-all']))
+        self.assertIn([0xE042, 0xE08F], seen['glyphs'])
+        self.assertIsNone(table)
 
 
 if __name__ == '__main__':

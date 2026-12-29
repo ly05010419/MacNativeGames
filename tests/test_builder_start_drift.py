@@ -35,8 +35,13 @@ class Drift(unittest.TestCase):
                          {'interp30': f'interp-{number["MFX_30"]}', 'interp': f'interp-{number["MFX_50"]}',
                           'interpmax': f'interp-{number["MFX_MAX"]}'})
         outputs = re.search(r'enum \{ (OUTPUT_MODE_OFF.*?) \}', source(RUNTIME / 'runtime.h'))[1].split(', ')
-        self.assertEqual(PANEL['picture'][1], {'metalfx': str(outputs.index('OUTPUT_MODE_METALFX')),
-                                               'native-2k': str(outputs.index('OUTPUT_MODE_NATIVE'))})
+        self.assertEqual(PANEL['picture'][1], {
+            'metalfx': str(outputs.index('OUTPUT_MODE_METALFX')),
+            'native-2k': str(outputs.index('OUTPUT_MODE_NATIVE')),
+            'native-4k': str(outputs.index('OUTPUT_MODE_NATIVE_4K')),
+            '1080p': str(outputs.index('OUTPUT_MODE_1080P')),
+            '1080p-metalfx': str(outputs.index('OUTPUT_MODE_1080P_METALFX')),
+        })
         self.assertIn('(v==0||v==1))taa_set(v)', restore.replace(' ', ''))
         self.assertIn('ratio>=0.5f&&ratio<=8', restore.replace(' ', ''))
         self.assertAlmostEqual(float(PANEL['aspect'][1]['21:9']), 21 / 9, places=6)
@@ -64,6 +69,18 @@ class Drift(unittest.TestCase):
         self.assertIn('static int patch_output_res(Module *m) {   /* 1.9.0', code)   # PR #440: the swapchain and heaps at 2K
         picture = next(o for o in OPTIONS['botw190'] if o.id == 'picture')
         self.assertEqual(picture.choices, ('auto', 'metalfx', 'native-2k'))
+
+    def test_bw2_own_is_2k_and_uses_exact_output_modes(self):
+        """bw2 has EDITION_OWN_IS_2K=1 (bw2_canvas.h + ns2_edition_output.h): mode 0 is already 2560x1440, mode 2
+        (OUTPUT_MODE_NATIVE) is not offered, and 1080p / 1080p+MetalFX use OUTPUT_MODE_1080P / _1080P_METALFX."""
+        canvas = source(RUNTIME / 'bw2_canvas.h')
+        edition = source(RUNTIME / 'ns2_edition_output.h')
+        self.assertIn('EDITION_OWN_IS_2K = 1', canvas)
+        self.assertIn('EDITION_OWN_IS_2K && (mode == OUTPUT_MODE_1080P || mode == OUTPUT_MODE_1080P_METALFX)', edition)
+        self.assertIn('!EDITION_OWN_IS_2K && (mode == OUTPUT_MODE_NATIVE || mode == OUTPUT_MODE_NATIVE_METALFX)', edition)
+        picture = next(o for o in OPTIONS['bw2'] if o.id == 'picture')
+        self.assertNotIn('native-2k', picture.choices)
+        self.assertEqual(picture.choices, ('auto', '1080p', '1080p-metalfx', 'metalfx', 'native-4k'))
 
     def test_version_folders_are_the_runtimes(self):
         header = source(RUNTIME / 'game_version.h')

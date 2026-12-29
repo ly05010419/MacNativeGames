@@ -19,8 +19,8 @@ import build_app  # noqa: E402
 import update_runtime  # noqa: E402
 from nup_packages import BOTW2, fmt, make_nup  # noqa: E402
 from tools import launcher_source, nup_title, prebuilt  # noqa: E402
-from tools.builder import games, gui_controls_table  # noqa: E402
-from tools.builder_jobs import build_job, classify, installed, repo, tabs  # noqa: E402
+from tools.builder import games, gui_controls_table, start_options  # noqa: E402
+from tools.builder_jobs import build_job, classify, installed, repo, tab_settings, tabs  # noqa: E402
 
 SWIFT = ROOT / 'launcher/Sources/MNGBuilder'
 NAME = 'Breath of the Wild NS2'
@@ -61,12 +61,43 @@ class Engine(unittest.TestCase):
         app = tmp / f'{NAME}.app'
         (app / 'Contents/Resources/totk/extracted/bw2').mkdir(parents=True)
         (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'org.macnativegames.botw2'}))
-        ctx = tabs.context(app, tmp / 'home')
-        self.assertEqual((ctx.spec.id, ctx.data_dir), ('bw2', tmp / 'home/Library/Application Support/MacNativeGames/BotW2'))
+        home = tmp / 'home'
+        ctx = tabs.context(app, home)
+        self.assertEqual(games.PAGES['bw2'], ('settings', 'mods', 'controls', 'storage', 'saves'))
+        self.assertEqual((ctx.spec.id, ctx.data_dir), ('bw2', home / 'Library/Application Support/MacNativeGames/BotW2'))
         for tab in tabs.TABS:
-            answer = tabs.call(tab, 'state', app, home=tmp / 'home')
+            answer = tabs.call(tab, 'state', app, home=home)
             self.assertEqual(answer['ok'], tab in games.PAGES['bw2'], (tab, answer))
         self.assertEqual(gui_controls_table.NAMES['bw2'], gui_controls_table.NAMES['botw'])
+
+    def test_settings_tab_uses_bw2_own_2k_picture_modes(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        app = tmp / f'{NAME}.app'
+        (app / 'Contents/Resources/totk/extracted/bw2').mkdir(parents=True)
+        (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'org.macnativegames.botw2'}))
+        home = tmp / 'home'
+        data = home / 'Library/Application Support/MacNativeGames/BotW2'
+        with mock.patch.dict(os.environ, {'MNG_LANG': 'en'}):
+            view = tabs.call('settings', 'state', app, home=home)['result']
+            self.assertEqual(view['reason'], '')
+            self.assertEqual([o['id'] for o in view['options']], [o.id for o in start_options.BW2])
+            picture = next(o for o in view['options'] if o['id'] == 'picture')
+            labels = {c['id']: c['label'] for c in picture['choices']}
+            self.assertIn('2560×1440', labels['auto'])
+            self.assertNotIn('native-2k', labels)
+            self.assertEqual(picture['description'], tab_settings.OPTIONS_BY_GAME['bw2']['picture'][1])
+            for choice, expected_mode in (('1080p', '11'), ('1080p-metalfx', '12'), ('metalfx', '1'), ('native-4k', '5')):
+                ans = tabs.call('settings', 'choose', app, {'option': 'picture', 'choice': choice}, home=home)
+                self.assertTrue(ans['ok'], ans)
+                self.assertEqual((data / 'graphics-output.txt').read_text(), f'{expected_mode}\n')
+                self.assertEqual(next(o for o in ans['result']['options'] if o['id'] == 'picture')['chosen'], choice)
+            self.assertFalse((data.parent / 'BotW').exists())
+            (data / 'graphics-aspect.txt').write_text('auto\n')
+            view = tabs.call('settings', 'state', app, home=home)['result']
+            aspect = next(o for o in view['options'] if o['id'] == 'aspect')
+            self.assertEqual(aspect['chosen'], 'panel:auto')
+            self.assertEqual(next(c['label'] for c in aspect['choices'] if c['id'] == 'panel:auto'), 'Auto')
 
 
 class Nup(unittest.TestCase):
