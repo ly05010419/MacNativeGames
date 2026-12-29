@@ -208,12 +208,19 @@ static void qo_finish_item_locked(qo_item *it) {   /* g_qo_mu held */
     atomic_store(&g_sub_fence_prev, atomic_load(&g_sub_fence_last)); atomic_store(&g_sub_fence_last, mtl_last_fence());
     it->Q->seq_done = it->qseq;
 }
+#ifndef NVN_QO_HOOK_AFTER_SUBMIT_UNLOCK
+#define NVN_QO_HOOK_AFTER_SUBMIT_UNLOCK() ((void)0)
+#endif
+#ifndef NVN_QO_HOOK_AFTER_ITEM_DESTROY
+#define NVN_QO_HOOK_AFTER_ITEM_DESTROY() ((void)0)
+#endif
 static void qo_destroy_item(qo_item *it) {   /* g_qo_mu NOT held: safe to acquire g_copy_mu in copy_release_batch */
     if (it->ucap) mtl_ucap_free(it->ucap);
 #ifdef COPY_REFCOUNT_AVAILABLE
     if (it->h && it->n > 0) copy_release_batch((const NVNcommandHandle *)it->h, it->n);
 #endif
     free(it->state); free(it->h); free(it);
+    NVN_QO_HOOK_AFTER_ITEM_DESTROY();
 }
 /* After a releasing signal: is nothing left but the ends of the lists (each cursor level at OP_END, no handle to start)?
    Ocarina of Time ends a producer's submission with the signal its consumers wait for. Parking that empty rest let the
@@ -690,9 +697,11 @@ static void qo_submit(const NVNqueue *q, int n, const uint64_t *h) {
     if (Q->head) { Q->tail->next = it; Q->tail = it; } else Q->head = Q->tail = it;
     if (atomic_load(&g_fence_sync_used)) for (int i = 0; i < n; i++) qo_mark_cb_syncs((const uint8_t *)h[i], 0, Q, it->qseq);
     qo_ev_add(QE_SUB, q, it->seq, n ? h[0] : 0, (uint64_t)n);
+    int replay_sync = it->flushed && !qo_async();
     if (it->flushed && qo_async()) qo_kick_locked();
     pthread_mutex_unlock(&g_qo_mu);
-    if (it->flushed && !qo_async()) { qo_replay_now(); }   // OOT_REPLAY_AT_FLUSH=0 / OOT_QO_ASYNC=0: inside the call
+    NVN_QO_HOOK_AFTER_SUBMIT_UNLOCK();
+    if (replay_sync) { qo_replay_now(); }   // OOT_REPLAY_AT_FLUSH=0 / OOT_QO_ASYNC=0: inside the call
 }
 /* nvnQueueFlush (and what implies it): everything submitted on q so far may run. g_qo_mu held. */
 static void qo_flush_queue(const NVNqueue *q) {

@@ -2,9 +2,11 @@
 stress test (tests/nvn_recording_race_probe.c).
 
 Compiles games/totk's hle_nvn.c + totk_nvn_ext.c directly in GAME_BOTW2 configuration (-DGAME_NS2=1 -DGAME_BOTW2=1)
-against an explicit whitelist of typed mock stubs (no catch-all auto-stubbing), and runs both:
+against an explicit whitelist of typed mock stubs (no catch-all auto-stubbing), and runs:
   - sync mode (GAME_BOTW2 default, OOT_QUEUE_ORDER=0)
   - qo mode (guest queue ordering, OOT_QUEUE_ORDER=1 OOT_QO_ASYNC=0 OOT_REPLAY_AT_FLUSH=1)
+  - qo_async mode (async guest queue ordering, OOT_QUEUE_ORDER=1 OOT_QO_ASYNC=1 OOT_REPLAY_AT_FLUSH=1)
+  - qo_async_imm mode (immediate async guest queue ordering, OOT_QUEUE_ORDER=1 OOT_QO_ASYNC=1 OOT_REPLAY_AT_FLUSH=0)
 under:
   - release optimization (-O2)
   - AddressSanitizer + UndefinedBehaviorSanitizer (-fsanitize=address,undefined)
@@ -60,6 +62,7 @@ STUB_ZERO(mtl_create_ns)
 STUB_ZERO(mtl_create_stats)
 STUB_ZERO(mtl_dead_forget)
 STUB_ZERO(mtl_dispatch_barrier_stats)
+STUB_ZERO(mtl_display_holds_any)
 STUB_ZERO(mtl_drain)
 STUB_ZERO(mtl_drawable_ns_take)
 STUB_ZERO(mtl_ds_omit)
@@ -248,7 +251,7 @@ class NvnRecordingRace(unittest.TestCase):
             env = os.environ.copy()
             if extra_env:
                 env.update(extra_env)
-            for mode in ('sync', 'qo'):
+            for mode in ('sync', 'qo', 'qo_async', 'qo_async_imm'):
                 with self.subTest(build=label, mode=mode):
                     r = run([str(exe), mode], timeout=60, env=env)
                     if r.returncode != 0:

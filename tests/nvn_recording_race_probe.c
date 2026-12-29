@@ -5,10 +5,15 @@
    Modes (selected by argv[1], default "sync"):
    - "sync": synchronous replay (GAME_BOTW2 default, OOT_QUEUE_ORDER=0) — runs all callback,
      mark-span, wraparound, cross-page PROT_NONE fault-guard, deterministic inline/submit
-     barrier, unrelated-reader non-starvation, 6-worker stress, and provenance tests.
+     barrier, unrelated-reader non-starvation, 6-worker stress, provenance, unended/already-scanned
+     bucket texture-pin, and virtual-pool fast-path tests.
    - "qo":   guest queue ordering (OOT_QUEUE_ORDER=1, OOT_QO_ASYNC=0, OOT_REPLAY_AT_FLUSH=1) —
      runs deterministic barrier test where copy_drop races between copy_acquire_batch and
-     qo_submit, followed by deferred replay via nvnQueueFlush / nvnQueueFinish. */
+     qo_submit, followed by deferred replay via nvnQueueFlush / nvnQueueFinish.
+   - "qo_async": async guest queue ordering (OOT_QUEUE_ORDER=1, OOT_QO_ASYNC=1, OOT_REPLAY_AT_FLUSH=1) —
+     deterministic post-unlock free(it) barrier + 4-thread submit/flush race test.
+   - "qo_async_imm": immediate async guest queue ordering (OOT_QUEUE_ORDER=1, OOT_QO_ASYNC=1,
+     OOT_REPLAY_AT_FLUSH=0) — deterministic post-unlock free(it) barrier + 4-thread submit race test. */
 
 #include <pthread.h>
 #include <setjmp.h>
@@ -63,12 +68,14 @@ static void gate_release(test_gate *g) {
     pthread_mutex_unlock(&g->mu);
 }
 
-static test_gate g_gate_inline, g_gate_submit, g_gate_qo, g_gate_vpool;
+static test_gate g_gate_inline, g_gate_submit, g_gate_qo, g_gate_qo_unlock, g_gate_qo_destroy, g_gate_vpool;
 void probe_vpool_point_at_hook(void) { gate_hit_and_wait(&g_gate_vpool); }
 
 #define NVN_COPY_HOOK_AFTER_INLINE_ACQUIRE(h) do { (void)(h); gate_hit_and_wait(&g_gate_inline); } while (0)
 #define NVN_COPY_HOOK_BEFORE_SUBMIT_EXEC(h, n) do { (void)(h); (void)(n); gate_hit_and_wait(&g_gate_submit); } while (0)
 #define NVN_COPY_HOOK_BEFORE_QO_SUBMIT(h, n) do { (void)(h); (void)(n); gate_hit_and_wait(&g_gate_qo); } while (0)
+#define NVN_QO_HOOK_AFTER_SUBMIT_UNLOCK() gate_hit_and_wait(&g_gate_qo_unlock)
+#define NVN_QO_HOOK_AFTER_ITEM_DESTROY() gate_hit_and_wait(&g_gate_qo_destroy)
 
 #include NVN_HLE_SOURCE
 
@@ -1056,16 +1063,19 @@ static void test_unended_recorder_pin_protection(void) {
         h_nvnQueueSubmitCommands(&q, 1, &ra.out_h);
         uint64_t got_serial = atomic_load_explicit(&g_exec_last_clear_serial, memory_order_acquire);
 
-        /* Retire cb_a and verify pin is reclaimed cleanly after 2 sweep windows past grace. */
+        /* Retire cb_a: EndRecording marked serial_a in the current sweep window, so it survives that window +
+           1 unreferenced window and is reclaimed on the 2nd unreferenced window (3 pin_sweep calls total). */
         h_nvnCommandBufferAddControlMemory(&cb_a, ctl_a, sizeof ctl_a);
         uint64_t far_now = submits_now() + PIN_SWEEP_SUBMITS * 2 + 10;
         pin_sweep(far_now, 1);
         pin_sweep(far_now + PIN_SWEEP_SUBMITS, 1);
+        int a_marked_on_end = dm_nvn_pin_has_serial(serial_a);
+        pin_sweep(far_now + PIN_SWEEP_SUBMITS * 2, 1);
         int a_reclaimed = !dm_nvn_pin_has_serial(serial_a);
 
         check_cond("unended recorder (direct ClearTexture): pin survives >=3 sweeps (control pin freed), replays valid serial, and reclaims after retire",
                    serial_a != 0 && serial_ctrl != 0 && ctrl_freed && a_alive &&
-                   got_serial == serial_a && a_reclaimed &&
+                   got_serial == serial_a && a_marked_on_end && a_reclaimed &&
                    atomic_load_explicit(&g_rec_pins_n, memory_order_relaxed) == 0,
                    "unended direct ClearTexture pin failed");
     }
@@ -1124,11 +1134,13 @@ static void test_unended_recorder_pin_protection(void) {
         uint64_t far_now = submits_now() + PIN_SWEEP_SUBMITS * 2 + 10;
         pin_sweep(far_now, 1);
         pin_sweep(far_now + PIN_SWEEP_SUBMITS, 1);
+        int b_marked_on_end = dm_nvn_pin_has_serial(serial_b);
+        pin_sweep(far_now + PIN_SWEEP_SUBMITS * 2, 1);
         int b_reclaimed = !dm_nvn_pin_has_serial(serial_b);
 
         check_cond("unended recorder (CopyCommands + source freed): inlined pin survives >=3 sweeps (control pin freed), replays valid serial, and reclaims after retire",
                    serial_b != 0 && serial_ctrl2 != 0 && ctrl2_freed && b_alive &&
-                   got_serial == serial_b && b_reclaimed &&
+                   got_serial == serial_b && b_marked_on_end && b_reclaimed &&
                    atomic_load_explicit(&g_rec_pins_n, memory_order_relaxed) == 0,
                    "unended CopyCommands pin failed");
     }
@@ -1428,11 +1440,367 @@ static void test_vpool_migration_and_pool_issue_fast_path(void) {
     h_nvnMemoryPoolFinalize(&mp);
 }
 
+/* --- Test 9 (R1 P1 #1): EndRecording into an already-scanned g_cbk bucket during incremental pin_scan --- */
+static void test_end_recording_already_scanned_bucket_pin_mark(void) {
+    enum { NPAGES = 32 };
+    size_t pg = 4096;
+    uint8_t *pages = NULL;
+    if (posix_memalign((void **)&pages, pg, pg * NPAGES) != 0 || !pages) abort();
+    memset(pages, 0, pg * NPAGES);
+
+    size_t copies0 = g_ncopies;
+    uint64_t bytes0 = atomic_load(&g_copy_bytes);
+
+    /* Pre-populate the 32 page buckets so g_cbk_cap stays fixed and select the lowest & highest bucket indices. */
+    size_t idx_lo = SIZE_MAX, idx_hi = 0;
+    uint8_t *ctl_lo = NULL, *ctl_hi = NULL;
+    pthread_mutex_lock(&g_copy_mu);
+    for (int i = 0; i < NPAGES; i++) {
+        uint8_t *p = pages + (size_t)i * pg;
+        copy_bucket *b = cbk_get((uintptr_t)p >> COPY_PAGE_SHIFT, 1);
+        size_t idx = (size_t)(b - g_cbk);
+        if (idx < idx_lo) { idx_lo = idx; ctl_lo = p; }
+        if (idx >= idx_hi) { idx_hi = idx; ctl_hi = p; }
+    }
+    size_t cap_fixed = g_cbk_cap;
+    pthread_mutex_unlock(&g_copy_mu);
+
+    size_t slice_buckets = (cap_fixed + PIN_SCAN_SLICES - 1) / PIN_SCAN_SLICES;
+    check_cond("already-scanned bucket setup: distinct low/high g_cbk buckets separated across scan slices",
+               ctl_lo != NULL && ctl_hi != NULL && idx_lo + slice_buckets * 4 < idx_hi,
+               "failed to find separated g_cbk bucket indices");
+
+    static uint8_t ctl_ctrl[256], ctl_fin[256], ctl_rebeg[256], ctl_dummy[256], cmds[8192], tex_backing[4096];
+    pool_t pool = {.mem = cmds};
+    NVNmemoryPool tex_mp;
+    NVNmemoryPoolBuilder mpb;
+    memset(&mpb, 0, sizeof mpb);
+    h_nvnMemoryPoolBuilderSetDefaults(&mpb);
+    h_nvnMemoryPoolBuilderSetStorage(&mpb, tex_backing, sizeof tex_backing);
+    h_nvnMemoryPoolBuilderSetFlags(&mpb, NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED);
+    h_nvnMemoryPoolInitialize(&tex_mp, &mpb);
+
+    NVNcommandBuffer cb_lo, cb_hi, cb_ctrl, cb_fin, cb_rebeg, cb_dummy;
+    h_nvnCommandBufferInitialize(&cb_lo, NULL);
+    h_nvnCommandBufferInitialize(&cb_hi, NULL);
+    h_nvnCommandBufferInitialize(&cb_ctrl, NULL);
+    h_nvnCommandBufferInitialize(&cb_fin, NULL);
+    h_nvnCommandBufferInitialize(&cb_rebeg, NULL);
+    h_nvnCommandBufferInitialize(&cb_dummy, NULL);
+    h_nvnCommandBufferAddCommandMemory(&cb_lo, (NVNmemoryPool *)&pool, 0, sizeof cmds);
+    h_nvnCommandBufferAddCommandMemory(&cb_hi, (NVNmemoryPool *)&pool, 0, sizeof cmds);
+    h_nvnCommandBufferAddCommandMemory(&cb_ctrl, (NVNmemoryPool *)&pool, 0, sizeof cmds);
+    h_nvnCommandBufferAddCommandMemory(&cb_fin, (NVNmemoryPool *)&pool, 0, sizeof cmds);
+    h_nvnCommandBufferAddCommandMemory(&cb_rebeg, (NVNmemoryPool *)&pool, 0, sizeof cmds);
+    h_nvnCommandBufferAddCommandMemory(&cb_dummy, (NVNmemoryPool *)&pool, 0, sizeof cmds);
+    h_nvnCommandBufferAddControlMemory(&cb_lo, ctl_lo, pg);
+    h_nvnCommandBufferAddControlMemory(&cb_hi, ctl_hi, pg);
+    h_nvnCommandBufferAddControlMemory(&cb_ctrl, ctl_ctrl, sizeof ctl_ctrl);
+    h_nvnCommandBufferAddControlMemory(&cb_fin, ctl_fin, sizeof ctl_fin);
+    h_nvnCommandBufferAddControlMemory(&cb_rebeg, ctl_rebeg, sizeof ctl_rebeg);
+    h_nvnCommandBufferAddControlMemory(&cb_dummy, ctl_dummy, sizeof ctl_dummy);
+
+    NVNtexture tex_aged, tex_ctrl, tex_fin, tex_rebeg;
+    NVNtextureBuilder tb;
+    memset(&tex_aged, 0, sizeof tex_aged);
+    memset(&tex_ctrl, 0, sizeof tex_ctrl);
+    memset(&tex_fin, 0, sizeof tex_fin);
+    memset(&tex_rebeg, 0, sizeof tex_rebeg);
+    memset(&tb, 0, sizeof tb);
+    h_nvnTextureBuilderSetDefaults(&tb);
+    h_nvnTextureBuilderSetStorage(&tb, &tex_mp, 0);
+    h_nvnTextureInitialize(&tex_aged, &tb);
+    h_nvnTextureInitialize(&tex_ctrl, &tb);
+    h_nvnTextureInitialize(&tex_fin, &tb);
+    h_nvnTextureInitialize(&tex_rebeg, &tb);
+    uint64_t serial_aged = ((const tex_t *)&tex_aged)->serial;
+    uint64_t serial_ctrl = ((const tex_t *)&tex_ctrl)->serial;
+    uint64_t serial_fin = ((const tex_t *)&tex_fin)->serial;
+    uint64_t serial_rebeg = ((const tex_t *)&tex_rebeg)->serial;
+
+    NVNcopyRegion reg = {0, 0, 0, 16, 16, 1};
+    float rgba[4] = {0.1f, 0.4f, 0.7f, 1.0f};
+
+    /* 1. Target aged pin starts in high bucket (idx_hi); finalize NVNtexture so only pin_t keeps serial_aged alive. */
+    h_nvnCommandBufferBeginRecording(&cb_hi);
+    h_nvnCommandBufferClearTexture(&cb_hi, &tex_aged, NULL, &reg, rgba, 0xf);
+    int direct_set_flag = (CB(&cb_hi)->has_rec_pins == 1);
+    NVNcommandHandle h_hi = h_nvnCommandBufferEndRecording(&cb_hi);
+    int end_cleared_flag = (CB(&cb_hi)->has_rec_pins == 0);
+    h_nvnTextureFinalize(&tex_aged);
+
+    /* 2. Negative control 1: same-age retired recording. */
+    h_nvnCommandBufferBeginRecording(&cb_ctrl);
+    h_nvnCommandBufferClearTexture(&cb_ctrl, &tex_ctrl, NULL, &reg, rgba, 0xf);
+    (void)h_nvnCommandBufferEndRecording(&cb_ctrl);
+    h_nvnTextureFinalize(&tex_ctrl);
+    h_nvnCommandBufferAddControlMemory(&cb_ctrl, ctl_ctrl, sizeof ctl_ctrl);
+
+    /* 3. Negative control 2 & 3: unended recorders kept open until past last_pin grace, then abandoned via
+       Finalize (cb_fin) and re-BeginRecording (cb_rebeg), verifying neither path marks pins! */
+    h_nvnCommandBufferBeginRecording(&cb_fin);
+    h_nvnCommandBufferClearTexture(&cb_fin, &tex_fin, NULL, &reg, rgba, 0xf);
+    h_nvnTextureFinalize(&tex_fin);
+
+    h_nvnCommandBufferBeginRecording(&cb_rebeg);
+    h_nvnCommandBufferClearTexture(&cb_rebeg, &tex_rebeg, NULL, &reg, rgba, 0xf);
+    h_nvnTextureFinalize(&tex_rebeg);
+
+    h_nvnCommandBufferBeginRecording(&cb_dummy);
+    h_nvnCommandBufferSetScissor(&cb_dummy, 1, 1, 8, 8);
+    NVNcommandHandle h_dummy = h_nvnCommandBufferEndRecording(&cb_dummy);
+
+    NVNqueue q;
+    memset(&q, 0, sizeof q);
+    ((queue_t *)&q)->magic = MAGIC('Q', 'U', 'E', 'U');
+
+    uint64_t born_at = submits_now();
+    while (submits_now() <= born_at + PIN_SWEEP_SUBMITS + 16)
+        h_nvnQueueSubmitCommands(&q, 1, &h_dummy);
+
+    /* Drive to the exact start of a fresh incremental sweep window (right after a pin_decide resets g_pin_scan_pos = 0). */
+    pthread_mutex_lock(&g_pin_mu);
+    uint64_t s0 = g_pin_sweep_id;
+    pthread_mutex_unlock(&g_pin_mu);
+    for (;;) {
+        h_nvnQueueSubmitCommands(&q, 1, &h_dummy);
+        pthread_mutex_lock(&g_pin_mu);
+        uint64_t sc = g_pin_sweep_id;
+        pthread_mutex_unlock(&g_pin_mu);
+        if (sc > s0) break;
+    }
+
+    /* Now all 4 pins are strictly past last_pin + PIN_SWEEP_SUBMITS and a new window just started at g_pin_scan_pos == 0.
+       Abandon cb_fin via Finalize and cb_rebeg via BeginRecording: neither may mark its abandoned pin! */
+    h_nvnCommandBufferFinalize(&cb_fin);
+    h_nvnCommandBufferBeginRecording(&cb_rebeg);
+    h_nvnCommandBufferSetScissor(&cb_rebeg, 2, 2, 4, 4);
+    (void)h_nvnCommandBufferEndRecording(&cb_rebeg);
+    h_nvnCommandBufferAddControlMemory(&cb_rebeg, ctl_rebeg, sizeof ctl_rebeg);
+
+    int relay_ok = 1, inline_flags_ok = 1;
+    NVNcommandHandle h_lo = 0;
+    for (int w = 0; w < 3; w++) {
+        pthread_mutex_lock(&g_pin_mu);
+        uint64_t win_sweep = g_pin_sweep_id;
+        pthread_mutex_unlock(&g_pin_mu);
+
+        /* Advance incremental pin_scan until idx_lo HAS been scanned while idx_hi has NOT been scanned yet. */
+        for (;;) {
+            pthread_mutex_lock(&g_copy_mu);
+            size_t pos = g_pin_scan_pos;
+            int done = g_pin_scan_done;
+            pthread_mutex_unlock(&g_copy_mu);
+            if (pos > idx_lo) {
+                if (done || pos > idx_hi) relay_ok = 0;
+                break;
+            }
+            h_nvnQueueSubmitCommands(&q, 1, &h_dummy);
+        }
+
+        /* Copy/call h_hi into cb_lo (which lands in already-scanned idx_lo), retire h_hi from unscanned idx_hi,
+           and call EndRecording(&cb_lo) so ONLY rec_pins_end's pin_mark can mark serial_aged in this window! */
+        h_nvnCommandBufferAddControlMemory(&cb_lo, ctl_lo, pg);
+        h_nvnCommandBufferBeginRecording(&cb_lo);
+        if (w & 1) h_nvnCommandBufferCallCommands(&cb_lo, 1, &h_hi);
+        else h_nvnCommandBufferCopyCommands(&cb_lo, 1, &h_hi);
+        if (CB(&cb_lo)->has_rec_pins != 1) inline_flags_ok = 0;
+        h_nvnCommandBufferAddControlMemory(&cb_hi, ctl_hi, pg);
+        h_lo = h_nvnCommandBufferEndRecording(&cb_lo);
+        if (CB(&cb_lo)->has_rec_pins != 0) inline_flags_ok = 0;
+
+        /* Finish this sweep window so pin_decide runs. */
+        for (;;) {
+            h_nvnQueueSubmitCommands(&q, 1, &h_dummy);
+            pthread_mutex_lock(&g_pin_mu);
+            uint64_t sc = g_pin_sweep_id;
+            pthread_mutex_unlock(&g_pin_mu);
+            if (sc > win_sweep) break;
+        }
+
+        if (w < 2) {
+            /* Move recording back to unscanned idx_hi at g_pin_scan_pos == 0 for the next window's relay. */
+            h_nvnCommandBufferAddControlMemory(&cb_hi, ctl_hi, pg);
+            h_nvnCommandBufferBeginRecording(&cb_hi);
+            h_nvnCommandBufferCopyCommands(&cb_hi, 1, &h_lo);
+            h_hi = h_nvnCommandBufferEndRecording(&cb_hi);
+            h_nvnCommandBufferAddControlMemory(&cb_lo, ctl_lo, pg);
+        }
+    }
+
+    int ctrl_freed = !dm_nvn_pin_has_serial(serial_ctrl);
+    int fin_freed = !dm_nvn_pin_has_serial(serial_fin);
+    int rebeg_freed = !dm_nvn_pin_has_serial(serial_rebeg);
+    int aged_alive = dm_nvn_pin_has_serial(serial_aged);
+
+    atomic_store_explicit(&g_exec_last_clear_serial, 0, memory_order_release);
+    h_nvnQueueSubmitCommands(&q, 1, &h_lo);
+    uint64_t got_serial = atomic_load_explicit(&g_exec_last_clear_serial, memory_order_acquire);
+
+    /* Retire cb_lo & cb_dummy and confirm serial_aged is reclaimed after closing any active window + 2 unreferenced windows. */
+    h_nvnCommandBufferAddControlMemory(&cb_lo, ctl_lo, pg);
+    h_nvnCommandBufferAddControlMemory(&cb_hi, ctl_hi, pg);
+    h_nvnCommandBufferAddControlMemory(&cb_dummy, ctl_dummy, sizeof ctl_dummy);
+    uint64_t far_now = submits_now() + PIN_SWEEP_SUBMITS * 2 + 10;
+    pin_sweep(far_now, 1);
+    pin_sweep(far_now + PIN_SWEEP_SUBMITS, 1);
+    pin_sweep(far_now + PIN_SWEEP_SUBMITS * 2, 1);
+    int aged_reclaimed = !dm_nvn_pin_has_serial(serial_aged);
+
+    h_nvnCommandBufferFinalize(&cb_lo);
+    h_nvnCommandBufferFinalize(&cb_hi);
+    h_nvnCommandBufferFinalize(&cb_ctrl);
+    h_nvnCommandBufferFinalize(&cb_rebeg);
+    h_nvnCommandBufferFinalize(&cb_dummy);
+    h_nvnMemoryPoolFinalize(&tex_mp);
+    free(pages);
+
+    check_cond("EndRecording into already-scanned g_cbk bucket marks aged pin across 3 incremental sweep windows",
+               relay_ok && direct_set_flag && end_cleared_flag && inline_flags_ok &&
+               aged_alive && got_serial == serial_aged && aged_reclaimed &&
+               g_ncopies == copies0 && atomic_load(&g_copy_bytes) == bytes0,
+               "aged pin transferred to already-scanned bucket was freed prematurely or leaked");
+    check_cond("Finalize and re-BeginRecording remain non-marking for abandoned unended recorders",
+               ctrl_freed && fin_freed && rebeg_freed &&
+               atomic_load_explicit(&g_rec_pins_n, memory_order_relaxed) == 0,
+               "abandoned unended recorder pin was unexpectedly kept alive");
+}
+
+/* --- Test 10 (R1 P1 #2): Async qo_submit never touches qo_item after unlocking g_qo_mu --- */
+typedef struct {
+    NVNqueue *q;
+    int defer_to_flush;
+    int iters;
+} qo_async_stress_arg;
+
+typedef struct {
+    NVNqueue *qs;
+    int nq;
+    _Atomic int *stop;
+} qo_async_flusher_arg;
+
+static void *qo_async_flusher_thr_fn(void *arg) {
+    qo_async_flusher_arg *fa = (qo_async_flusher_arg *)arg;
+    while (!atomic_load_explicit(fa->stop, memory_order_acquire)) {
+        for (int i = 0; i < fa->nq; i++) h_nvnQueueFlush(&fa->qs[i]);
+        sched_yield();
+    }
+    return NULL;
+}
+
+static void *qo_async_stress_thr_fn(void *arg) {
+    qo_async_stress_arg *a = (qo_async_stress_arg *)arg;
+    uint8_t ctl[256], cmds[4096];
+    pool_t pool = {.mem = cmds};
+    NVNcommandBuffer cb;
+    h_nvnCommandBufferInitialize(&cb, NULL);
+    h_nvnCommandBufferAddCommandMemory(&cb, (NVNmemoryPool *)&pool, 0, sizeof cmds);
+    h_nvnCommandBufferAddControlMemory(&cb, ctl, sizeof ctl);
+    for (int i = 0; i < a->iters; i++) {
+        h_nvnCommandBufferAddControlMemory(&cb, ctl, sizeof ctl);
+        h_nvnCommandBufferBeginRecording(&cb);
+        h_nvnCommandBufferSetScissor(&cb, i, i + 1, 16, 16);
+        NVNcommandHandle h = h_nvnCommandBufferEndRecording(&cb);
+        h_nvnQueueSubmitCommands(a->q, 1, &h);
+        if (a->defer_to_flush && (i & 3) == 0) h_nvnQueueFlush(a->q);
+    }
+    if (a->defer_to_flush) h_nvnQueueFlush(a->q);
+    h_nvnCommandBufferAddControlMemory(&cb, ctl, sizeof ctl);
+    h_nvnCommandBufferFinalize(&cb);
+    return NULL;
+}
+
+static void test_qo_async_submit_no_post_unlock_uaf(int defer_to_flush) {
+    setenv("OOT_QUEUE_ORDER", "1", 1);
+    setenv("OOT_QO_ASYNC", "1", 1);
+    setenv("OOT_REPLAY_AT_FLUSH", defer_to_flush ? "1" : "0", 1);
+    setenv("TOTK_ASYNC_REPLAY", "0", 1);
+    check_cond("async QO mode latches expected flags",
+               qo_on() == 1 && qo_async() == 1 && qo_defer_to_flush() == (defer_to_flush != 0) && async_replay() == 0,
+               "unexpected QO flags");
+
+    size_t copies0 = g_ncopies;
+    uint64_t bytes0 = atomic_load(&g_copy_bytes);
+
+    static uint8_t ctl[256], cmds[4096];
+    pool_t pool = {.mem = cmds};
+    NVNcommandBuffer rec;
+    h_nvnCommandBufferInitialize(&rec, NULL);
+    h_nvnCommandBufferAddCommandMemory(&rec, (NVNmemoryPool *)&pool, 0, sizeof cmds);
+    h_nvnCommandBufferAddControlMemory(&rec, ctl, sizeof ctl);
+    h_nvnCommandBufferBeginRecording(&rec);
+    h_nvnCommandBufferSetScissor(&rec, 7, 8, 9, 10);
+    NVNcommandHandle h = h_nvnCommandBufferEndRecording(&rec);
+
+    enum { NSTRESS = 4, STRESS_ITERS = 250 };
+    NVNqueue qs[NSTRESS];
+    memset(qs, 0, sizeof qs);
+    for (int i = 0; i < NSTRESS; i++) ((queue_t *)&qs[i])->magic = MAGIC('Q', 'U', 'E', 'U');
+
+    uint64_t ops0 = atomic_load_explicit(&g_exec_ops_read, memory_order_relaxed);
+
+    /* 10a: Deterministic two-gate barrier: pause qo_submit right AFTER pthread_mutex_unlock(&g_qo_mu),
+       let qo_worker replay and free(it) completely (confirmed by g_gate_qo_destroy), then resume qo_submit! */
+    gate_arm(&g_gate_qo_unlock);
+    gate_arm(&g_gate_qo_destroy);
+    pthread_t sub_thr;
+    submit_thr_arg sa = {.q = &qs[0], .h = h};
+    if (pthread_create(&sub_thr, NULL, submit_thr_fn, &sa) != 0) abort();
+    gate_wait_arrived(&g_gate_qo_unlock);
+
+    if (defer_to_flush) h_nvnQueueFlush(&qs[0]);
+    gate_wait_arrived(&g_gate_qo_destroy);
+    gate_release(&g_gate_qo_destroy);
+    gate_release(&g_gate_qo_unlock);
+    pthread_join(sub_thr, NULL);
+    h_nvnQueueFinish(&qs[0]);
+
+    uint64_t ops1 = atomic_load_explicit(&g_exec_ops_read, memory_order_relaxed);
+    h_nvnCommandBufferAddControlMemory(&rec, ctl, sizeof ctl);
+    h_nvnCommandBufferFinalize(&rec);
+
+    check_cond("async qo_submit deterministic barrier: caller never touches qo_item after unlock when worker already freed it",
+               ops1 > ops0 && g_ncopies == copies0 && atomic_load(&g_copy_bytes) == bytes0,
+               "async qo_submit barrier failed");
+
+    /* 10b: 4-queue concurrent async submit (+ cross-thread flush) storm under ASan/TSan. */
+    pthread_t sthr[NSTRESS], flusher_thr;
+    qo_async_stress_arg sargs[NSTRESS];
+    _Atomic int flush_stop = 0;
+    qo_async_flusher_arg farg = {.qs = qs, .nq = NSTRESS, .stop = &flush_stop};
+    uint64_t ops_before_storm = atomic_load_explicit(&g_exec_ops_read, memory_order_relaxed);
+    if (defer_to_flush && pthread_create(&flusher_thr, NULL, qo_async_flusher_thr_fn, &farg) != 0) abort();
+    for (int i = 0; i < NSTRESS; i++) {
+        sargs[i] = (qo_async_stress_arg){.q = &qs[i], .defer_to_flush = defer_to_flush, .iters = STRESS_ITERS};
+        if (pthread_create(&sthr[i], NULL, qo_async_stress_thr_fn, &sargs[i]) != 0) abort();
+    }
+    for (int i = 0; i < NSTRESS; i++) pthread_join(sthr[i], NULL);
+    if (defer_to_flush) {
+        atomic_store_explicit(&flush_stop, 1, memory_order_release);
+        pthread_join(flusher_thr, NULL);
+    }
+    for (int i = 0; i < NSTRESS; i++) {
+        h_nvnQueueFlush(&qs[i]);
+        h_nvnQueueFinish(&qs[i]);
+    }
+
+    uint64_t ops_after_storm = atomic_load_explicit(&g_exec_ops_read, memory_order_relaxed);
+    pthread_mutex_lock(&g_copy_mu);
+    size_t det_left = g_ndetached, copies_left = g_ncopies;
+    pthread_mutex_unlock(&g_copy_mu);
+    check_cond("async qo_submit 4-thread concurrent submit/flush storm completes without UAF, race, or leak",
+               ops_after_storm >= ops_before_storm + (uint64_t)(NSTRESS * STRESS_ITERS * 2) &&
+               det_left == 0 && copies_left == copies0 && atomic_load(&g_copy_bytes) == bytes0,
+               "async qo_submit storm leaked or dropped items");
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     gate_init(&g_gate_inline);
     gate_init(&g_gate_submit);
     gate_init(&g_gate_qo);
+    gate_init(&g_gate_qo_unlock);
+    gate_init(&g_gate_qo_destroy);
     gate_init(&g_gate_vpool);
     __atomic_store_n(&mng_exit_notice_hook, probe_exit_notice_hook, __ATOMIC_RELEASE);
     install_fault_handler();
@@ -1440,6 +1808,10 @@ int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "sync";
     if (!strcmp(mode, "qo")) {
         test_qo_mode_barrier_and_flush();
+    } else if (!strcmp(mode, "qo_async")) {
+        test_qo_async_submit_no_post_unlock_uaf(1);
+    } else if (!strcmp(mode, "qo_async_imm")) {
+        test_qo_async_submit_no_post_unlock_uaf(0);
     } else {
         setenv("OOT_QUEUE_ORDER", "0", 1);
         setenv("TOTK_ASYNC_REPLAY", "0", 1);
@@ -1452,6 +1824,7 @@ int main(int argc, char **argv) {
         test_no_retired_starvation_under_overlapping_readers();
         test_multithread_stress_and_provenance();
         test_unended_recorder_pin_protection();
+        test_end_recording_already_scanned_bucket_pin_mark();
         test_vpool_migration_and_pool_issue_fast_path();
     }
     printf("done %d\n", g_fail);

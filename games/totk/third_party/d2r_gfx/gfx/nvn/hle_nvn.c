@@ -1090,6 +1090,7 @@ static void cb_check(const cmd_t *o, const char *where) {
 
 static _Atomic size_t g_rec_pins_n;
 static void rec_pins_clear(cmd_t *o);
+static void rec_pins_end(cmd_t *o);
 static void rec_pins_add_ops(cmd_t *o, const uint8_t *p);
 NVN(nvnCommandBufferInitialize, NVNboolean, NVNcommandBuffer *c, NVNdevice *d) {
     if (atomic_load_explicit(&g_rec_pins_n, memory_order_relaxed)) rec_pins_clear(CB(c));
@@ -1937,6 +1938,12 @@ static NVNcommandHandle botw_resolve_locked(NVNcommandHandle h) {
     }
     return h;
 }
+__attribute__((unused)) static NVNcommandHandle botw_handle_copy(NVNcommandHandle h) {
+    pthread_mutex_lock(&g_copy_mu);
+    NVNcommandHandle r = botw_resolve_locked(h);
+    pthread_mutex_unlock(&g_copy_mu);
+    return r;
+}
 #endif
 /* Validate h inside g_copy_mu and acquire one caller reference (released via copy_unref(copy_of(ret))). */
 static NVNcommandHandle copy_acquire(NVNcommandHandle h, uint64_t now) {
@@ -2045,7 +2052,7 @@ static void release_copies(uintptr_t lo, uintptr_t hi) {
    copy recorded there behind: 88,000 -> 483,000 live copies (29 -> 146 MiB) in a 27-minute session (analysis/long19),
    and the sweep walks them all. TOTK_COPY_TOKEN=0: no marks (the old behaviour). */
 #define COPY_TOKEN_MAGIC 0x4e454b4f54594d43ull
-extern __thread sigjmp_buf *runtime_fault_guard;   // runtime/loader.c: a guarded read of guest memory survives a fault
+__attribute__((weak)) __thread sigjmp_buf *runtime_fault_guard;   // runtime/loader.c (strong): weak TLS fallback keeps offline auto-stubbed probes valid
 static int async_replay(void);   /* below: TOTK_ASYNC_REPLAY */
 /* With the translation thread (TOTK_ASYNC_REPLAY=1) the game may reuse a submitted command buffer's control memory as soon
    as the submit call returns, before the queued replay used the copy. Marks are used there too: a copy whose mark is gone
@@ -2180,7 +2187,7 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
             (unsigned long long)made, g_ncopies, g_copy_bytes / 1048576.0, (unsigned long long)submits_now(), (unsigned long long)g_copy_drop_readd, (unsigned long long)g_copy_drop_token, (unsigned long long)g_copy_mark_faults,
             (unsigned long long)g_copy_mark_late, g_cbk_used, g_cbk_empty, g_cbk_cap, (unsigned long long)g_cbk_compactions); }
     pthread_mutex_unlock(&g_copy_mu);
-    if (o->has_rec_pins) { rec_pins_clear(o); o->has_rec_pins = 0; }
+    if (o->has_rec_pins) { rec_pins_end(o); o->has_rec_pins = 0; }
     if (cmdlog_env()) LOG("[cmd] EndRecording cb=%p recorded=%p copy=%p ctl=%p", (void *)c, (void *)o->seg, (void *)copy, o->ctl);
     if (totk_life_on() && totk_life_cb_take(c)) { totk_life_log("end cb=%p handle=%p", (void *)c, (void *)copy); totk_life_handle_add((uint64_t)(uintptr_t)copy); }
     if (chainlog_env()) { static _Atomic int n; if (atomic_fetch_add_explicit(&n, 1, memory_order_relaxed) < 200) guest_chain("EndRecording"); }
@@ -2499,10 +2506,12 @@ static void rec_pins_add_ops(cmd_t *o, const uint8_t *p) {   /* p is an immutabl
     }
     if (nb) rec_pins_add_batch(o, batch, nb);
 }
-static void rec_pins_clear(cmd_t *o) {   /* g_pin_mu NOT held */
+static void pin_mark(const void *p);
+static void rec_pins_drop(cmd_t *o, int mark) {   /* g_pin_mu NOT held: mark=1 in EndRecording covers transfer to an already-scanned g_cbk bucket */
     if (!o) return;
     pthread_mutex_lock(&g_pin_mu);
     for (size_t i = 0; i < g_rec_pins_len; i++) if (g_rec_pins[i].cb == o) {
+        if (mark) for (uint32_t k = 0; k < g_rec_pins[i].n; k++) pin_mark(g_rec_pins[i].pins[k]);
         free(g_rec_pins[i].pins);
         g_rec_pins[i] = g_rec_pins[--g_rec_pins_len];
         atomic_store_explicit(&g_rec_pins_n, g_rec_pins_len, memory_order_relaxed);
@@ -2510,7 +2519,8 @@ static void rec_pins_clear(cmd_t *o) {   /* g_pin_mu NOT held */
     }
     pthread_mutex_unlock(&g_pin_mu);
 }
-static void pin_mark(const void *p);
+static void rec_pins_clear(cmd_t *o) { rec_pins_drop(o, 0); }
+static void rec_pins_end(cmd_t *o) { rec_pins_drop(o, 1); }
 static void rec_pins_mark_locked(void) {   /* g_pin_mu held */
     for (size_t i = 0; i < g_rec_pins_len; i++)
         for (uint32_t k = 0; k < g_rec_pins[i].n; k++) pin_mark(g_rec_pins[i].pins[k]);
