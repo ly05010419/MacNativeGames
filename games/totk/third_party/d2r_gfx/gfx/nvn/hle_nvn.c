@@ -4195,7 +4195,15 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
       uint64_t passes, draws; mtl_stats(&passes, &draws);
       uint64_t this_draws = draws >= last_draws ? draws - last_draws : 0;
       last_draws = draws;
-      if (!gate && ((g_nvn_loadscreen_up && g_nvn_loadscreen_up()) || this_draws > 2000)) {
+      int world = this_draws > 2000;
+#ifdef GAME_OOT
+      /* A small first room draws less (about 1,800 a frame, 2026-12-27: with the replay on its own thread the world was
+         noticed only in the next area). Once a save has been opened, only the world draws this much: the loading screen
+         draws 5. A new game opens none and keeps the 2,000. */
+      extern int runtime_save_opened(void) __attribute__((weak));
+      if (runtime_save_opened && runtime_save_opened() && this_draws > 1000) world = 1;
+#endif
+      if (!gate && ((g_nvn_loadscreen_up && g_nvn_loadscreen_up()) || world)) {
 #if TARGET_OS_IPHONE
           const int warm_limit_ms = 15000;
 #else

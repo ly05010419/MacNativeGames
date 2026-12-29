@@ -45,7 +45,7 @@ int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
 #if defined(GAME_OOT)
     expect("guest queue ordering on by default for Ocarina of Time", QO_DEFAULT, 1);
-    expect("queued replay on the guest thread by default for Ocarina of Time", QO_ASYNC_DEFAULT, 0);
+    expect("queued replay on the queue-order thread by default for Ocarina of Time on the Mac", QO_ASYNC_DEFAULT, 1);
 #elif defined(GAME_TOTK2) || defined(GAME_BOTW2)
     /* Tears of the Kingdom NS2 fills its camera block after the submit and then signals the event its frame waits on:
        without queue ordering the camera went back in 30.5 % of the frames while walking (2026-12-11).
