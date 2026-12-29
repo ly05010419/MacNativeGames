@@ -40,6 +40,10 @@ class ChunkAuto(unittest.TestCase):
         src = (NVN / 'nvn_mtl.m').read_text(errors='replace')
         self.assertIn('if (!from_env && size < 0 && first < 0 &&', src)
 
+    def test_a_covered_window_is_not_judged(self):
+        src = (NVN / 'nvn_mtl.m').read_text(errors='replace')
+        self.assertIn('!mfx_requested() && runtime_front_window_visible() != 0, cf', src)
+
 
 if __name__ == '__main__':
     unittest.main()

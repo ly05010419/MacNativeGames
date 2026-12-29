@@ -3661,10 +3661,17 @@ static void chunk_cfg(void) {
     }
     int size = atomic_load(&g_chunk_size_request), first = atomic_load(&g_chunk_first_request);
 #if CHUNK_AUTO_DEFAULT
-    static chunk_auto held;
+    extern int runtime_front_window_visible(void);   // a covered window (Command-Tab) paces differently: nothing is judged then
+    static chunk_auto held; static int fails;
+    const uint64_t cf = atomic_load(&g_cur_frame); const double gpu = cf >= 8 ? mtl_gpu_ms(cf - 8) : -1;
     if (!from_env && size < 0 && first < 0 &&
-        chunk_auto_large(&held, nvn_fps_lock() == 60 && !mfx_requested(), atomic_load(&g_cur_frame), clock_gettime_nsec_np(CLOCK_UPTIME_RAW)))
+        chunk_auto_large(&held, nvn_fps_lock() == 60 && !mfx_requested() && runtime_front_window_visible() != 0, cf, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), gpu > 0 ? (uint64_t)(gpu * 1e6) : 0))
         size = first = CHUNK_AUTO_DRAWS;
+    if (held.fails != fails) {
+        fails = held.fails;
+        if (fails) MLOG("[chunk-auto] pictures late with the large size (%d of %d): %s (frame %llu)", fails, CHUNK_AUTO_TRIES,
+                        fails >= CHUNK_AUTO_TRIES ? "the small size until the next start" : fails == 1 ? "next try after 30 s" : "next try after 2 min", (unsigned long long)cf);
+    }
 #else
     (void)from_env;
 #endif
