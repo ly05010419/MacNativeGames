@@ -2035,6 +2035,22 @@ static const char mng_cheats_text[] =
     "007B09E4 910023E1 20000000 14050000\n"
     "007B09F8 2A0003F5 04000000 007B09F8\n"
     "2A1F03F5 20000000\n"
+    "\n"
+    "[MNG: Invincible (Including Ice Water)]\n"
+    "14050000 00CC7174 B9000013 04000000\n"
+    "00CC7174 D503201F 20000000 14050000\n"
+    "00CC4E70 B90002B9 04000000 00CC4E70\n"
+    "D503201F 20000000 14050000 00CC4E50\n"
+    "97FB411A 04000000 00CC4E50 D503201F\n"
+    "20000000\n"
+    "\n"
+    "[MNG: Infinite Stamina]\n"
+    "14050000 00CC7430 BD00A668 04000000\n"
+    "00CC7430 D503201F 20000000\n"
+    "\n"
+    "[MNG: Infinite Arrows]\n"
+    "14050000 00D939C0 4B160128 04000000\n"
+    "00D939C0 51000128 20000000\n"
     "\n";
 #else
 #define MNG_CHEATS_BID "277178B7DBA1B6D4"
@@ -4065,6 +4081,9 @@ static const struct { const char *name, *zh; } mng_cheat_names_zh[] = {
 #if defined(GAME_BOTW190)
     {"MacNativeGames", "MacNativeGames 自带"},
     {"MNG: Equipment Never Wears Out", "武器、弓和盾的耐久不减"},
+    {"MNG: Invincible (Including Ice Water)", "生命不减（含冰水）"},
+    {"MNG: Infinite Stamina", "无限耐力"},
+    {"MNG: Infinite Arrows", "箭矢不减"},
 #else
     {"MacNativeGames", "MacNativeGames 自带"},
     {"MNG: Rupees 999999", "卢比 999999"},
