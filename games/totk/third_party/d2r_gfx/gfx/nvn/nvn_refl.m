@@ -3,7 +3,10 @@
 #import "nvn_refl.h"
 #include "nvn_obj.h"
 #import <Metal/Metal.h>
+#include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 // 哑贴图类型：与原 dummy_tex 同一套前缀判定（未绑贴图槽按 D3D 语义读出 0）
@@ -30,7 +33,180 @@ static int refl_rw(NSDictionary *b) {
     NSString *t = b[@"msl_type"]; if (![t isKindOfClass:[NSString class]]) return 0;
     return [t containsString:@"access::write"] || [t containsString:@"access::read_write"];
 }
+#if !defined(GAME_FEFW)
+/* Strict parser for an NSNumber vec4 byte offset: rejects booleans, floats/doubles,
+   negatives, and values > UINT_MAX - 12 before narrowing to unsigned. */
+static int parse_ns_vec4_off(id vo, unsigned *out) {
+    if (![vo isKindOfClass:[NSNumber class]] || CFGetTypeID((__bridge CFTypeRef)vo) == CFBooleanGetTypeID()) return 0;
+    NSNumber *n = (NSNumber *)vo;
+    const char *t = n.objCType;
+    if (!t || t[0] == 'f' || t[0] == 'd' || t[0] == 'D') return 0;
+    if (t[0] == 'c' || t[0] == 's' || t[0] == 'i' || t[0] == 'l' || t[0] == 'q') {
+        long long sv = n.longLongValue;
+        if (sv < 0 || (uint64_t)sv > (uint64_t)(UINT_MAX - 12u)) return 0;
+        *out = (unsigned)sv;
+        return 1;
+    }
+    unsigned long long uv = n.unsignedLongLongValue;
+    if (uv > (uint64_t)(UINT_MAX - 12u)) return 0;
+    *out = (unsigned)uv;
+    return 1;
+}
+/* Strict parser for "c<bank>+0x<hex>" driver-segment entries: rejects signs, leading-zero banks,
+   >32-bit hex truncation, and trailing junk. */
+static int parse_drv_word(const char *s, int *bank_out, unsigned *off_out) {
+    if (!s || s[0] != 'c') return 0;
+    const char *p = s + 1;
+    if (*p < '0' || *p > '9') return 0;
+    if (*p == '0' && p[1] >= '0' && p[1] <= '9') return 0;
+    uint64_t bank = 0;
+    while (*p >= '0' && *p <= '9') {
+        bank = bank * 10u + (uint64_t)(*p++ - '0');
+        if (bank > INT_MAX) return 0;
+    }
+    if (p[0] != '+' || p[1] != '0' || p[2] != 'x') return 0;
+    p += 3;
+    if (!isxdigit((unsigned char)*p)) return 0;
+    uint64_t off = 0;
+    while (isxdigit((unsigned char)*p)) {
+        unsigned d = *p <= '9' ? (unsigned)(*p - '0') : (unsigned)(tolower((unsigned char)*p) - 'a' + 10);
+        off = (off << 4) | d;
+        if (off > UINT_MAX) return 0;
+        p++;
+    }
+    if (*p != '\0') return 0;
+    *bank_out = (int)bank;
+    *off_out = (unsigned)off;
+    return 1;
+}
+/* Legacy reflection JSON without drv_reads[bank].word_offsets (e.g. the 2026-11-09 iOS device translator
+   prebuilt/ios-arm64/libtotk_xlate.a) reports 16-byte vec4 base offsets in drv_unfillable ("c0+0x0" for a compute
+   shader reading only cp_c0._m0[0].y at c0+0x4, or "c0+0x640" for vp_c0._m0[100].y at c0+0x644). Verify every word
+   of that vec4 actually read in MSL code (skipping comments and string/char literals) against nvn_drv_word_filled
+   using strict SPIRV-Cross direct-dereference syntax (*<ident>.<stage>_c<bank>)._m0[<canonical-dec>]. */
+static int is_ident_c(unsigned char c) { return isalnum(c) || c == '_'; }
+static int is_ident_start(unsigned char c) { return isalpha(c) || c == '_'; }
+/* Match "(*<ident>.<tok>)._m0[" at p, returning a pointer just past '[' or NULL. */
+static const char *match_direct_deref(const char *p, const char *tok, int tlen) {
+    if (p[0] != '(' || p[1] != '*') return NULL;
+    const char *q = p + 2;
+    if (!is_ident_start((unsigned char)*q)) return NULL;
+    while (is_ident_c((unsigned char)*q)) q++;
+    if (*q != '.') return NULL;
+    q++;
+    if (strncmp(q, tok, (size_t)tlen) != 0) return NULL;
+    q += tlen;
+    if (strncmp(q, ")._m0[", 6) != 0) return NULL;
+    return q + 6;
+}
+/* Verify EVERY read of <stage>_c<bank> in MSL code (skipping comments and literals) against nvn_drv_word_filled,
+   requiring strict SPIRV-Cross direct-dereference syntax (*<ident>.<tok>)._m0[<canonical-dec>] preceded by an
+   allowlisted expression-start token (never a callee like helper, helper<T>, (helper), or fn[0]). When require_off
+   is non-zero, also confirm vec4_off itself is referenced in the MSL. Checking all reads in every legacy bank
+   prevents unflagged vec4s whose base word happens to be filled (same-bank or cross-bank, e.g. c2+0x960 reading
+   unfilled .z at 0x968) from slipping past. */
+static int is_expr_prefix_punct(char c) {
+    return c == '=' || c == '(' || c == '[' || c == '{' || c == ',' || c == ';' || c == '?' || c == ':' ||
+           c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '&' || c == '|' || c == '^' ||
+           c == '!' || c == '~' || c == '<';
+}
+static int msl_drv_bank_filled(int st, int bank, int require_off, unsigned vec4_off, NSString *msl, int *saw_binst) {
+    if (!msl || (require_off && (vec4_off & 15u))) return 0;
+    const char *pfx = st == 0 ? "vp" : st == 1 ? "fp" : st == 5 ? "cp" : NULL;
+    if (!pfx || (bank != 0 && bank != 2)) return 0;
+    const char *s = msl.UTF8String; if (!s) return 0;
+    char tok[16]; int tlen = snprintf(tok, sizeof tok, "%s_c%d", pfx, bank);
+    int found = 0, any_read = 0, prev_expr_ok = 1, prev_ptr_or_ref = 0;
+    for (const char *p = s; *p; ) {
+        if (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') { p++; continue; }
+        if (p[0] == '/' && p[1] == '/') {
+            p += 2; while (*p && *p != '\n') p++;
+            continue;
+        }
+        if (p[0] == '/' && p[1] == '*') {
+            p += 2; while (*p && !(p[0] == '*' && p[1] == '/')) p++;
+            if (*p) p += 2;
+            continue;
+        }
+        if (*p == '"' || *p == '\'') {
+            char qch = *p++;
+            while (*p && *p != qch) { if (*p == '\\' && p[1]) p += 2; else p++; }
+            if (*p) p++;
+            prev_expr_ok = 0; prev_ptr_or_ref = 0;
+            continue;
+        }
+        if (*p == '(') {
+            const char *q = match_direct_deref(p, tok, tlen);
+            if (q) {
+                if (!prev_expr_ok) return 0;   /* reject helper(...), helper<T>(...), (helper)(...), fn[0](...) */
+                if (*q < '0' || *q > '9') return 0;              /* dynamic or non-numeric index */
+                if (*q == '0' && q[1] >= '0' && q[1] <= '9') return 0;  /* reject octal/leading-zero */
+                uint64_t idx = 0;
+                while (*q >= '0' && *q <= '9') {
+                    idx = idx * 10u + (uint64_t)(*q++ - '0');
+                    if (idx > (UINT_MAX / 16u)) return 0;
+                }
+                if (*q == 'u') q++;
+                if (*q != ']') return 0;
+                p = q + 1;
+                unsigned base_off = (unsigned)(idx * 16u);
+                any_read = 1;
+                if (require_off && base_off == vec4_off) found = 1;
+                if (*p == '.') {
+                    const char *r = p + 1, *sw = r;
+                    while (*r == 'x' || *r == 'y' || *r == 'z' || *r == 'w') r++;
+                    if (r > sw && !is_ident_c((unsigned char)*r)) {
+                        for (const char *c = sw; c < r; c++) {
+                            unsigned comp = *c == 'x' ? 0u : *c == 'y' ? 1u : *c == 'z' ? 2u : 3u;
+                            unsigned woff = base_off + comp * 4u;
+                            if (!nvn_drv_word_filled(st, bank, woff)) return 0;
+                            if (saw_binst && st == 0 && bank == 0 && woff == NVN_C0_BASE_INSTANCE) *saw_binst = 1;
+                        }
+                        p = r;
+                        prev_expr_ok = 0; prev_ptr_or_ref = 0;
+                        continue;
+                    }
+                }
+                /* No .xyzw swizzle: whole vec4 read -> all four words must be filled */
+                for (unsigned w = 0; w < 16u; w += 4u) {
+                    if (!nvn_drv_word_filled(st, bank, base_off + w)) return 0;
+                    if (saw_binst && st == 0 && bank == 0 && base_off + w == NVN_C0_BASE_INSTANCE) *saw_binst = 1;
+                }
+                prev_expr_ok = 0; prev_ptr_or_ref = 0;
+                continue;
+            }
+            prev_expr_ok = 1; prev_ptr_or_ref = 0; p++;
+            continue;
+        }
+        if (is_ident_start((unsigned char)*p)) {
+            const char *end = p + 1;
+            while (is_ident_c((unsigned char)*end)) end++;
+            size_t len = (size_t)(end - p);
+            if (len == (size_t)tlen && !memcmp(p, tok, len)) {
+                if (prev_ptr_or_ref && !strncmp(end, " [[id(", 6)) {
+                    p = end + 6; prev_expr_ok = 0; prev_ptr_or_ref = 0;
+                    continue;
+                }
+                return 0;   /* conservative: bare alias, helper argument, or non-standard access */
+            }
+            prev_expr_ok = (len == 6 && !memcmp(p, "return", 6));
+            prev_ptr_or_ref = 0;
+            p = end;
+            continue;
+        }
+        prev_ptr_or_ref = (*p == '*' || *p == '&');
+        prev_expr_ok = is_expr_prefix_punct(*p);
+        p++;
+    }
+    return require_off ? found : any_read;
+}
+#endif
+
 int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
+    return nvn_refl_from_json_msl(j, nil, o, err, errlen);
+}
+
+int nvn_refl_from_json_msl(NSDictionary *j, NSString *msl, nvn_refl *o, char *err, int errlen) {
     memset(o, 0, sizeof *o);
     #define FAIL(...) do { free(o->c1); o->c1 = NULL; o->c1_len = 0; o->has_c1 = 0; snprintf(err, errlen, __VA_ARGS__); return 1; } while (0)
     if (![j[@"route"] isEqual:@"B"]) FAIL("不是 B 反射（route ≠ B；A 路线 / PC 链反射已退役）");
@@ -142,10 +318,70 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
             NSString *sn = j[@"stage"];
             int st = [sn isEqual:@"vs"] ? 0 : [sn isEqual:@"ps"] ? 1 : [sn isEqual:@"cs"] ? 5 : -1;
             NSMutableArray *left = [NSMutableArray array];
+            int used_legacy = 0;
             for (id u in uf) {
                 const char *s = [u isKindOfClass:[NSString class]] ? [(NSString *)u UTF8String] : "";
-                int bank = -1; unsigned off = 0; char tail = 0;
-                if (st < 0 || sscanf(s, "c%d+0x%x%c", &bank, &off, &tail) != 2 || !nvn_drv_word_filled(st, bank, off)) [left addObject:[u description]];
+                int bank = -1; unsigned off = 0;
+                int ok = st >= 0 && parse_drv_word(s, &bank, &off);
+                NSDictionary *bd = (ok && [dr isKindOfClass:[NSDictionary class]]) ? dr[[NSString stringWithFormat:@"%d", bank]] : nil;
+                int legacy = [bd isKindOfClass:[NSDictionary class]] && bd[@"word_offsets"] == nil;
+                if (ok && legacy) {
+                    used_legacy = 1;
+                    if ([bd[@"dynamic"] isKindOfClass:[NSNumber class]] && [bd[@"dynamic"] boolValue]) {
+                        [left addObject:[u description]];
+                        continue;
+                    }
+                    int saw_binst = 0;
+                    if (msl) {
+                        if (msl_drv_bank_filled(st, bank, 1, off, msl, &saw_binst)) {
+                            if (saw_binst) o->drv_binst = 1;
+                            continue;
+                        }
+                    } else if (!(off & 15u) && off <= UINT_MAX - 12u &&
+                               nvn_drv_word_filled(st, bank, off) &&
+                               nvn_drv_word_filled(st, bank, off + 4u) &&
+                               nvn_drv_word_filled(st, bank, off + 8u) &&
+                               nvn_drv_word_filled(st, bank, off + 12u)) {
+                        if (st == 0 && bank == 0 && off == (NVN_C0_BASE_INSTANCE & ~15u)) o->drv_binst = 1;
+                        continue;
+                    }
+                } else if (ok && nvn_drv_word_filled(st, bank, off)) {
+                    continue;
+                }
+                [left addObject:[u description]];
+            }
+            /* Cross-bank legacy check: if legacy fallback cleared any entry, also verify every other
+               legacy bank in drv_reads (e.g. an unflagged c2+0x960 whose .z at 0x968 is unfilled). */
+            if (used_legacy && !left.count && st >= 0 && [dr isKindOfClass:[NSDictionary class]]) {
+                for (id bk in dr) {
+                    NSDictionary *bd = dr[bk];
+                    if (![bd isKindOfClass:[NSDictionary class]] || bd[@"word_offsets"] != nil) continue;
+                    int b = [bk isKindOfClass:[NSString class]] ? ([bk isEqual:@"0"] ? 0 : [bk isEqual:@"2"] ? 2 : -1) : -1;
+                    if (b < 0 || ([bd[@"dynamic"] isKindOfClass:[NSNumber class]] && [bd[@"dynamic"] boolValue])) {
+                        [left addObject:[NSString stringWithFormat:@"c%@", bk]];
+                        continue;
+                    }
+                    int saw_binst = 0;
+                    if (msl) {
+                        if (!msl_drv_bank_filled(st, b, 0, 0, msl, &saw_binst)) {
+                            [left addObject:[NSString stringWithFormat:@"c%d", b]];
+                            continue;
+                        }
+                        if (saw_binst) o->drv_binst = 1;
+                    } else {
+                        NSArray *vos = bd[@"vec4_offsets"];
+                        if (![vos isKindOfClass:[NSArray class]]) { [left addObject:[NSString stringWithFormat:@"c%d", b]]; continue; }
+                        for (id vo in vos) {
+                            unsigned v = 0;
+                            if (!parse_ns_vec4_off(vo, &v) || (v & 15u) ||
+                                !nvn_drv_word_filled(st, b, v) || !nvn_drv_word_filled(st, b, v + 4u) ||
+                                !nvn_drv_word_filled(st, b, v + 8u) || !nvn_drv_word_filled(st, b, v + 12u)) {
+                                [left addObject:[NSString stringWithFormat:@"c%d+%@", b, vo]];
+                                break;
+                            }
+                        }
+                    }
+                }
             }
             if (left.count) FAIL("运行时读驱动段的回放层填不了的位置：%s", [[left componentsJoinedByString:@" "] UTF8String]);
         }
