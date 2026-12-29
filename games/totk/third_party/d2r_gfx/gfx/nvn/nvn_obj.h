@@ -259,6 +259,7 @@ void botw_wb_stage_encode(void);
 #define WB_LATE_FENCE(e) (e)->late_fence   /* armed in botw_late_commit after blit copy and callback are queued */
 #define WB_LATE_PENDING(e) ((e)->late_pending && (e)->late_pending == (e)->fence)
 #define WB_LATE_INV_OK(e) 0
+#define BOTW_WB_LATE_CLEAR(e) do { (e)->late_fence = 0; (e)->late_pending = 0; } while (0);
 #define BOTW_WB_IS_STAGED(e) WB_STAGED(e)   /* TOTK_TIMELINE wb_out: a list with a read-back blit */
 #define WB_WAIT_GPU(list, nl) { uint64_t need_ = 0; int blit_ = 0; for (int i_ = 0; i_ < (nl); i_++) { if ((list)[i_]->fence > need_) need_ = (list)[i_]->fence; \
         if ((list)[i_]->stage_fence > need_) need_ = (list)[i_]->stage_fence; blit_ |= !WB_STAGED((list)[i_]); } if (need_) mtl_wait(need_, UINT64_MAX); \
@@ -366,6 +367,7 @@ void botw_wb_stage_encode(void);
 #define WB_LATE_FENCE(e) (e)->late_fence   /* armed in botw_late_commit after blit copy and callback are queued */
 #define WB_LATE_PENDING(e) ((e)->late_pending && (e)->late_pending == (e)->fence)
 #define WB_LATE_INV_OK(e) ((e)->late_inv_ok != 0)
+#define BOTW_WB_LATE_CLEAR(e) do { (e)->late_fence = 0; (e)->late_pending = 0; (e)->late_inv_ok = 0; } while (0);
 #else
 #define BOTW_WB_ENT_FIELDS uint64_t fence; void *stage; uint64_t stage_fence;
 void botw_wb_sub_note(uint64_t serial);
@@ -378,6 +380,7 @@ void botw_wb_stage_encode(void);
 #define WB_LATE_FENCE(e) 0   /* Breath of the Wild's renderings that land on completion (botw_late_commit) */
 #define WB_LATE_PENDING(e) 0
 #define WB_LATE_INV_OK(e) 0
+#define BOTW_WB_LATE_CLEAR(e) ((void)0);
 #endif
 int totk_wb_fence_on(void);
 int botw_wb_staged_skip_on(void);   /* TOTK_WB_STAGED_NOWAIT=0 waits for the uploads also for staged lists */
@@ -457,7 +460,9 @@ void botw_late_sync_busy(uintptr_t lo, uintptr_t hi);   /* wait only for an acti
 void botw_late_wait_range(uintptr_t lo, uintptr_t hi);  /* wait for GPU + completion of all in-flight late jobs overlapping [lo, hi) */
 void botw_late_wait_range_mode(uintptr_t lo, uintptr_t hi, int strict_all);
 int botw_late_has_sub_overlap(uintptr_t lo, uintptr_t hi, int strict_all);
+int botw_late_check_sub_or_armed(uintptr_t lo, uintptr_t hi, uint64_t arm0, int strict_all);
 void botw_late_wait_sub_range(uintptr_t lo, uintptr_t hi, int strict_all);
+void botw_late_cancel_serial(uint64_t serial);
 void botw_tiny_drop(uintptr_t lo, uintptr_t hi);
 void botw_tiny_copy_supersedes(uintptr_t lo, uintptr_t hi);
 #define BOTW_TINY_COMMIT() botw_tiny_commit(); botw_late_commit();
@@ -468,7 +473,9 @@ void botw_tiny_copy_supersedes(uintptr_t lo, uintptr_t hi);
 #define BOTW_LATE_WAIT_RANGE(lo, hi) botw_late_wait_range_mode((lo), (hi), 1);
 #define BOTW_LATE_WAIT_RANGE_MODE(lo, hi, strict_all) botw_late_wait_range_mode((lo), (hi), (strict_all));
 #define BOTW_LATE_HAS_SUB_OVERLAP(lo, hi, strict_all) botw_late_has_sub_overlap((lo), (hi), (strict_all))
+#define BOTW_LATE_CHECK_SUB_OR_ARMED(lo, hi, arm0, strict_all) botw_late_check_sub_or_armed((lo), (hi), (arm0), (strict_all))
 #define BOTW_LATE_WAIT_SUB_RANGE(lo, hi, strict_all) botw_late_wait_sub_range((lo), (hi), (strict_all));
+#define BOTW_LATE_CANCEL_SERIAL(k) botw_late_cancel_serial((k));
 /* Sinking legs (end of nvn_mtl.m): a write-back puts a GPU rendering into memory that other texture objects sample from
    copies uploaded earlier; their next use uploads the memory again, as their descriptors would read it on hardware. */
 void botw_wb_landed(const void *mem, uint64_t pools, uint64_t render_id);
@@ -502,7 +509,9 @@ extern _Thread_local int botw_bra_attach;   /* tex_mtl for a render target: its 
 #define BOTW_LATE_WAIT_RANGE(lo, hi) ((void)0);
 #define BOTW_LATE_WAIT_RANGE_MODE(lo, hi, strict_all) ((void)0);
 #define BOTW_LATE_HAS_SUB_OVERLAP(lo, hi, strict_all) 0
+#define BOTW_LATE_CHECK_SUB_OR_ARMED(lo, hi, arm0, strict_all) ((void)(lo), (void)(hi), (void)(arm0), (void)(strict_all), 0)
 #define BOTW_LATE_WAIT_SUB_RANGE(lo, hi, strict_all) ((void)0);
+#define BOTW_LATE_CANCEL_SERIAL(k) ((void)0);
 #define BOTW_PKG_FIELDS
 #define BOTW_WB_LANDED_ID(t, pools, rid)
 #define BOTW_WB_LANDED(t)

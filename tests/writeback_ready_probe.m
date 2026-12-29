@@ -40,6 +40,11 @@ static void wb_write_list_body(wb_ent **list, int nl, int force, int ready) {
 /* PRODUCTION_READY */
 
 static nvn_hmap g_wb = {.klen = 8};
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
+static int g_late_cancel_calls;
+static uint64_t g_late_cancel_last;
+void botw_late_cancel_serial(uint64_t serial) { g_late_cancel_calls++; g_late_cancel_last = serial; }
+#endif
 /* PRODUCTION_STALE */
 
 static int stage_token;
@@ -89,6 +94,30 @@ int main(void) {
     assert(atomic_load(&g_wb_stage_stale) == 1);
     wb_ent *was_ready[] = {&cur};
     run(was_ready, 1, 0);                                                           /* read back, inside the section */
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
+    /* R1 #3: wb_stage_stale_locked must not early-return when !WB_STAGED(e) if late_fence or late_pending is set:
+       it clears late_fence/late_pending/late_inv_ok, increments g_wb_stage_stale, and cancels serial in late queues. */
+    wb_ent late_armed_only = {.fence=30, .late_fence=30, .late_pending=30};
+    wb_ent late_pend_only = {.fence=31, .late_fence=0, .late_pending=31};
+#ifdef GAME_BOTW2
+    late_armed_only.late_inv_ok = 1;
+    late_pend_only.late_inv_ok = 1;
+#endif
+    uint64_t k5 = 5, k6 = 6;
+    nvn_hm_put(&g_wb, &k5, &late_armed_only); nvn_hm_put(&g_wb, &k6, &late_pend_only);
+    uint64_t stale0 = atomic_load(&g_wb_stage_stale);
+    g_late_cancel_calls = 0; g_late_cancel_last = 0;
+    wb_stage_stale_locked(k5);
+    assert(late_armed_only.late_fence == 0 && late_armed_only.late_pending == 0 && !WB_LATE_INV_OK(&late_armed_only));
+    assert(g_late_cancel_calls == 1 && g_late_cancel_last == k5 && atomic_load(&g_wb_stage_stale) == stale0 + 1);
+    wb_stage_stale_locked(k6);
+    assert(late_pend_only.late_fence == 0 && late_pend_only.late_pending == 0 && !WB_LATE_INV_OK(&late_pend_only));
+    assert(g_late_cancel_calls == 2 && g_late_cancel_last == k6 && atomic_load(&g_wb_stage_stale) == stale0 + 2);
+    wb_ent *was_late_armed[] = {&late_armed_only};
+    wb_ent *was_late_pend[] = {&late_pend_only};
+    run(was_late_armed, 1, 0);
+    run(was_late_pend, 1, 0);
+#endif
 #if defined(GAME_BOTW) || defined(GAME_BOTW2)
     /* Late-slot targets (ser=11476 512x512 RGBA8): botw_late_note pre-reserves Metal buffer, edge snapshot, and job slot
        so late_pending == fence cannot fail in botw_late_commit and FlushMappedRange (force=0) skips nvn_replay_enter().

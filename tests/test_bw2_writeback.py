@@ -118,6 +118,50 @@ static void on_inv_after_late_wait(void) {
     }
     pthread_mutex_unlock(&g_bmu);
 }
+static int g_inv_chk_hit, g_inv_chk_go, g_inv_chk_once;
+static void on_inv_before_late_check(void) {
+    pthread_mutex_lock(&g_bmu);
+    if (!g_inv_chk_once) {
+        g_inv_chk_once = 1;
+        g_inv_chk_hit = 1;
+        pthread_cond_broadcast(&g_bcv);
+        while (!g_inv_chk_go) pthread_cond_wait(&g_bcv, &g_bmu);
+    }
+    pthread_mutex_unlock(&g_bmu);
+}
+typedef struct {
+    tex_t *t;
+    id<MTLTexture> tex;
+    double green;
+    int noted;
+    int commit_go;
+    int committed;
+} f1_sub_arg;
+static void *f1_submit_thread(void *arg) {
+    f1_sub_arg *a = (f1_sub_arg *)arg;
+    nvn_replay_enter();
+    mtl_sub_begin(); op_hdr end = {OP_END, 8}; mtl_exec((const uint8_t *)&end);
+    MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
+    rp.colorAttachments[0].texture = a->tex; rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    rp.colorAttachments[0].clearColor = MTLClearColorMake(0, a->green, 0, 1);
+    rp.renderTargetWidth = rp.renderTargetHeight = a->t->d.width;
+    id<MTL4RenderCommandEncoder> en = enc_r_begin(rp); enc_r_end(en);
+    wb_note(a->t);
+    botw_wb_stage_encode();
+    pthread_mutex_lock(&g_bmu);
+    a->noted = 1;
+    pthread_cond_broadcast(&g_bcv);
+    while (!a->commit_go) pthread_cond_wait(&g_bcv, &g_bmu);
+    pthread_mutex_unlock(&g_bmu);
+    mtl_sub_commit();
+    nvn_replay_leave();
+    pthread_mutex_lock(&g_bmu);
+    a->committed = 1;
+    pthread_cond_broadcast(&g_bcv);
+    pthread_mutex_unlock(&g_bmu);
+    return NULL;
+}
 static void *invalidator_thread(void *arg) {
     (void)arg;
     pthread_mutex_lock(&g_bmu);
@@ -543,9 +587,260 @@ int main(void) {
             if (slm[i * bpp + 1] != 205) MDIE("barrier E2 torn pixel %zu: %u != 205", i, slm[i * bpp + 1]);
         }
 
+        /* (F2) R1 #2: Learned allow_inv=1 job in g_late_fly:
+           - Completed on GPU (!c->cancel && c->fence <= done) with c->busy == 0 (blocked on g_late_land_mu):
+             InvalidateMappedRange MUST wait for late_land to finish landing (zero missed N-1 landing / tearing).
+           - In-flight Frame N (c_fut->fence > done, c_fut->busy == 0):
+             InvalidateMappedRange MUST NOT call mtl_wait() or block on c_fut (1-frame overlap preserved). */
+        dm_guest_write_prepare(sback, sspan); memset(sback, 0, sspan);
+        pthread_mutex_lock(&g_late_land_mu);
+        nvn_replay_enter();
+        mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+        srp.colorAttachments[0].clearColor = MTLClearColorMake(0, 123.0 / 255.0, 0, 1);
+        id<MTL4RenderCommandEncoder> sen_f2 = enc_r_begin(srp); enc_r_end(sen_f2);
+        wb_note(&st);
+        uint64_t f2_fence = mtl_sub_commit();
+        nvn_replay_leave();
+        /* Wait for real GPU blit completion via shared event (cannot deadlock on g_late_land_mu). */
+        for (int w = 0; w < 5000 && g_ev.signaledValue < f2_fence; w++) usleep(1000);
+        if (g_ev.signaledValue < f2_fence) MDIE("barrier F2: GPU did not complete f2_fence");
+        /* Ensure c1->fence <= g_done deterministically even if Metal serialized feedback handlers behind g_late_land_mu,
+           and simultaneously add an in-flight Frame N allow_inv=1 job with fence == g_done + 100 that never completes! */
+        late_job c_fut = {.t = st, .fence = __atomic_load_n(&g_done, __ATOMIC_ACQUIRE) + 100, .allow_inv = 1, .cancel = 0, .busy = 0};
+        pthread_mutex_lock(&g_late_mu);
+        uint64_t done_now = __atomic_load_n(&g_done, __ATOMIC_ACQUIRE);
+        int found_c1 = 0;
+        for (int k = 0; k < g_late_nfly; k++) {
+            if (g_late_fly[k]->t.serial == st.serial && g_late_fly[k]->fence == f2_fence) {
+                g_late_fly[k]->fence = done_now;
+                found_c1 = 1;
+            }
+        }
+        if (!found_c1 || g_late_nfly >= LATE_MAX * LATE_SLOTS) MDIE("barrier F2: c1 missing or g_late_fly full");
+        g_late_fly[g_late_nfly++] = &c_fut;
+        pthread_mutex_unlock(&g_late_mu);
+        /* Remove g_wb entry so InvalidateMappedRange exercises the g_late_fly path cleanly (as after async handoff). */
+        pthread_mutex_lock(&g_smu);
+        wb_ent *f2e = nvn_hm_get(&g_wb, &st.serial);
+        if (f2e) { nvn_hm_del(&g_wb, &st.serial); wb_ent_free(f2e); }
+        pthread_mutex_unlock(&g_smu);
+
+        g_inv_started = g_inv_done = 0;
+        if (pthread_create(&inv_e1, NULL, invalidator_thread, NULL)) MDIE("pthread_create F2");
+        pthread_mutex_lock(&g_bmu);
+        while (!g_inv_started) pthread_cond_wait(&g_bcv, &g_bmu);
+        pthread_mutex_unlock(&g_bmu);
+        usleep(5000);
+        pthread_mutex_lock(&g_bmu);
+        if (g_inv_done) MDIE("barrier F2: InvalidateMappedRange returned before completed (fence<=done) allow_inv job landed!");
+        pthread_mutex_unlock(&g_bmu);
+
+        /* Release g_late_land_mu -> c1 lands green=123; invalidator MUST return immediately despite c_fut (fence>done)! */
+        pthread_mutex_unlock(&g_late_land_mu);
+        pthread_join(inv_e1, NULL);
+        pthread_mutex_lock(&g_late_mu);
+        for (int k = 0; k < g_late_nfly; k++) {
+            if (g_late_fly[k] == &c_fut) { g_late_fly[k] = g_late_fly[--g_late_nfly]; break; }
+        }
+        pthread_mutex_unlock(&g_late_mu);
+        for (size_t i = 0; i < (size_t)sside * sside; i++) {
+            if (slm[i * bpp + 1] != 123) MDIE("barrier F2: missed completed allow_inv landing pixel %zu (%u != 123)", i, slm[i * bpp + 1]);
+        }
+
         g_test_pool = saved_pool;
         mtl_finish(); serial_del(st.serial); defer_obj_release(stex);
         nvn_dirty_remove_range(sback); mtl_pool_del(sback); munmap(sback, sspan);
+    }
+
+    /* (F1) R1 #1: Atomic g_late_arm_gen + g_late_sub check inside g_late_mu while holding g_smu:
+       1. Submit thread renders green=144 into learned mask, calls wb_note (in g_late_sub), pauses before commit.
+       2. Flush fast-drops g_wb so BOTH g_wb and g_wb_fly are empty.
+       3. Invalidator snapshots arm0, sees empty g_late_fly, acquires g_smu, and pauses BEFORE BOTW_LATE_CHECK_SUB_OR_ARMED.
+       4. Main holds g_late_land_mu and releases submit thread to run mtl_sub_commit(): botw_late_commit moves
+          g_late_sub -> g_late_fly, bumps g_late_arm_gen, unlocks g_late_mu, and blocks on g_smu (held by invalidator!).
+       5. Main releases invalidator: BOTW_LATE_CHECK_SUB_OR_ARMED acquires g_late_mu under g_smu (verifying zero
+          deadlock!), sees g_late_arm_gen != arm0, unlocks g_smu (unblocking commit!), and waits in g_late_fly until
+          g_late_land_mu is released -> observes 100% green=144 with ZERO missed handoff! */
+    {
+        dm_guest_write_prepare(backing, span); memset(backing, 0, span);
+        f1_sub_arg fa = {.t = &mask, .tex = rendered, .green = 144.0 / 255.0, .noted = 0, .commit_go = 0, .committed = 0};
+        pthread_t sub_f1;
+        if (pthread_create(&sub_f1, NULL, f1_submit_thread, &fa)) MDIE("pthread_create F1 sub");
+        pthread_mutex_lock(&g_bmu);
+        while (!fa.noted) pthread_cond_wait(&g_bcv, &g_bmu);
+        pthread_mutex_unlock(&g_bmu);
+
+        /* Fast-drop g_wb via Flush so g_wb and g_wb_fly are empty while job sits in g_late_sub. */
+        g_flush_fn((const NVNmemoryPool *)&pool, (ptrdiff_t)off + 1, 2);
+
+        g_inv_started = g_inv_done = g_inv_chk_hit = g_inv_chk_go = g_inv_chk_once = 0;
+        g_inv_test_before_late_check = on_inv_before_late_check;
+        uint64_t arm_before = atomic_load_explicit(&g_late_arm_gen, memory_order_acquire);
+        pthread_t inv_f1;
+        if (pthread_create(&inv_f1, NULL, invalidator_thread, NULL)) MDIE("pthread_create F1 inv");
+        pthread_mutex_lock(&g_bmu);
+        while (!g_inv_chk_hit) pthread_cond_wait(&g_bcv, &g_bmu);
+        pthread_mutex_unlock(&g_bmu);
+
+        /* Hold g_late_land_mu and let submit thread commit while invalidator is paused holding g_smu! */
+        pthread_mutex_lock(&g_late_land_mu);
+        pthread_mutex_lock(&g_bmu);
+        fa.commit_go = 1;
+        pthread_cond_broadcast(&g_bcv);
+        pthread_mutex_unlock(&g_bmu);
+
+        for (int w = 0; w < 5000 && atomic_load_explicit(&g_late_arm_gen, memory_order_acquire) == arm_before; w++) usleep(1000);
+        if (atomic_load_explicit(&g_late_arm_gen, memory_order_acquire) == arm_before) MDIE("barrier F1: botw_late_commit did not bump g_late_arm_gen");
+
+        /* Release invalidator: MUST detect g_late_arm_gen != arm0 inside g_late_mu without deadlocking on g_smu! */
+        pthread_mutex_lock(&g_bmu);
+        g_inv_chk_go = 1;
+        pthread_cond_broadcast(&g_bcv);
+        pthread_mutex_unlock(&g_bmu);
+        pthread_join(sub_f1, NULL);
+        usleep(5000);
+        pthread_mutex_lock(&g_bmu);
+        if (g_inv_done) MDIE("barrier F1: InvalidateMappedRange missed g_late_sub->g_late_fly handoff!");
+        pthread_mutex_unlock(&g_bmu);
+
+        pthread_mutex_unlock(&g_late_land_mu);
+        pthread_join(inv_f1, NULL);
+        g_inv_test_before_late_check = NULL;
+        for (size_t i = 0; i < (size_t)side * side; i++) {
+            if (lm[i * bpp + 1] != 144) MDIE("barrier F1: missed pixel %zu (%u != 144)", i, lm[i * bpp + 1]);
+        }
+    }
+
+    /* (F3) R1 #3: wb_stage_stale_locked cancels late job in BOTH g_late_sub and g_late_fly + clears armed state! */
+    {
+        /* F3a: Cancel in g_late_sub (same submission gpu_written after wb_note). */
+        dm_guest_write_prepare(backing, span); memset(backing, 0, span);
+        nvn_replay_enter();
+        mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 50.0 / 255.0, 0, 1);
+        id<MTL4RenderCommandEncoder> en_f3a1 = enc_r_begin(rp); enc_r_end(en_f3a1);
+        wb_note(&mask);
+        /* Subsequent GPU clear/write into same texture marks stage/late stale via gpu_written(). */
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 210.0 / 255.0, 0, 1);
+        id<MTL4RenderCommandEncoder> en_f3a2 = enc_r_begin(rp); enc_r_end(en_f3a2);
+        gpu_written(mask.serial);
+        pthread_mutex_lock(&g_smu);
+        wb_ent *e3a = nvn_hm_get(&g_wb, &mask.serial);
+        if (!e3a || e3a->late_pending != 0 || e3a->late_fence != 0 || WB_LATE_INV_OK(e3a)) MDIE("barrier F3a: late fields not cleared");
+        pthread_mutex_unlock(&g_smu);
+        pthread_mutex_lock(&g_late_mu);
+        for (int i = 0; i < g_late_nsub; i++) if (g_late_sub[i].t.serial == mask.serial) MDIE("barrier F3a: g_late_sub entry not removed");
+        pthread_mutex_unlock(&g_late_mu);
+        uint64_t f3a = mtl_sub_commit();
+        nvn_replay_leave();
+        if (botw_late_was_armed(mask.serial, f3a)) MDIE("barrier F3a: canceled sub entry was armed");
+        g_flush_fn((const NVNmemoryPool *)&pool, (ptrdiff_t)off + 1, 2);
+        for (size_t i = 0; i < (size_t)side * side; i++) {
+            if (lm[i * bpp + 1] != 210) MDIE("barrier F3a: expected fresh 210, got %u at pixel %zu", lm[i * bpp + 1], i);
+        }
+
+        /* F3b: Cancel in g_late_fly + clear g_late_armed_ser/fence (next-submission gpu_written after botw_late_commit). */
+        dm_guest_write_prepare(backing, span); memset(backing, 0, span);
+        pthread_mutex_lock(&g_late_land_mu);
+        nvn_replay_enter();
+        mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 60.0 / 255.0, 0, 1);
+        id<MTL4RenderCommandEncoder> en_f3b1 = enc_r_begin(rp); enc_r_end(en_f3b1);
+        wb_note(&mask);
+        uint64_t f3b = mtl_sub_commit();
+        nvn_replay_leave();
+        if (!botw_late_was_armed(mask.serial, f3b)) MDIE("barrier F3b: expected armed before gpu_written");
+
+        /* Next submission writes new color green=230 via GPU clear/copy/storage -> gpu_written()! */
+        nvn_replay_enter();
+        mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 230.0 / 255.0, 0, 1);
+        id<MTL4RenderCommandEncoder> en_f3b2 = enc_r_begin(rp); enc_r_end(en_f3b2);
+        gpu_written(mask.serial);
+        pthread_mutex_lock(&g_smu);
+        wb_ent *e3b = nvn_hm_get(&g_wb, &mask.serial);
+        if (!e3b || e3b->late_fence != 0 || e3b->late_pending != 0) MDIE("barrier F3b: late_fence not cleared");
+        pthread_mutex_unlock(&g_smu);
+        if (botw_late_was_armed(mask.serial, f3b)) MDIE("barrier F3b: g_late_armed_ser/fence not cleared");
+        pthread_mutex_lock(&g_late_mu);
+        for (int k = 0; k < g_late_nfly; k++) {
+            if (g_late_fly[k]->t.serial == mask.serial && !g_late_fly[k]->cancel) MDIE("barrier F3b: g_late_fly entry not canceled");
+        }
+        pthread_mutex_unlock(&g_late_mu);
+        mtl_sub_commit();
+        nvn_replay_leave();
+        pthread_mutex_unlock(&g_late_land_mu);
+        mtl_finish();
+        /* Canceled stale green=60 MUST NOT have landed! */
+        if (lm[1] != 0) MDIE("barrier F3b: canceled late job still landed (%u != 0)", lm[1]);
+        mtl_pool_invalidate(&pool, off + 1, 2);
+        for (size_t i = 0; i < (size_t)side * side; i++) {
+            if (lm[i * bpp + 1] != 230) MDIE("barrier F3b: expected readback 230, got %u at pixel %zu", lm[i * bpp + 1], i);
+        }
+    }
+
+    /* (F6) R1 #6: Same-fence re-record allocation failure in botw_late_note purges pre-existing g_late_sub entry,
+       and botw_late_commit refuses to publish late_fence on render_id mismatch! */
+    {
+        dm_guest_write_prepare(backing, span); memset(backing, 0, span);
+        nvn_replay_enter();
+        mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+        /* Render 1 (green=55) succeeds and reserves g_late_sub. */
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 55.0 / 255.0, 0, 1);
+        id<MTL4RenderCommandEncoder> en_f6a = enc_r_begin(rp); enc_r_end(en_f6a);
+        wb_note(&mask);
+        /* Render 2 (same submission, same fence, green=240) fails botw_late_note allocation! */
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 240.0 / 255.0, 0, 1);
+        id<MTL4RenderCommandEncoder> en_f6b = enc_r_begin(rp); enc_r_end(en_f6b);
+        atomic_store(&g_late_test_inject_fail, 1);
+        wb_note(&mask);
+        atomic_store(&g_late_test_inject_fail, 0);
+
+        pthread_mutex_lock(&g_smu);
+        wb_ent *e6 = nvn_hm_get(&g_wb, &mask.serial);
+        if (!e6 || e6->late_pending != 0 || e6->late_fence != 0) MDIE("barrier F6: late_pending/late_fence not 0 after same-fence fail");
+        pthread_mutex_unlock(&g_smu);
+        pthread_mutex_lock(&g_late_mu);
+        for (int i = 0; i < g_late_nsub; i++) if (g_late_sub[i].t.serial == mask.serial) MDIE("barrier F6: stale Render 1 remained in g_late_sub!");
+        pthread_mutex_unlock(&g_late_mu);
+
+        mtl_sub_commit();
+        nvn_replay_leave();
+        pthread_mutex_lock(&g_smu);
+        e6 = nvn_hm_get(&g_wb, &mask.serial);
+        if (!e6 || e6->late_fence != 0) MDIE("barrier F6: botw_late_commit armed stale late_fence");
+        pthread_mutex_unlock(&g_smu);
+
+        uint64_t freed_f6 = atomic_load(&g_late_freed);
+        g_flush_fn((const NVNmemoryPool *)&pool, (ptrdiff_t)off + 1, 2);
+        if (atomic_load(&g_late_freed) != freed_f6) MDIE("barrier F6: Flush handed off failed re-record instead of synchronous fallback");
+        for (size_t i = 0; i < (size_t)side * side; i++) {
+            if (lm[i * bpp + 1] != 240) MDIE("barrier F6: synchronous fallback missed Render 2 pixel %zu (%u != 240)", i, lm[i * bpp + 1]);
+        }
+
+        /* Also verify botw_late_commit's render_id guard directly: if e->render_id advances before commit publishes
+           late_fence (same fence, mismatched render_id), e->late_fence MUST stay 0! */
+        dm_guest_write_prepare(backing, span); memset(backing, 0, span);
+        nvn_replay_enter();
+        mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 180.0 / 255.0, 0, 1);
+        id<MTL4RenderCommandEncoder> en_f6c = enc_r_begin(rp); enc_r_end(en_f6c);
+        wb_note(&mask);
+        pthread_mutex_lock(&g_smu);
+        e6 = nvn_hm_get(&g_wb, &mask.serial);
+        if (!e6) MDIE("barrier F6c: missing wb_ent");
+        e6->render_id++;
+        e6->late_pending = 0;
+        pthread_mutex_unlock(&g_smu);
+        mtl_sub_commit();
+        nvn_replay_leave();
+        pthread_mutex_lock(&g_smu);
+        e6 = nvn_hm_get(&g_wb, &mask.serial);
+        if (!e6 || e6->late_fence != 0) MDIE("barrier F6c: botw_late_commit published late_fence despite render_id mismatch!");
+        nvn_hm_del(&g_wb, &mask.serial);
+        wb_ent_free(e6);
+        pthread_mutex_unlock(&g_smu);
+        mtl_finish();
     }
 
     mtl_finish(); serial_del(mask.serial); defer_obj_release(rendered);
