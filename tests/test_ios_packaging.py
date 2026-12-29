@@ -461,7 +461,7 @@ class TotkNs2Ios(unittest.TestCase):
         self.assertIn("'tk2':'totk2'", build.replace(' ', ''))
         self.assertIn("--nro-dir", build)
         self.assertIn("--nro-manifest", build)
-        self.assertIn("needs_nro=a.version in ('tk2',)", build)
+        self.assertIn("needs_nro=a.version in ('tk2','bw2')", build)
         self.assertIn("if (rewritten/'nro').is_dir():", build)
         self.assertEqual(build_ipa.url_scheme('tk2'), 'mng-tk2')
         tk2_patches = (TOOLS.parents[1] / 'runtime/tk2_patches.h').read_text()
@@ -588,6 +588,448 @@ class TotkNs2Ios(unittest.TestCase):
         block = src[src.index("    if device_app:\n        if args.native_5k:"):src.index("    for size in sizes:")]
         self.assertIn('sizes = ios_ns2_output_overlays(sizes)', block)
         self.assertNotIn('sizes = ()', block)
+
+
+class BotwNs2Ios(unittest.TestCase):
+    """Breath of the Wild Nintendo Switch 2 Edition (bw2, GAME_BOTW2) iOS/iPadOS support and external split AOC."""
+    def test_build_ipa_and_runtime_wire_bw2_ios(self):
+        build = (TOOLS / 'build_ipa.py').read_text()
+        self.assertIn("'bw2'", build)
+        self.assertIn("'bw2':'GAME_BOTW2'", build.replace(' ', ''))
+        self.assertIn("'bw2':'botw2'", build.replace(' ', ''))
+        self.assertIn("elif a.version=='bw2':", build)
+        self.assertIn("if not a.image_outside:", build)
+        self.assertEqual(build_ipa.url_scheme('bw2'), 'mng-bw2')
+        bw2_patches = (TOOLS.parents[1] / 'runtime/bw2_patches.h').read_text()
+        self.assertNotIn('#error "Breath of the Wild NS2 has no iOS build', bw2_patches)
+        self.assertIn('if (getenv("TOTK_EXPORT_IOS")) return 0;', bw2_patches)
+        bw2_canvas = (TOOLS.parents[1] / 'runtime/bw2_canvas.h').read_text()
+        self.assertIn('#if TARGET_OS_IPHONE', bw2_canvas)
+        self.assertIn('if (getenv("TOTK_EXPORT_IOS")) {', bw2_canvas)
+        self.assertIn('edition_canvas_request(rw, rh);', bw2_canvas)
+        aoc = (TOOLS.parents[1] / 'runtime/aoc_romfs.c').read_text()
+        self.assertIn('TOTK_AOC_DATA', aoc)
+        self.assertIn('open_split_image', aoc)
+        self.assertIn('verify_chunks', aoc)
+        self.assertIn('aoc_pread', aoc)
+        main = (TOOLS.parent / 'Sources/main.m').read_text()
+        self.assertIn('setenv("TOTK_AOC_DATA", aocData.fileSystemRepresentation, 1);', main)
+        install = (TOOLS / 'install_device.py').read_text()
+        self.assertIn("'--aoc-data'", install)
+        self.assertIn('def external_aoc_packs(', install)
+        self.assertIn('def push_aoc_data(', install)
+
+    def test_external_aoc_packs_detects_outside_images_only(self):
+        import install_device
+        with tempfile.TemporaryDirectory() as d:
+            app = Path(d) / 'TOTK.app'
+            for idx, has_img in (('1', False), ('2', True), ('3', False)):
+                p = app / 'GameData/aoc' / idx
+                p.mkdir(parents=True)
+                (p / 'runtime-index.bin').write_bytes(b'idx')
+                if has_img:
+                    (p / 'romfs.bin').write_bytes(b'img')
+            self.assertEqual(install_device.external_aoc_packs(app), ['1', '3'])
+
+    def test_aoc_external_single_file_proof_and_split_tail_remnant(self):
+        import shutil, subprocess
+        aoc_src = TOOLS.parents[1] / 'runtime/aoc_romfs.c'
+        aoc = aoc_src.read_text()
+        self.assertIn('static Proof proof_for(const struct stat *s, const char *sha, int is_external)', aoc)
+        self.assertIn('static void verify_image_ex(Vol *v, const char *dir, int is_external)', aoc)
+        self.assertIn('static int split_marker_committed(const Vol *v, const char *dir)', aoc)
+        self.assertIn('static int open_vol_image(Vol *v, const char *img_dir)', aoc)
+        self.assertIn('int is_external = img_dir != dir;', aoc)
+        self.assertIn('verify_image_ex(v, img_dir, is_external);', aoc)
+        self.assertIn('for (unsigned i = 0; i < AOC_MAX_CHUNKS && total < v->image_size; i++)', aoc)
+        cc = shutil.which('cc')
+        if not cc:
+            return
+        # Compile and execute a standalone C harness that embeds the exact proof_for, open_split_image,
+        # split_marker_committed, and open_vol_image functions under TARGET_OS_IPHONE=1.
+        p_start = aoc.index('typedef struct { uint64_t size, dev, ino;')
+        p_end = aoc.index('\n/* The image\'s full SHA-256 once;', p_start)
+        s_start = aoc.index('static int open_split_image(Vol *v, const char *dir) {')
+        s_end = aoc.index('\nstatic void vol_load(Vol *v) {', s_start)
+        harness = f"""
+#include <assert.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <setjmp.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#undef TARGET_OS_IPHONE
+#define TARGET_OS_IPHONE 1
+#define AOC_MAX_CHUNKS 64
+typedef struct {{
+    int index; uint64_t image_size; const char *image_sha, *index_sha;
+    uint8_t *index_bytes; size_t index_size; uint64_t file_count, strings_offset; int image_fd; char mount[32]; int loaded;
+    int chunk_fds[AOC_MAX_CHUNKS]; unsigned nchunks; uint64_t chunk_size;
+}} Vol;
+static jmp_buf fail_jmp;
+static const char *fail_msg;
+static void runtime_fail(const char *m) {{ fail_msg = m; longjmp(fail_jmp, 1); }}
+static void need(int c, const char *m) {{ if (!c) runtime_fail(m); }}
+{aoc[p_start:p_end]}
+{aoc[s_start:s_end]}
+static void close_vol(Vol *v) {{
+    if (v->nchunks) {{
+        for (unsigned i = 0; i < v->nchunks; i++) close(v->chunk_fds[i]);
+    }} else if (v->image_fd >= 0) {{
+        close(v->image_fd);
+    }}
+}}
+int main(int argc, char **argv) {{
+    assert(argc == 7);
+    const char *dir_split = argv[1];
+    const char *dir_coexist_committed = argv[2];
+    const char *dir_coexist_stale = argv[3];
+    const char *dir_mono_with_marker = argv[4];
+    const char *dir_coexist_copying = argv[5];
+    const char *dir_missing_p0_stray_p1 = argv[6];
+    const char *sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    struct stat a = {{0}}, b = {{0}};
+    a.st_size = 1024; a.st_dev = 7; a.st_ino = 100; a.st_mtimespec.tv_sec = 500; a.st_mtimespec.tv_nsec = 11; a.st_ctimespec.tv_sec = 500;
+    b = a; b.st_ctimespec.tv_sec = 999; /* ctime-only change (app reinstall) */
+    Proof p_bundle = proof_for(&a, sha, 0);
+    Proof p_ext_a = proof_for(&a, sha, 1);
+    Proof p_ext_b = proof_for(&b, sha, 1);
+    assert(p_bundle.dev == 0 && p_bundle.ino == 0 && p_bundle.mtime_s == 0);
+    assert(p_ext_a.dev == 7 && p_ext_a.ino == 100 && p_ext_a.mtime_s == 500 && p_ext_a.mtime_ns == 11 && p_ext_a.ctime_s == 0);
+    assert(memcmp(&p_bundle, &p_ext_a, sizeof(Proof)) != 0); /* bundle proof cannot match external file */
+    assert(memcmp(&p_ext_a, &p_ext_b, sizeof(Proof)) == 0);  /* ctime-only change keeps external proof */
+    b = a; b.st_ino = 101;
+    Proof p_ext_ino = proof_for(&b, sha, 1);
+    assert(memcmp(&p_ext_a, &p_ext_ino, sizeof(Proof)) != 0); /* equal-sized replacement (new ino) invalidates proof */
+    b = a; b.st_mtimespec.tv_sec = 501;
+    Proof p_ext_mtime = proof_for(&b, sha, 1);
+    assert(memcmp(&p_ext_a, &p_ext_mtime, sizeof(Proof)) != 0); /* equal-sized overwrite (new mtime) invalidates proof */
+
+    /* open_split_image: 100 + 40 = 140 bytes, with stale romfs.bin.002 (30 bytes) left over from a larger pack */
+    Vol v = {{0}}; v.image_fd = -1;
+    v.image_size = 140; v.image_sha = sha;
+    assert(setjmp(fail_jmp) == 0);
+    assert(open_vol_image(&v, dir_split) == 1);
+    assert(v.nchunks == 2 && v.chunk_size == 100);
+    close_vol(&v);
+
+    /* Coexisting stale monolithic romfs.bin + committed split parts + matching romfs.sha256 -> must prefer split */
+    Vol vc = {{0}}; vc.image_fd = -1;
+    vc.image_size = 140; vc.image_sha = sha;
+    assert(setjmp(fail_jmp) == 0);
+    assert(open_vol_image(&vc, dir_coexist_committed) == 1);
+    assert(vc.nchunks == 2 && vc.chunk_size == 100);
+    close_vol(&vc);
+
+    /* Coexisting monolithic romfs.bin + split parts + mismatched SHA marker -> must NOT prefer uncommitted split */
+    Vol vs = {{0}}; vs.image_fd = -1;
+    vs.image_size = 140; vs.image_sha = sha;
+    assert(setjmp(fail_jmp) == 0);
+    assert(open_vol_image(&vs, dir_coexist_stale) == 0);
+    assert(vs.nchunks == 0 && vs.image_fd >= 0);
+    close_vol(&vs);
+
+    /* Coexisting monolithic romfs.bin + split parts + copying marker -> must NOT prefer in-progress split */
+    Vol vcp = {{0}}; vcp.image_fd = -1;
+    vcp.image_size = 140; vcp.image_sha = sha;
+    assert(setjmp(fail_jmp) == 0);
+    assert(open_vol_image(&vcp, dir_coexist_copying) == 0);
+    assert(vcp.nchunks == 0 && vcp.image_fd >= 0);
+    close_vol(&vcp);
+
+    /* Matching romfs.sha256 with ONLY monolithic romfs.bin (no .000) -> falls through cleanly to monolithic */
+    Vol vm = {{0}}; vm.image_fd = -1;
+    vm.image_size = 140; vm.image_sha = sha;
+    assert(setjmp(fail_jmp) == 0);
+    assert(open_vol_image(&vm, dir_mono_with_marker) == 0);
+    assert(vm.nchunks == 0 && vm.image_fd >= 0);
+    close_vol(&vm);
+
+    /* Matching romfs.sha256 + missing .000 + stray .001 + stale monolithic -> must fail closed, not fall back */
+    Vol vm0 = {{0}}; vm0.image_fd = -1;
+    vm0.image_size = 140; vm0.image_sha = sha;
+    if (setjmp(fail_jmp) == 0) {{
+        open_vol_image(&vm0, dir_missing_p0_stray_p1);
+        return 3;
+    }}
+    assert(strcmp(fail_msg, "add-on content split image missing part 0") == 0);
+    close_vol(&vm0);
+
+    /* Oversized total (100 + 40 != 130) must still fail */
+    Vol v2 = {{0}}; v2.image_fd = -1;
+    v2.image_size = 130; v2.image_sha = sha;
+    if (setjmp(fail_jmp) == 0) {{
+        open_split_image(&v2, dir_split);
+        return 2;
+    }}
+    assert(strcmp(fail_msg, "add-on content split image size") == 0);
+    close_vol(&v2);
+    return 0;
+}}
+"""
+        sha = 'a' * 64
+        stale_sha = 'b' * 64
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            d_split = tmp / 'split'
+            d_split.mkdir()
+            (d_split / 'romfs.bin.000').write_bytes(b'0' * 100)
+            (d_split / 'romfs.bin.001').write_bytes(b'1' * 40)
+            (d_split / 'romfs.bin.002').write_bytes(b'2' * 30)  # leftover tail remnant
+
+            d_cc = tmp / 'coexist_committed'
+            d_cc.mkdir()
+            (d_cc / 'romfs.bin').write_bytes(b'X' * 99)  # stale monolithic image
+            (d_cc / 'romfs.bin.000').write_bytes(b'0' * 100)
+            (d_cc / 'romfs.bin.001').write_bytes(b'1' * 40)
+            (d_cc / 'romfs.sha256').write_text(sha + '\n')
+
+            d_cs = tmp / 'coexist_stale'
+            d_cs.mkdir()
+            (d_cs / 'romfs.bin').write_bytes(b'M' * 140)
+            (d_cs / 'romfs.bin.000').write_bytes(b'0' * 100)
+            (d_cs / 'romfs.bin.001').write_bytes(b'1' * 40)
+            (d_cs / 'romfs.sha256').write_text(stale_sha + '\n')
+
+            d_cp = tmp / 'coexist_copying'
+            d_cp.mkdir()
+            (d_cp / 'romfs.bin').write_bytes(b'M' * 140)
+            (d_cp / 'romfs.bin.000').write_bytes(b'0' * 100)
+            (d_cp / 'romfs.sha256').write_text(f'copying {sha} 140 done=0\n')
+
+            d_mm = tmp / 'mono_with_marker'
+            d_mm.mkdir()
+            (d_mm / 'romfs.bin').write_bytes(b'M' * 140)
+            (d_mm / 'romfs.sha256').write_text(sha + '\n')
+
+            d_m0 = tmp / 'missing_p0_stray_p1'
+            d_m0.mkdir()
+            (d_m0 / 'romfs.bin').write_bytes(b'M' * 140)
+            (d_m0 / 'romfs.bin.001').write_bytes(b'1' * 40)
+            (d_m0 / 'romfs.sha256').write_text(sha + '\n')
+
+            src_c = tmp / 'probe.c'
+            exe = tmp / 'probe'
+            src_c.write_text(harness)
+            res = subprocess.run([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', str(src_c), '-o', str(exe)],
+                                 capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            run = subprocess.run([str(exe), str(d_split), str(d_cc), str(d_cs), str(d_mm), str(d_cp), str(d_m0)],
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_main_external_aoc_readiness_rejects_incomplete_or_stale_split(self):
+        import shutil, subprocess
+        main_src = (TOOLS.parent / 'Sources/main.m').read_text()
+        self.assertIn('static int aoc_config_lookup(', main_src)
+        self.assertIn('static int aoc_external_pack_ready(', main_src)
+        cc = shutil.which('cc')
+        if not cc:
+            return
+        h_start = main_src.index('static int aoc_config_lookup(')
+        h_end = main_src.index('\n/* The game data and the startup shaders', h_start)
+        harness = f"""
+#include <assert.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+{main_src[h_start:h_end]}
+int main(int argc, char **argv) {{
+    assert(argc == 2);
+    const char *root = argv[1];
+    char cfg[4096], dir[4096];
+    snprintf(cfg, sizeof cfg, "%s/aoc-config.txt", root);
+    uint64_t sz = 0; char sha[65] = "";
+    assert(aoc_config_lookup(cfg, "3", &sz, sha) == 1);
+    assert(sz == 140 && strcmp(sha, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == 0);
+    assert(aoc_config_lookup(cfg, "9", &sz, sha) == 0);
+    assert(aoc_config_lookup(cfg, "../3", &sz, sha) == 0);
+
+    int copying = 0;
+    /* 1. .000-only with missing marker -> rejected */
+    snprintf(dir, sizeof dir, "%s/p0_only_nomark", root);
+    assert(aoc_external_pack_ready(dir, sz, sha, &copying) == 0 && copying == 0);
+
+    /* 2. .000-only with matching marker -> rejected (short total) */
+    snprintf(dir, sizeof dir, "%s/p0_only_marked", root);
+    assert(aoc_external_pack_ready(dir, sz, sha, &copying) == 0 && copying == 0);
+
+    /* 3. Complete split parts with missing marker -> rejected */
+    snprintf(dir, sizeof dir, "%s/split_nomark", root);
+    assert(aoc_external_pack_ready(dir, sz, sha, &copying) == 0 && copying == 0);
+
+    /* 4. Complete split parts with mismatched/stale 64-char SHA -> rejected */
+    snprintf(dir, sizeof dir, "%s/split_stale_sha", root);
+    assert(aoc_external_pack_ready(dir, sz, sha, &copying) == 0 && copying == 0);
+
+    /* 5. In-progress copying marker -> rejected with copying=1 */
+    snprintf(dir, sizeof dir, "%s/split_copying", root);
+    assert(aoc_external_pack_ready(dir, sz, sha, &copying) == 0 && copying == 1);
+
+    /* 6. Wrong total size (oversized last chunk) -> rejected */
+    snprintf(dir, sizeof dir, "%s/split_oversized", root);
+    assert(aoc_external_pack_ready(dir, sz, sha, &copying) == 0 && copying == 0);
+
+    /* 7. Truncated interior chunk (80 + 40 + 20 == 140 but chunk 1 < chunk 0) -> rejected */
+    snprintf(dir, sizeof dir, "%s/split_trunc_interior", root);
+    assert(aoc_external_pack_ready(dir, sz, sha, &copying) == 0 && copying == 0);
+
+    /* 8. Complete committed split (100 + 40) with leftover .002 tail remnant -> accepted */
+    snprintf(dir, sizeof dir, "%s/split_ok_remnant", root);
+    assert(aoc_external_pack_ready(dir, sz, sha, &copying) == 1 && copying == 0);
+
+    /* 9. Stale monolithic (140) + matching marker + incomplete .000 -> rejected (does not bypass incomplete split) */
+    snprintf(dir, sizeof dir, "%s/mono_plus_incomplete_split", root);
+    assert(aoc_external_pack_ready(dir, sz, sha, &copying) == 0 && copying == 0);
+
+    /* 10. Monolithic romfs.bin of exact size with no marker -> accepted */
+    snprintf(dir, sizeof dir, "%s/mono_ok", root);
+    assert(aoc_external_pack_ready(dir, sz, sha, &copying) == 1 && copying == 0);
+
+    /* 11. Monolithic romfs.bin of wrong size -> rejected */
+    snprintf(dir, sizeof dir, "%s/mono_wrong_size", root);
+    assert(aoc_external_pack_ready(dir, sz, sha, &copying) == 0 && copying == 0);
+
+    /* 12. Monolithic romfs.bin of exact size with empty/corrupt marker -> rejected */
+    snprintf(dir, sizeof dir, "%s/mono_empty_mark", root);
+    assert(aoc_external_pack_ready(dir, sz, sha, &copying) == 0 && copying == 0);
+
+    /* 13. Matching marker + missing .000 + stray .001 + equal-length stale monolithic -> rejected */
+    snprintf(dir, sizeof dir, "%s/mono_plus_stray_p1_no_p0", root);
+    assert(aoc_external_pack_ready(dir, sz, sha, &copying) == 0 && copying == 0);
+    return 0;
+}}
+"""
+        sha = 'a' * 64
+        stale_sha = 'b' * 64
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / 'aoc-config.txt').write_text(
+                f'AOC_PRESENT_MASK 4\nAOC3_IMAGE_SIZE 140\nAOC3_IMAGE_SHA256 {sha}\n'
+            )
+            def mk(name, files):
+                p = root / name
+                p.mkdir()
+                for k, v in files.items():
+                    (p / k).write_bytes(v.encode() if isinstance(v, str) else v)
+
+            mk('p0_only_nomark', {'romfs.bin.000': b'0' * 100})
+            mk('p0_only_marked', {'romfs.bin.000': b'0' * 100, 'romfs.sha256': sha + '\n'})
+            mk('split_nomark', {'romfs.bin.000': b'0' * 100, 'romfs.bin.001': b'1' * 40})
+            mk('split_stale_sha', {'romfs.bin.000': b'0' * 100, 'romfs.bin.001': b'1' * 40, 'romfs.sha256': stale_sha + '\n'})
+            mk('split_copying', {'romfs.bin.000': b'0' * 100, 'romfs.bin.001': b'1' * 40, 'romfs.sha256': f'copying {sha} 140 done=0\n'})
+            mk('split_oversized', {'romfs.bin.000': b'0' * 100, 'romfs.bin.001': b'1' * 50, 'romfs.sha256': sha + '\n'})
+            mk('split_trunc_interior', {'romfs.bin.000': b'0' * 80, 'romfs.bin.001': b'1' * 40, 'romfs.bin.002': b'2' * 20, 'romfs.sha256': sha + '\n'})
+            mk('split_ok_remnant', {'romfs.bin.000': b'0' * 100, 'romfs.bin.001': b'1' * 40, 'romfs.bin.002': b'2' * 30, 'romfs.sha256': sha + '\n'})
+            mk('mono_plus_incomplete_split', {'romfs.bin': b'M' * 140, 'romfs.bin.000': b'0' * 100, 'romfs.sha256': sha + '\n'})
+            mk('mono_ok', {'romfs.bin': b'M' * 140})
+            mk('mono_wrong_size', {'romfs.bin': b'M' * 139})
+            mk('mono_empty_mark', {'romfs.bin': b'M' * 140, 'romfs.sha256': ''})
+            mk('mono_plus_stray_p1_no_p0', {'romfs.bin': b'M' * 140, 'romfs.bin.001': b'1' * 40, 'romfs.sha256': sha + '\n'})
+
+            src_c = root / 'probe_main.c'
+            exe = root / 'probe_main'
+            src_c.write_text(harness)
+            res = subprocess.run([cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', str(src_c), '-o', str(exe)],
+                                 capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            run = subprocess.run([str(exe), str(root)], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_push_split_image_package_swap_interrupted_resume_does_not_keep_old_parts(self):
+        import contextlib, hashlib, io, json, subprocess
+        from unittest import mock
+        old_payload = b'AAAA' + b'BBBB' + b'CC'
+        new_payload = b'1111' + b'2222' + b'33'
+        old_sha = hashlib.sha256(old_payload).hexdigest()
+        new_sha = hashlib.sha256(new_payload).hexdigest()
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            image = folder / 'romfs.bin'
+            image.write_bytes(new_payload)
+            (folder / 'index.json').write_text(json.dumps({'romfs_sha256': new_sha}))
+            remote = {
+                'romfs.bin.000': old_payload[0:4],
+                'romfs.bin.001': old_payload[4:8],
+                'romfs.bin.002': old_payload[8:10],
+                'romfs.sha256': (old_sha + '\n').encode(),
+            }
+            fail_on = {'target': 'romfs.bin.001'}
+            writes = []
+
+            def fake_copy(cmd, **kwargs):
+                direction = cmd[cmd.index('copy') + 1]
+                src = cmd[cmd.index('--source') + 1]
+                dst = cmd[cmd.index('--destination') + 1]
+                if direction == 'from':
+                    Path(dst).write_bytes(remote[Path(src).name])
+                    return subprocess.CompletedProcess(cmd, 0, stdout=b'', stderr=b'')
+                name = Path(dst).name
+                if fail_on['target'] == name:
+                    return subprocess.CompletedProcess(cmd, 1, stdout='', stderr='cable unplugged')
+                data = Path(src).read_bytes()
+                writes.append((name, data))
+                remote[name] = data
+                return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+
+            with mock.patch.object(install_device, 'PART', 4), \
+                 mock.patch.object(install_device.time, 'sleep', lambda _s: None), \
+                 mock.patch.object(install_device, 'device_files',
+                                   side_effect=lambda *a: {k: len(v) for k, v in remote.items()}), \
+                 mock.patch.object(install_device.subprocess, 'run', side_effect=fake_copy):
+                # Attempt 1: starts swapping old_sha -> new_sha, writes part 000, fails on part 001.
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+                    install_device.push_game_data('mock-dev', 'mock.bundle', image)
+                self.assertEqual(remote['romfs.sha256'], f'copying {new_sha} 10 done=0\n'.encode())
+                self.assertEqual(remote['romfs.bin.000'], b'1111')
+                self.assertEqual(remote['romfs.bin.001'], b'BBBB')  # still old equal-sized bytes
+                self.assertEqual(remote['romfs.bin.002'], b'CC')    # still old equal-sized bytes
+
+                # Attempt 2: resumes — must skip only part 000 and overwrite old parts 001 and 002.
+                writes.clear()
+                fail_on['target'] = None
+                with contextlib.redirect_stdout(io.StringIO()):
+                    install_device.push_game_data('mock-dev', 'mock.bundle', image)
+                written_parts = [name for name, _ in writes if name.startswith('romfs.bin.')]
+                self.assertEqual(written_parts, ['romfs.bin.001', 'romfs.bin.002'])
+                self.assertEqual(remote['romfs.bin.000'] + remote['romfs.bin.001'] + remote['romfs.bin.002'], new_payload)
+                self.assertEqual(remote['romfs.sha256'], (new_sha + '\n').encode())
+
+                # Edge case: legacy untracked copying markers (without done=) must re-copy all 3 parts safely.
+                for legacy in (f'copying {new_sha} 10\n', f'copying {new_sha}\n'):
+                    remote['romfs.bin.000'] = old_payload[0:4]
+                    remote['romfs.bin.001'] = old_payload[4:8]
+                    remote['romfs.bin.002'] = old_payload[8:10]
+                    remote['romfs.sha256'] = legacy.encode()
+                    writes.clear()
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        install_device.push_game_data('mock-dev', 'mock.bundle', image)
+                    written_parts = [name for name, _ in writes if name.startswith('romfs.bin.')]
+                    self.assertEqual(written_parts, ['romfs.bin.000', 'romfs.bin.001', 'romfs.bin.002'])
+                    self.assertEqual(remote['romfs.bin.000'] + remote['romfs.bin.001'] + remote['romfs.bin.002'], new_payload)
+                    self.assertEqual(remote['romfs.sha256'], (new_sha + '\n').encode())
+
+                # Edge case: interrupted BEFORE part 000 finishes (done= empty) must re-copy all 3 parts.
+                remote['romfs.bin.000'] = old_payload[0:4]
+                remote['romfs.bin.001'] = old_payload[4:8]
+                remote['romfs.bin.002'] = old_payload[8:10]
+                remote['romfs.sha256'] = f'copying {new_sha} 10 done=\n'.encode()
+                writes.clear()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    install_device.push_game_data('mock-dev', 'mock.bundle', image)
+                written_parts = [name for name, _ in writes if name.startswith('romfs.bin.')]
+                self.assertEqual(written_parts, ['romfs.bin.000', 'romfs.bin.001', 'romfs.bin.002'])
+                self.assertEqual(remote['romfs.bin.000'] + remote['romfs.bin.001'] + remote['romfs.bin.002'], new_payload)
+                self.assertEqual(remote['romfs.sha256'], (new_sha + '\n').encode())
 
 if __name__ == '__main__':
     unittest.main()

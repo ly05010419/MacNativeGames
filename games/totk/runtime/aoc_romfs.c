@@ -28,6 +28,7 @@
 #include "totk_ui_lang.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <TargetConditionals.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -47,6 +48,7 @@
 #define AOC_MAX 2
 #endif
 #define AOC_NH 1024
+#define AOC_MAX_CHUNKS 64
 #define AOC_HANDLE_BASE 0x400000000ULL   /* its own range: fs_host.c uses 0x200000000 (files) and 0x300000000 (directories), romfs.c 0x100000000 */
 typedef struct { uint64_t offset, size; uint32_t name, len; } Entry;
 #ifdef GAME_BOTW2
@@ -63,18 +65,19 @@ typedef struct {
     int index; uint64_t image_size; const char *image_sha, *index_sha;
     uint8_t *index_bytes; size_t index_size; uint64_t file_count, strings_offset; int image_fd; char mount[32];
     _Atomic int loaded; pthread_mutex_t load_lock;
+    int chunk_fds[AOC_MAX_CHUNKS]; unsigned nchunks; uint64_t chunk_size;
 #ifdef GAME_BOTW2
     AocOverlay *overlays; size_t noverlay, overlay_cap;
 #endif
 } Vol;
 static Vol vols[AOC_MAX] = {   /* sizes and hashes: config_load */
 #ifdef GAME_BOTW2
-    {1, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0},
-    {2, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0},
-    {3, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0},
+    {1, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, PTHREAD_MUTEX_INITIALIZER, {0}, 0, 0, NULL, 0, 0},
+    {2, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, PTHREAD_MUTEX_INITIALIZER, {0}, 0, 0, NULL, 0, 0},
+    {3, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, PTHREAD_MUTEX_INITIALIZER, {0}, 0, 0, NULL, 0, 0},
 #else
-    {1, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, PTHREAD_MUTEX_INITIALIZER},
-    {2, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, PTHREAD_MUTEX_INITIALIZER},
+    {1, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, PTHREAD_MUTEX_INITIALIZER, {0}, 0, 0},
+    {2, 0, NULL, NULL, NULL, 0, 0, 0, -1, "", 0, PTHREAD_MUTEX_INITIALIZER, {0}, 0, 0},
 #endif
 };
 static struct {
@@ -106,6 +109,19 @@ static int present(const Vol *v) { pthread_once(&config_once, config_load); retu
 static void vol_dir(const Vol *v, char *out, size_t cap) {
     const char *dir = getenv("TOTK_AOC");   /* the folder holding <index>/; default beside the game's RomFS */
     need(snprintf(out, cap, "%s/%d", dir && *dir ? dir : "extracted/" TOTK_GAME_DIR "/aoc", v->index) < (int)cap, "add-on content path");
+}
+static int vol_data_dir(const Vol *v, char *out, size_t cap) {
+    const char *dir = getenv("TOTK_AOC_DATA");   /* optional external image folder (iOS Documents/GameData/aoc/<index>) */
+    if (!dir || !*dir) return 0;
+    need(snprintf(out, cap, "%s/%d", dir, v->index) < (int)cap, "add-on content data path");
+    return 1;
+}
+static ssize_t aoc_pread(const Vol *v, void *buf, size_t n, off_t off) {
+    if (!v->nchunks) return pread(v->image_fd, buf, n, off);
+    uint64_t c = (uint64_t)off / v->chunk_size, o = (uint64_t)off % v->chunk_size;
+    if (c >= v->nchunks) return 0;
+    if (n > v->chunk_size - o) n = (size_t)(v->chunk_size - o);
+    return pread(v->chunk_fds[c], buf, n, (off_t)o);
 }
 static Entry entry(const Vol *v, uint64_t i) { Entry e; memcpy(&e, v->index_bytes + 24 + i * 24, 24); return e; }
 static const char *entry_name(const Vol *v, Entry e) { return (const char *)v->index_bytes + v->strings_offset + e.name; }
@@ -214,24 +230,40 @@ static void sha_fd(int fd, const char *expected, uint64_t total, const char *wha
     if (total && done != total) runtime_fail("add-on content image size changed while hashing");
     if (strcmp(hex, expected)) { fprintf(stderr, AOC_TAG "add-on content %s: SHA-256 %s, expected %s\n", what, hex, expected); runtime_fail("add-on content image does not match the extraction record"); }
 }
+static void sha_vol(const Vol *v, const char *expected, uint64_t total, const char *what) {
+    CC_SHA256_CTX c; CC_SHA256_Init(&c); uint8_t *buf = malloc(8 << 20); need(buf != NULL, "hash buffer"); uint64_t done = 0;
+    for (;;) { ssize_t n = aoc_pread(v, buf, 8 << 20, (off_t)done); if (n < 0) runtime_fail("add-on content read"); if (!n) break; CC_SHA256_Update(&c, buf, (CC_LONG)n); done += (uint64_t)n;
+        if (total && (done % (256u << 20) < (8u << 20) || done == total)) runtime_boot_progress(what, done, total); }
+    free(buf);
+    uint8_t d[32]; CC_SHA256_Final(d, &c); char hex[65]; for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", d[i]);
+    if (total && done != total) runtime_fail("add-on content image size changed while hashing");
+    if (strcmp(hex, expected)) { fprintf(stderr, AOC_TAG "add-on content %s: SHA-256 %s, expected %s\n", what, hex, expected); runtime_fail("add-on content image does not match the extraction record"); }
+}
 typedef struct { uint64_t size, dev, ino; int64_t mtime_s, mtime_ns, ctime_s, ctime_ns; char sha[65]; } Proof;
-static Proof proof_for(const struct stat *s, const char *sha) {
+static Proof proof_for(const struct stat *s, const char *sha, int is_external) {
     Proof p; memset(&p, 0, sizeof p); p.size = (uint64_t)s->st_size; p.dev = (uint64_t)s->st_dev; p.ino = (uint64_t)s->st_ino;
 #if !TARGET_OS_IPHONE
+    (void)is_external;
     p.mtime_s = s->st_mtimespec.tv_sec; p.mtime_ns = s->st_mtimespec.tv_nsec; p.ctime_s = s->st_ctimespec.tv_sec; p.ctime_ns = s->st_ctimespec.tv_nsec;
 #else
-    /* iOS rewrites ctime and birthtime when a sealed app bundle is read for the first time (romfs.c proof_equal), and a
-       reinstall moves the bundle: the record names the bytes only (size and the expected SHA-256 the hash proved). */
-    p.dev = p.ino = 0;
+    if (is_external) {
+        /* Writable Documents/GameData/aoc/<idx>/romfs.bin: bind dev/ino/mtime (omit ctime like chunk_proofs so app
+           reinstalls keep valid proofs while equal-sized replacements re-run full SHA-256). */
+        p.mtime_s = s->st_mtimespec.tv_sec; p.mtime_ns = s->st_mtimespec.tv_nsec;
+    } else {
+        /* iOS rewrites ctime and birthtime when a sealed app bundle is read for the first time (romfs.c proof_equal), and a
+           reinstall moves the bundle: the record names the bytes only (size and the expected SHA-256 the hash proved). */
+        p.dev = p.ino = 0;
+    }
 #endif
     snprintf(p.sha, sizeof p.sha, "%s", sha); return p;
 }
 /* The image's full SHA-256 once; afterwards a record of the file's identity (size, inode, times, expected hash) in the
    volume's folder (TOTK_ROMFS_PROOF_DIR elsewhere, as romfs.c); TOTK_ROMFS_VERIFY=full hashes again. */
-static void verify_image(Vol *v, const char *dir) {
+static void verify_image_ex(Vol *v, const char *dir, int is_external) {
     const char *pdir = getenv("TOTK_ROMFS_PROOF_DIR"); if (pdir && *pdir) dir = pdir;
     struct stat st; need(fstat(v->image_fd, &st) == 0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size == v->image_size, "add-on content image size");
-    Proof want = proof_for(&st, v->image_sha), saved;
+    Proof want = proof_for(&st, v->image_sha, is_external), saved;
     char path[4096], tmp[4096]; need(snprintf(path, sizeof path, "%s/.aoc%d-verified-v1", dir, v->index) < (int)sizeof path, "add-on content proof path");
     int force = getenv("TOTK_ROMFS_VERIFY") && !strcmp(getenv("TOTK_ROMFS_VERIFY"), "full");
     int pf = open(path, O_RDONLY | O_NOFOLLOW);
@@ -243,18 +275,124 @@ static void verify_image(Vol *v, const char *dir) {
         sha_fd(v->image_fd, v->image_sha, v->image_size, what);
         struct stat now; need(fstat(v->image_fd, &now) == 0 && (uint64_t)now.st_size == v->image_size, "add-on content image stat");
         steady = image_steady("add-on content", &st, &now, pass); need(steady >= 0, "add-on content changed during verification");
-        st = now; want = proof_for(&st, v->image_sha);
+        st = now; want = proof_for(&st, v->image_sha, is_external);
     }
     if (snprintf(tmp, sizeof tmp, "%s/.aoc%d-verified-v1.%ld.tmp", dir, v->index, (long)getpid()) >= (int)sizeof tmp) return;
     int out = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (out >= 0) { int ok = write(out, &want, sizeof want) == (ssize_t)sizeof want && fsync(out) == 0; close(out); if (!ok || rename(tmp, path) != 0) unlink(tmp); }
+}
+__attribute__((unused)) static void verify_image(Vol *v, const char *dir) { verify_image_ex(v, dir, 0); }
+static void chunk_proofs(const Vol *v, Proof *out) {
+    /* As romfs.c chunk_proofs: omit ctime so reinstalling an iOS app keeps the proof for unchanged Documents/GameData parts. */
+    for (unsigned c = 0; c < v->nchunks; c++) {
+        struct stat st; need(fstat(v->chunk_fds[c], &st) == 0 && S_ISREG(st.st_mode), "add-on content part stat");
+        Proof p; memset(&p, 0, sizeof p);
+        p.size = (uint64_t)st.st_size; p.dev = (uint64_t)st.st_dev; p.ino = (uint64_t)st.st_ino;
+        p.mtime_s = st.st_mtimespec.tv_sec; p.mtime_ns = st.st_mtimespec.tv_nsec;
+        snprintf(p.sha, sizeof p.sha, "%s", v->image_sha);
+        out[c] = p;
+    }
+}
+static void verify_chunks(Vol *v, const char *dir) {
+    const char *pdir = getenv("TOTK_ROMFS_PROOF_DIR"); if (pdir && *pdir) dir = pdir;
+    Proof want[AOC_MAX_CHUNKS], saved[AOC_MAX_CHUNKS], after[AOC_MAX_CHUNKS];
+    size_t bytes = v->nchunks * sizeof(Proof); chunk_proofs(v, want);
+    char path[4096], tmp[4096]; need(snprintf(path, sizeof path, "%s/.aoc%d-verified-parts-v1", dir, v->index) < (int)sizeof path, "add-on content proof path");
+    int force = getenv("TOTK_ROMFS_VERIFY") && !strcmp(getenv("TOTK_ROMFS_VERIFY"), "full");
+    int pf = open(path, O_RDONLY | O_NOFOLLOW);
+    if (pf >= 0) {
+        struct stat pst; int ok = fstat(pf, &pst) == 0 && (size_t)pst.st_size == bytes && read(pf, saved, bytes) == (ssize_t)bytes;
+        close(pf);
+        if (ok && !force && !memcmp(saved, want, bytes)) { fprintf(stderr, AOC_TAG "add-on content %d unchanged (%u parts); reused the SHA-256 verification record\n", v->index, v->nchunks); return; }
+    }
+    char what[64]; snprintf(what, sizeof what, "%s %d", TOTK_UI("校验追加内容", "Verifying add-on content"), v->index);
+    fprintf(stderr, AOC_TAG "verifying add-on content %d SHA-256 (%llu bytes, %u parts)%s\n", v->index, (unsigned long long)v->image_size, v->nchunks, force ? " [forced]" : "");
+    sha_vol(v, v->image_sha, v->image_size, what);
+    chunk_proofs(v, after);
+    int steady = !memcmp(want, after, bytes);
+    need(steady, "add-on content parts changed during verification");
+    if (snprintf(tmp, sizeof tmp, "%s/.aoc%d-verified-parts-v1.%ld.tmp", dir, v->index, (long)getpid()) >= (int)sizeof tmp) return;
+    int out = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (out >= 0) { int ok = write(out, after, bytes) == (ssize_t)bytes && fsync(out) == 0; close(out); if (!ok || rename(tmp, path) != 0) unlink(tmp); }
+}
+static int open_split_image(Vol *v, const char *dir) {
+    char path[4200]; uint64_t total = 0; v->nchunks = 0; v->chunk_size = 0;
+    for (unsigned i = 0; i < AOC_MAX_CHUNKS && total < v->image_size; i++) {
+        need(snprintf(path, sizeof path, "%s/romfs.bin.%03u", dir, i) < (int)sizeof path, "add-on content part path");
+        int fd = open(path, O_RDONLY);
+        if (fd < 0) break;
+        struct stat st; need(fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0, "add-on content part stat");
+        if (i == 0) v->chunk_size = (uint64_t)st.st_size;
+        else if ((uint64_t)st.st_size > v->chunk_size) runtime_fail("add-on content part size mismatch");
+        v->chunk_fds[v->nchunks++] = fd;
+        total += (uint64_t)st.st_size;
+    }
+    if (!v->nchunks) return 0;
+    for (unsigned i = 0; i + 1 < v->nchunks; i++) {
+        struct stat st; need(fstat(v->chunk_fds[i], &st) == 0 && (uint64_t)st.st_size == v->chunk_size, "add-on content interior part truncated");
+    }
+    need(total == v->image_size, "add-on content split image size");
+    v->image_fd = v->chunk_fds[0];
+    return 1;
+}
+static int split_marker_committed(const Vol *v, const char *dir) {
+    if (!v->image_sha || strlen(v->image_sha) != 64) return 0;
+    char path[4200];
+    if (snprintf(path, sizeof path, "%s/romfs.sha256", dir) >= (int)sizeof path) return 0;
+    int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) return 0;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 64 || st.st_size > 256) { close(fd); return 0; }
+    char buf[257];
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n < 64) return 0;
+    buf[n] = '\0';
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' ' || buf[n - 1] == '\t'))
+        buf[--n] = '\0';
+    return n == 64 && !strcmp(buf, v->image_sha);
+}
+static int has_split_fragment(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    int found = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (strncmp(de->d_name, "romfs.bin.", 10)) continue;
+        const char *p = de->d_name + 10;
+        if (!*p) continue;
+        int digits = 1;
+        for (; *p; p++) if (*p < '0' || *p > '9') { digits = 0; break; }
+        if (digits) { found = 1; break; }
+    }
+    closedir(d);
+    return found;
+}
+static int open_vol_image(Vol *v, const char *img_dir) {
+    /* When install_device.py has committed split parts for this exact image SHA (romfs.sha256 == v->image_sha),
+       prefer the split image so a stale monolithic romfs.bin left in Documents/GameData/aoc/<idx>/ cannot shadow it. */
+    int prefer_split = split_marker_committed(v, img_dir);
+    if (prefer_split) {
+        if (open_split_image(v, img_dir)) return 1;
+        if (has_split_fragment(img_dir)) runtime_fail("add-on content split image missing part 0");
+    }
+    char path[4200];
+    need(snprintf(path, sizeof path, "%s/romfs.bin", img_dir) < (int)sizeof path, "add-on content image path");
+    v->image_fd = open(path, O_RDONLY);
+    if (v->image_fd >= 0) {
+        v->nchunks = 0;
+        return 0;
+    }
+    if (!prefer_split && open_split_image(v, img_dir)) return 1;
+    runtime_fail("add-on content image missing");
+    return 0;
 }
 static void vol_load(Vol *v) {
     if (atomic_load_explicit(&v->loaded, memory_order_acquire)) return;
     pthread_mutex_lock(&v->load_lock);
     if (atomic_load_explicit(&v->loaded, memory_order_acquire)) { pthread_mutex_unlock(&v->load_lock); return; }
     need(present(v), "add-on content not extracted");
-    char dir[4096], path[4200]; vol_dir(v, dir, sizeof dir);
+    char dir[4096], data_dir[4096], path[4200]; vol_dir(v, dir, sizeof dir);
     need(snprintf(path, sizeof path, "%s/runtime-index.bin", dir) < (int)sizeof path, "add-on content index path");
     int fd = open(path, O_RDONLY); need(fd >= 0, "add-on content index missing (games/botw/scripts/extract_aoc_romfs.py, then make)");
     struct stat st; need(fstat(fd, &st) == 0 && st.st_size >= 24 && st.st_size < 64 * 1024 * 1024, "add-on content index size");
@@ -268,15 +406,25 @@ static void vol_load(Vol *v) {
         need(e.name < v->index_size - v->strings_offset && e.len > 1 && e.len <= v->index_size - v->strings_offset - e.name, "add-on content name bounds");
         const char *n = entry_name(v, e); need(n[e.len - 1] == 0 && strlen(n) == e.len - 1 && romfs_path_valid_relative(n), "add-on content file name");
         need(!previous || strcmp(previous, n) < 0, "add-on content index order"); previous = n; }
-    need(snprintf(path, sizeof path, "%s/romfs.bin", dir) < (int)sizeof path, "add-on content image path");
-    v->image_fd = open(path, O_RDONLY); need(v->image_fd >= 0, "add-on content image missing");
-    verify_image(v, dir);
+    const char *img_dir = dir;
+    if (vol_data_dir(v, data_dir, sizeof data_dir)) {
+        char p0[4200], p1[4200];
+        if ((snprintf(p0, sizeof p0, "%s/romfs.bin", data_dir) < (int)sizeof p0 && access(p0, R_OK) == 0) ||
+            (snprintf(p1, sizeof p1, "%s/romfs.bin.000", data_dir) < (int)sizeof p1 && access(p1, R_OK) == 0))
+            img_dir = data_dir;
+    }
+    int is_external = img_dir != dir;
+    if (open_vol_image(v, img_dir)) {
+        verify_chunks(v, img_dir);
+    } else {
+        verify_image_ex(v, img_dir, is_external);
+    }
 #ifdef GAME_BOTW2
     if (v->index == 3) overlay_load(v);
 #endif
     atomic_store_explicit(&v->loaded, 1, memory_order_release);
     pthread_mutex_unlock(&v->load_lock);
-    fprintf(stderr, AOC_TAG "add-on content %d ready: %llu files, %llu bytes\n", v->index, (unsigned long long)v->file_count, (unsigned long long)v->image_size);
+    fprintf(stderr, AOC_TAG "add-on content %d ready: %llu files, %llu bytes%s\n", v->index, (unsigned long long)v->file_count, (unsigned long long)v->image_size, v->nchunks ? " (split)" : "");
 }
 /* nn::aoc */
 void runtime_aoc_announce(void) {
@@ -432,13 +580,18 @@ unsigned runtime_aoc_read(uint64_t *out, uint64_t h, int64_t offset, void *buffe
 #endif
 #else
     if (!out || offset < 0 || !handle_entry(h, &v, &e)) return INVALID;
-    int rfd = v->image_fd; uint64_t base = e.offset, fsize = e.size;
+    uint64_t base = e.offset, fsize = e.size;
     if ((uint64_t)offset > fsize || (!buffer && size)) return INVALID;
 #endif
     uint64_t n = size; if (n > fsize - (uint64_t)offset) n = fsize - (uint64_t)offset; uint64_t done = 0;
     dm_guest_write_prepare(buffer, (size_t)n);
     while (done < n) { size_t chunk = (size_t)(n - done); if (chunk > 8 << 20) chunk = 8 << 20;
-        ssize_t r = pread(rfd, (uint8_t *)buffer + done, chunk, (off_t)(base + (uint64_t)offset + done));
+#ifdef GAME_BOTW2
+        ssize_t r = ov ? pread(rfd, (uint8_t *)buffer + done, chunk, (off_t)(base + (uint64_t)offset + done))
+                       : aoc_pread(v, (uint8_t *)buffer + done, chunk, (off_t)(base + (uint64_t)offset + done));
+#else
+        ssize_t r = aoc_pread(v, (uint8_t *)buffer + done, chunk, (off_t)(base + (uint64_t)offset + done));
+#endif
         if (r <= 0) {
 #ifdef GAME_BOTW2
             aoc_file_put(ofile);

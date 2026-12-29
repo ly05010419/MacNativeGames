@@ -5,10 +5,13 @@
 #import <GameController/GameController.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <TargetConditionals.h>
+#include <dirent.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <math.h>
 #include "runtime.h"
@@ -50,6 +53,110 @@ static uint64_t folder_bytes(NSString *folder, NSArray<NSString *> *prefixes, NS
     return sum;
 }
 
+/* Read expected image size and SHA-256 for add-on content `pack` from bundled GameData/game-data/aoc-config.txt. */
+static int aoc_config_lookup(const char *cfg_path, const char *pack, uint64_t *out_size, char out_sha[65]) {
+    if (!cfg_path || !pack || !*pack || !out_size || !out_sha) return 0;
+    for (const char *p = pack; *p; p++) if (*p < '0' || *p > '9') return 0;
+    FILE *f = fopen(cfg_path, "r");
+    if (!f) return 0;
+    char size_key[64], sha_key[64], line[512];
+    if (snprintf(size_key, sizeof size_key, "AOC%s_IMAGE_SIZE", pack) >= (int)sizeof size_key ||
+        snprintf(sha_key, sizeof sha_key, "AOC%s_IMAGE_SHA256", pack) >= (int)sizeof sha_key) { fclose(f); return 0; }
+    int got_size = 0, got_sha = 0;
+    while (fgets(line, sizeof line, f)) {
+        char k[64], val[128];
+        if (sscanf(line, "%63s %127s", k, val) != 2) continue;
+        if (!strcmp(k, size_key)) {
+            char *end = NULL; unsigned long long sz = strtoull(val, &end, 10);
+            if (end && *end == '\0' && sz > 0) { *out_size = (uint64_t)sz; got_size = 1; }
+        } else if (!strcmp(k, sha_key) && strlen(val) == 64) {
+            memcpy(out_sha, val, 65); got_sha = 1;
+        }
+    }
+    fclose(f);
+    return got_size && got_sha;
+}
+
+/* Check whether any split part fragment (romfs.bin.<digits>) exists in `dir`. */
+static int has_split_fragment(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    int found = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (strncmp(de->d_name, "romfs.bin.", 10)) continue;
+        const char *p = de->d_name + 10;
+        if (!*p) continue;
+        int digits = 1;
+        for (; *p; p++) if (*p < '0' || *p > '9') { digits = 0; break; }
+        if (digits) { found = 1; break; }
+    }
+    closedir(d);
+    return found;
+}
+
+/* Validate Documents/GameData/aoc/<pack> against bundled aoc-config.txt before letting startup proceed into aoc_romfs.c. */
+static int aoc_external_pack_ready(const char *doc_pack, uint64_t expected_size, const char *expected_sha, int *out_copying) {
+    if (out_copying) *out_copying = 0;
+    if (!doc_pack || !*doc_pack || expected_size == 0 || !expected_sha || strlen(expected_sha) != 64) return 0;
+    char path[4200], mark[257] = "";
+    int marker_exists = 0, has_mark = 0, mark_matches = 0, copying = 0;
+    if (snprintf(path, sizeof path, "%s/romfs.sha256", doc_pack) < (int)sizeof path) {
+        int fd = open(path, O_RDONLY | O_NOFOLLOW);
+        if (fd >= 0) {
+            marker_exists = 1;
+            struct stat st;
+            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= 256) {
+                ssize_t n = read(fd, mark, sizeof mark - 1);
+                if (n > 0) {
+                    mark[n] = '\0';
+                    while (n > 0 && (mark[n - 1] == '\n' || mark[n - 1] == '\r' || mark[n - 1] == ' ' || mark[n - 1] == '\t'))
+                        mark[--n] = '\0';
+                    has_mark = n > 0;
+                }
+            }
+            close(fd);
+        }
+    }
+    if (has_mark) {
+        if (strlen(mark) != 64) copying = 1;
+        else if (!strcmp(mark, expected_sha)) mark_matches = 1;
+    }
+    if (out_copying) *out_copying = copying;
+    if (copying) return 0;
+    /* Committed split parts: require romfs.sha256 == expected_sha, contiguous non-empty parts with uniform interior
+       chunk size and exact total == expected_size (matching aoc_romfs.c open_split_image). If romfs.bin.000 exists with
+       a matching marker but incomplete/invalid parts, fail closed instead of falling back to a stale monolithic file. */
+    if (mark_matches) {
+        uint64_t total = 0, chunk_size = 0;
+        unsigned nchunks = 0;
+        int split_bad = 0;
+        for (unsigned i = 0; i < 64 && total < expected_size; i++) {
+            if (snprintf(path, sizeof path, "%s/romfs.bin.%03u", doc_pack, i) >= (int)sizeof path) { split_bad = 1; break; }
+            struct stat st;
+            if (stat(path, &st) != 0) break;
+            if (!S_ISREG(st.st_mode) || st.st_size <= 0) { split_bad = 1; break; }
+            uint64_t sz = (uint64_t)st.st_size;
+            if (i == 0) chunk_size = sz;
+            else if (sz > chunk_size) { split_bad = 1; break; }
+            if (total > expected_size - sz) { split_bad = 1; break; }
+            if (i > 0 && total != (uint64_t)i * chunk_size) { split_bad = 1; break; }
+            total += sz;
+            nchunks++;
+        }
+        if (!split_bad && nchunks > 0 && total == expected_size) return 1;
+        if (nchunks > 0 || split_bad) return 0;
+    }
+    /* Never fall back to a stale monolithic romfs.bin when any split fragment (e.g. stray .001 without .000) exists. */
+    if (has_split_fragment(doc_pack)) return 0;
+    /* Monolithic external romfs.bin: allowed when exact expected_size and no mismatched/corrupt marker is present. */
+    if ((!marker_exists || mark_matches) && snprintf(path, sizeof path, "%s/romfs.bin", doc_pack) < (int)sizeof path) {
+        struct stat st;
+        if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && (uint64_t)st.st_size == expected_size) return 1;
+    }
+    return 0;
+}
+
 /* The game data and the startup shaders, in the app or in Documents/GameData (install_device.py --game-data and the
    seed push put them there, writing their markers last): applied to the environment when both are there, and nil
    returned; else what the boot screen says. While install_device.py is copying them (its markers say so) or before it
@@ -86,6 +193,40 @@ static NSString *game_data_ready(NSString *docs, NSString *res) {
                                              : @"The game data is being copied to Files › On My iPhone › %@ › GameData. The game starts when it is done."), app]
             : [NSString stringWithFormat:(zh ? @"没有游戏数据。请在 Mac 上用 ios/tools/install_device.py --game-data 把它复制到“文件 › 我的 iPhone › %@ › GameData”，复制完会自动开始。"
                                              : @"No game data. On the Mac, copy it to Files › On My iPhone › %@ › GameData with ios/tools/install_device.py --game-data; the game starts when it is there."), app];
+    }
+    /* Add-on content packs (Breath of the Wild DLC and NS2 upgrade pack): with --ios-game-data documents the app keeps
+       each pack's runtime-index.bin in GameData/aoc/<index>/ while its image parts live in Documents/GameData/aoc/<index>/. */
+    NSString *aocRes = [res stringByAppendingPathComponent:@"aoc"];
+    NSString *aocData = [gameData stringByAppendingPathComponent:@"aoc"];
+    NSString *aocCfg = [res stringByAppendingPathComponent:@"game-data/aoc-config.txt"];
+    BOOL needExternalAoc = NO;
+    for (NSString *pack in [[fm contentsOfDirectoryAtPath:aocRes error:nil] sortedArrayUsingSelector:@selector(compare:)] ?: @[]) {
+        NSString *resPack = [aocRes stringByAppendingPathComponent:pack];
+        if (![fm fileExistsAtPath:[resPack stringByAppendingPathComponent:@"runtime-index.bin"]]) continue;
+        if ([fm fileExistsAtPath:[resPack stringByAppendingPathComponent:@"romfs.bin"]]) continue;
+        needExternalAoc = YES;
+        NSString *docPack = [aocData stringByAppendingPathComponent:pack];
+        uint64_t expectedSize = 0; char expectedSha[65] = "";
+        int haveCfg = aoc_config_lookup(aocCfg.fileSystemRepresentation, pack.UTF8String, &expectedSize, expectedSha);
+        int packCopying = 0;
+        int packReady = haveCfg && aoc_external_pack_ready(docPack.fileSystemRepresentation, expectedSize, expectedSha, &packCopying);
+        if (!packReady) {
+            g_wait_for_data = YES;
+            NSString *packMark = [[NSString stringWithContentsOfFile:[docPack stringByAppendingPathComponent:@"romfs.sha256"] encoding:NSUTF8StringEncoding error:nil]
+                                  stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            NSArray<NSString *> *words = [packMark componentsSeparatedByString:@" "];
+            g_copy_total = packCopying && words.count >= 3 ? strtoull(words[2].UTF8String, NULL, 10) : expectedSize;
+            g_copy_done = folder_bytes(docPack, @[@"romfs.bin."], nil);
+            return packCopying
+                ? [NSString stringWithFormat:(zh ? @"追加内容 %@ 正在复制到“文件 › 我的 iPhone › %@ › GameData”，复制完会自动开始。"
+                                                 : @"Add-on content %@ is being copied to Files › On My iPhone › %@ › GameData. The game starts when it is done."), pack, app]
+                : [NSString stringWithFormat:(zh ? @"缺少追加内容 %@。请在 Mac 上用 ios/tools/install_device.py --aoc-data 把它复制到“文件 › 我的 iPhone › %@ › GameData”，复制完会自动开始。"
+                                                 : @"Missing add-on content %@. On the Mac, copy it with ios/tools/install_device.py --aoc-data; the game starts when it is there."), pack, app];
+        }
+    }
+    if (needExternalAoc) {
+        [[NSURL fileURLWithPath:aocData isDirectory:YES] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+        setenv("TOTK_AOC_DATA", aocData.fileSystemRepresentation, 1);
     }
     /* The startup shaders likewise (build_app.py --ios-game-data documents): install_device.py puts the seed into its own
        folder in Documents/GameData once per content and writes shader-seed.txt last ("<folder>\n<fingerprint>"; while
@@ -617,7 +758,7 @@ static void apply_display_settings(void) {
     if (prenv.drawable) setenv("TOTK_IOS_DRAWABLE_H", prenv.drawable, 0);
     if (prenv.scene)   // docked Tears of the Kingdom: the Switch's 1600x900 or HD 1920x1080 (the pane's TOTK_DOCKED_SCENE row)
         setenv("TOTK_RENDER_RES", totk_docked_scene([d stringForKey:@"TOTK_DOCKED_SCENE"].UTF8String), 0);
-#ifdef GAME_TOTK2
+#if defined(GAME_TOTK2) || defined(GAME_BOTW2)
     if (!outputResolutionFromEnvironment)
         setenv("TOTK_OUTPUT_RES", [d boolForKey:@"TOTK_DOCKED"] ? "1920x1080" : "1280x720", 0);
 #endif
