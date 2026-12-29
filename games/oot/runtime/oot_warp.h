@@ -131,15 +131,23 @@ static oot_guest_call *oot_warp_frame(void) {
         if (!mgr || !evm) { oot_warp_end(WARP_LOADING); return NULL; }
         if (oot_warp_pending(evm)) { oot_warp_end(WARP_SCENE); return NULL; }
         atomic_store(&oot_warp_state, WARP_RUNNING);
-        oot_warp_bool = 2;
+        oot_warp_bool = 2; oot_warp_text[0] = NULL;
         oot_warp_call[0] = (oot_guest_call){ oot_warp_fn[OOT_WARP_GET_BOOL], mgr, (uint64_t)(uintptr_t)&oot_warp_bool, oot_warp_h_young, 0, 0, NULL, 0 };
-        oot_warp_go(WS_AGE); return oot_warp_chain(1);
+        oot_warp_call[1] = (oot_guest_call){ oot_warp_fn[OOT_WARP_GET_TEXT], mgr, (uint64_t)(uintptr_t)&oot_warp_text[0], oot_warp_h_area, 0, 0, NULL, 0 };
+        oot_warp_go(WS_AGE); return oot_warp_chain(2);
     }
     case WS_PEEK:
         atomic_store(&oot_warp_last_young, (oot_warp_call[0].answer & 1) && oot_warp_bool <= 1 ? oot_warp_bool : -1);
         oot_warp_phase = WS_IDLE; oot_warp_frames = 0;
         return NULL;
     case WS_AGE: {
+        if (!mgr || !evm) { oot_warp_end(WARP_LOADING); return NULL; }   /* the world went since the reads: the name with it */
+        if ((oot_warp_call[1].answer & 1) && oot_warp_text[0] && oot_warp_text[0][0]) {
+            /* The game itself is on its way to another area: no event runs from the end of the fade to the arrival (5 s), the
+               reserved name stays. A warp in that time can take the arrival's event away: the screen then stays white. */
+            fprintf(stderr, "[warp] warp %d: the game itself goes to %s\n", oot_warp_number, oot_warp_text[0]);
+            oot_warp_end(WARP_SCENE); return NULL;
+        }
         if (!(oot_warp_call[0].answer & 1) || oot_warp_bool > 1) { oot_warp_end(WARP_NO_AGE); return NULL; }
         atomic_store(&oot_warp_last_young, oot_warp_bool);
         const OotWarpArea *area = &oot_warp_areas[oot_warp_area_of(oot_warp_spot)];
