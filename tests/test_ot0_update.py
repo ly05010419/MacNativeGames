@@ -54,7 +54,7 @@ class Octopath(ScriptCases, unittest.TestCase):
     def tool(self, name, words):
         given = dict(word.split('=', 1) for word in words if '=' in word)
         if name == 'venv':
-            self.program(self.work / 'venv/bin/python')
+            self.environment(self.work / 'venv')
         elif name == 'extract_code':
             folder = self.after(words, '--work') / f'extracted/{self.given}'
             for file in self.script.versions.expected(self.given)['exefs_sha256']:
