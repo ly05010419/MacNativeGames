@@ -325,7 +325,7 @@ static void settings_window_res_set(int on){
  float ratio=runtime_aspect_start();
  if(ae&&*ae){double p=aspect_parse(ae);ratio=p>0?(float)p:16.0f/9;}
  else if(!(ratio>0))ratio=16.0f/9;
- int wantAuto=!(ae&&*ae)&&runtime_aspect_auto_available();
+ int wantAuto=0;   /* only the saved word: with none the game's 16:9 */
  char word[32];
  if(!(ae&&*ae)&&runtime_setting_word("graphics-aspect.txt",word,sizeof word)){
   char *end;float r=strtof(word,&end);while(*end==' '||*end=='\n'||*end=='\r'||*end=='\t')end++;

@@ -1366,8 +1366,8 @@ static void window_res_probe(void) {
 
     flip(follow, NO);
     assert(runtime_output_mode() == OUTPUT_MODE_METALFX && mfxup_output_enabled() && !switched(follow));   /* the saved pick */
-    assert(fabsf(runtime_aspect_ratio() - 16.0f / 9) < 0.01f);   /* no ratio saved: Auto (16:9 in a window) on TotK, 16:9 on BotW */
-    assert(runtime_aspect_auto() == runtime_aspect_auto_available());
+    assert(fabsf(runtime_aspect_ratio() - 16.0f / 9) < 0.01f);   /* no ratio saved: the game's 16:9, not Auto */
+    assert(!runtime_aspect_auto());
     /* With TOTK_ASPECT=21:9 set BEFORE init (g_aspect_named=1), toggling Follow-window on in a non-16:9 window overwrites
        g_aspect_wide, and toggling it back off must still restore 21:9 (immutable runtime_aspect_start()). */
     setenv("TOTK_ASPECT", "21:9", 1);

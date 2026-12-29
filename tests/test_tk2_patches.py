@@ -106,7 +106,7 @@ class Tk2Patches(unittest.TestCase):
         self.assertIn('canvas: the settings panel picks it up to 2560x1440', result.stderr)
         self.assertIn('fixed resolution (TOTK_FIXED_RES): dynamic resolution held at 100 % (1 instruction at main+0x6b8b8c)', result.stderr)
         self.assertNotIn('render resolution (TOTK_RENDER_RES)', result.stderr)
-        self.assertIn(ASPECT_LINE % 'auto', result.stderr)
+        self.assertIn(ASPECT_LINE % '16:9', result.stderr)   # Auto is a choice, never the start
         self.assertIn('Tears of the Kingdom NS2 effects page: LOD distance x1 at 12 sites, render distance x1, field of view '
                       'scaled, shadow resolution x1 (cascades and the sun\'s map), depth of field on', result.stderr)
 
@@ -160,8 +160,7 @@ class Tk2Patches(unittest.TestCase):
         self.assertNotIn('effects page:', result.stderr)
 
     def test_aspect_ratio_from_the_start(self):
-        """TOTK_ASPECT=21:9 starts on that ratio (the panel then offers it too); TOTK_ASPECT=0 starts on 16:9 instead of
-        Auto; VR holds its ratio across Auto's screen changes; a malformed TOTK_ASPECT stops the start."""
+        """TOTK_ASPECT=21:9 starts on that ratio (the panel then offers it too); TOTK_ASPECT=0 starts on 16:9; VR holds its ratio across Auto's screen changes; a malformed TOTK_ASPECT stops the start."""
         result = self.assert_passes('aspect-start', TOTK_ASPECT='21:9')
         self.assertIn(ASPECT_LINE % '2.3333 (TOTK_ASPECT)', result.stderr)
         result = self.assert_passes('aspect-zero', TOTK_ASPECT='0')

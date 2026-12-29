@@ -790,9 +790,13 @@ static void check_aspect(float want) {
 static void check_aspect_ratios(void) {
     uint8_t before[ASPECT_RATIO];
     memcpy(before, m.base + DATA_PAGE, sizeof before);
-    CHECK(runtime_aspect_auto_available() && runtime_aspect_auto(), "GAME_TOTK2 starts on Auto without TOTK_ASPECT");
+    CHECK(runtime_aspect_auto_available() && !runtime_aspect_auto(), "GAME_TOTK2 starts on 16:9, Auto only offered");
     CHECK(near(runtime_aspect_ratio(), 16.0 / 9) && runtime_aspect_now() == 0 && runtime_aspect_start() == 0,
           "aspect at the start: ratio %g, now %g, start %g", runtime_aspect_ratio(), runtime_aspect_now(), runtime_aspect_start());
+    runtime_aspect_view(1600, 1000); runtime_aspect_fullscreen(1);
+    CHECK(page_ratio() == 0 && runtime_aspect_now() == 0, "nothing picked: full screen stays 16:9, not %g", page_ratio());
+    runtime_aspect_fullscreen(0);
+    CHECK(runtime_aspect_set_auto() == 1 && runtime_aspect_auto(), "Auto picked");
     /* Auto: in a window it stays 16:9 whatever the window's shape; in full screen it takes the screen's shape (and 0 on 16:9). */
     runtime_aspect_view(1600, 1000);
     CHECK(page_ratio() == 0 && runtime_aspect_now() == 0 && near(runtime_aspect_ratio(), 16.0 / 9), "Auto in a 16:10 window must stay 16:9");
@@ -1020,14 +1024,14 @@ int main(int argc, char **argv) {
         check_canvas();
         check_aspect(0);
         CHECK(!runtime_aspect_auto() && runtime_aspect_start() == 0 && runtime_aspect_now() == 0,
-              "TOTK_ASPECT=0 starts in 16:9, not Auto: auto %d", runtime_aspect_auto());
+              "TOTK_ASPECT=0 starts in 16:9: auto %d", runtime_aspect_auto());
         runtime_aspect_view(1600, 1000); runtime_aspect_fullscreen(1);
         CHECK(page_ratio() == 0 && runtime_aspect_now() == 0, "TOTK_ASPECT=0 stays 16:9 in full screen: %g", page_ratio());
     } else if (!strcmp(mode, "aspect-vr-hold")) {
         /* VR (runtime_aspect_vr) holds the slot across Auto's screen / full-screen changes; 0 gives it back to Auto. */
         extern int runtime_aspect_vr(float a, float k);
         float vert_val = 0;
-        CHECK(runtime_aspect_auto(), "VR hold starts with Auto");
+        CHECK(runtime_aspect_set_auto() == 1 && runtime_aspect_auto(), "VR hold starts with Auto");
         CHECK(runtime_aspect_vr(0.95f, -1.1f) == 1, "runtime_aspect_vr refused");
         runtime_aspect_view(1600, 1000); runtime_aspect_fullscreen(1);
         memcpy(&vert_val, m.base + DATA_PAGE + 60, 4);

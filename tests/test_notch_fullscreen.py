@@ -92,6 +92,15 @@ int runtime_moves_available(void) { return 0; }
 int runtime_moves_locked(void) { return 0; }
 int runtime_moves_choice(void) { return 0; }
 void runtime_moves_choose(int o) { (void)o; }
+/* Auto-attach (PR #2694) is in the Nintendo Switch 2 Edition of Tears of the Kingdom only. */
+#ifdef GAME_TOTK2
+int runtime_auto_attach_available(void) { return 1; }
+#else
+int runtime_auto_attach_available(void) { return 0; }
+#endif
+int runtime_auto_attach_locked(void) { return 0; }
+int runtime_auto_attach_choice(void) { return 0; }
+void runtime_auto_attach_choose(int o) { (void)o; }
 int runtime_triggers_available(void) { return 0; }
 int runtime_triggers_locked(void) { return 0; }
 int runtime_triggers_choice(void) { return 0; }
@@ -133,6 +142,11 @@ int dm_gfx_keepalive_locked(void) { return 0; }
 int dm_gfx_keepalive(void) { return 1; }
 void dm_gfx_keepalive_set(int o) { (void)o; }
 int dm_gfx_fx_count(void) { return 0; }
+/* Breath of the Wild's finish (PR #2710): no colour filter file, the game's own edge pass. */
+void dm_gfx_lut_set(int p) { (void)p; }
+int dm_gfx_lut(void) { return 0; }
+int dm_gfx_lut_file(void) { return -1; }
+int dm_gfx_botw_fxaa_replaced(void) { return 0; }
 const char *dm_gfx_fx_id(int i) { (void)i; return ""; }
 const char *dm_gfx_fx_name(int i, int e) { (void)i; (void)e; return ""; }
 int dm_gfx_fx_available(int i) { (void)i; return 0; }
@@ -353,13 +367,13 @@ int main(int argc, char **argv) { @autoreleasepool {
     assert([rows[0].title isEqualToString:@"Overlay"]);
     assert([rows[displayCount - 1].title isEqualToString:@"Full screen around the notch"]);
 #ifdef GAME_TOTK2
-    /* Display 9 + Input 16 (with Button prompts) + User 2 + Effects 11 + Clarity 4 = 42 */
-    assert(rows.count == 42);
-    assert(count_page(rows, SETTINGS_PAGE_INPUT) == 16);
+    /* Display 9 + Input 17 (with Button prompts and Auto-attach) + User 2 + Effects 11 + Clarity 4 = 43 */
+    assert(rows.count == 43);
+    assert(count_page(rows, SETTINGS_PAGE_INPUT) == 17);
     assert(count_page(rows, SETTINGS_PAGE_CLARITY) == 4);
 #else
-    /* GAME_BOTW2: Display 9 + Input 15 (no Button prompts) + User 2 + Effects 11 = 37 */
-    assert(rows.count == 37);
+    /* GAME_BOTW2: Display 9 + Input 15 (no Button prompts) + User 2 + Effects 12 (with Colour filter) = 38 */
+    assert(rows.count == 38);
     assert(count_page(rows, SETTINGS_PAGE_INPUT) == 15);
 #endif
 
@@ -368,7 +382,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     assert(aspectRow && notchRow && notchRow.set && notchRow.get() == 0);
 #ifdef GAME_TOTK2
     assert(aspectRow.choices.count == 5 && [aspectRow.choices[0] isEqualToString:@"Auto"]);
-    assert(aspectRow.get() == SETTINGS_ASPECT_AUTO);
+    assert(aspectRow.get() == SETTINGS_ASPECT_AUTO);   /* picked above */
 #else
     assert(aspectRow.choices.count == 4 && [aspectRow.choices[0] isEqualToString:@"16:9"]);
     assert(!runtime_aspect_auto_available() && !runtime_aspect_auto());

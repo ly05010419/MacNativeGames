@@ -103,8 +103,8 @@
 /* Other picture shapes on the Mac: the settings panel (key 1, frontend.m) picks 16:9 (the game's own), 16:10, 21:9 or
    32:9, and the window takes that shape (user 2026-10-25; fitting the window's own shape was dropped then).
    TOTK_ASPECT=<w>:<h>, <w>x<h> or a ratio (2.39, 3440x1440) starts on that ratio, which the panel then also offers.
-   With ASPECT_AUTO_MAC (Tears of the Kingdom 1.2.1, 1.4.3 and Nintendo Switch 2 Edition), without TOTK_ASPECT the Mac
-   starts on Auto: the screen's shape in full screen, 16:9 in a window (runtime_aspect_fullscreen; PR #2280 by @oxyp1e).
+   With ASPECT_AUTO_MAC (Tears of the Kingdom 1.2.1, 1.4.3 and Nintendo Switch 2 Edition) the panel also offers Auto: the
+   screen's shape in full screen, 16:9 in a window (runtime_aspect_fullscreen; PR #2280 by @oxyp1e). The start stays 16:9.
    iPhone / iPad: always the screen's shape (no panel; TOTK_ASPECT=0 keeps 16:9), see the TARGET_OS_IPHONE part of
    aspect_install.
    Not a stretched picture: the camera's projection takes the other aspect ratio, so more of the world is seen at the
@@ -483,8 +483,8 @@ int runtime_aspect_vr(float a, float k) {
 #if !defined(GAME_ALC) && defined(ASPECT_AUTO_MAC)
 /* Auto on the Mac (PR #2280 by @oxyp1e): in full screen the camera takes the screen's shape, so a MacBook's 16:10 area
    below the camera housing is filled (3024x1898 or so: 1.6) and a 16:9 display stays the game's own 16:9; in a window
-   it is the game's 16:9 (the window keeps its own shape, with bars where it is not 16:9). It is the start unless
-   TOTK_ASPECT is set (TOTK_ASPECT=0: 16:9). frontend.m reports full screen (windowDidEnter/ExitFullScreen and each
+   it is the game's 16:9 (the window keeps its own shape, with bars where it is not 16:9). A choice, not the start: that
+   is 16:9 (markers that follow objects in the world are not moved yet at other ratios). frontend.m reports full screen (windowDidEnter/ExitFullScreen and each
    drawable change); the settings panel's Auto choice, saved as "auto" in graphics-aspect.txt, comes back to it. */
 void runtime_aspect_fullscreen(int on) {
 #if TARGET_OS_IPHONE
@@ -967,10 +967,9 @@ static inline void aspect_install(Module *m, const char *version, const uint64_t
     fprintf(stderr, "[totk] %s aspect ratio: the settings panel picks 16:9 / 16:10 / 21:9 / 32:9, starts at %s; %u site(s), %s, stubs +%#llx\n",
             version, start, nsite,
 #elif defined(ASPECT_AUTO_MAC)
-    const char *ae = getenv("TOTK_ASPECT");
-    atomic_store(&g_aspect_step, req > 0 ? ASPECT_STEP_WIDE : (ae && *ae) ? ASPECT_STEP_GAME : ASPECT_STEP_FIT);
+    atomic_store(&g_aspect_step, req > 0 ? ASPECT_STEP_WIDE : ASPECT_STEP_GAME);
     aspect_apply();
-    char start[48]; if (g_aspect_named) snprintf(start, sizeof start, "%.4f (TOTK_ASPECT)", g_aspect_wide); else snprintf(start, sizeof start, (ae && *ae) ? "16:9" : "auto");
+    char start[48]; if (g_aspect_named) snprintf(start, sizeof start, "%.4f (TOTK_ASPECT)", g_aspect_wide); else snprintf(start, sizeof start, "16:9");
     fprintf(stderr, "[totk] %s aspect ratio: the settings panel picks Auto / 16:9 / 16:10 / 21:9 / 32:9, starts at %s; %u site(s), %s, stubs +%#llx\n",
             version, start, nsite,
 #else
