@@ -30,11 +30,17 @@ import subprocess
 import time
 
 
+ACNH_FOLDERS = {'acnh121': 'ACNH', 'acnh301': 'ACNH-3.0.1', 'acnh303': 'ACNH-3.0.3'}
+
+
 def mods_folder(version):
     """<data>/mods/<version>: where the launcher points the game for a player's RomFS mods (runtime/romfs.c,
     TOTK_ROMFS_MODS). <data> is the game's own folder (app/launcher.m, GAME_FOLDER): BotW for Breath of the Wild's
     versions, BotW2 for Breath of the Wild NS2 (bw2), TOTK2 for the Nintendo Switch 2 Edition's (tk2; never the
-    Switch 1 app's), TOTK for the others."""
+    Switch 1 app's), TOTK for the others, and Animal Crossing's own folder for acnh121 / acnh301 / acnh303
+    (games/acnh/scripts/package_native_app.py data_folder)."""
+    if version in ACNH_FOLDERS:
+        return Path.home() / 'Library/Application Support/MacNativeGames' / ACNH_FOLDERS[version] / 'mods' / version
     game = 'BotW' if version.startswith('botw') else 'BotW2' if version == 'bw2' else 'TOTK2' if version == 'tk2' else 'TOTK'
     return Path.home() / 'Library/Application Support/MacNativeGames' / game / 'mods' / version
 
@@ -83,12 +89,17 @@ def backup_name(folder):
     return candidate
 
 
+ACNH = ('acnh121', 'acnh301', 'acnh303')
+
+
 def _manifest(py, tree, folder, app, version, check):
     """Run scripts/make_mod_manifest.py on `folder` against the app; returns the lines it printed.
 
     check=True is --check: it says what the manifest would hold and writes nothing, so a folder that would stop the game
     at start is found before the player's folder is emptied."""
-    command = [str(py), str(tree/'scripts/make_mod_manifest.py'), str(folder), '--app', str(app), '--version', version]
+    command = [str(py), str(tree/'scripts/make_mod_manifest.py'), str(folder), '--app', str(app)]
+    if version not in ACNH:              # Animal Crossing's make_mod_manifest reads the app's Info.plist version
+        command += ['--version', version]
     if check:
         command.append('--check')
     result = subprocess.run(command, cwd=tree, capture_output=True, text=True)

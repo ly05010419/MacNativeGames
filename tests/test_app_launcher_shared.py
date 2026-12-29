@@ -46,7 +46,7 @@ class Game:
 ODYSSEY = Game('odyssey', 'games/odyssey/scripts/odyssey_app_launcher.c', 'Odyssey', 'MacOS/odyssey-native', 'Odyssey',
                'Odyssey Data', frameworks=['CoreFoundation'])
 ACNH = Game('acnh', 'games/acnh/scripts/acnh_app_launcher.c', 'Animal Crossing', 'MacOS/acnh-native', 'ACNH-3.0.3',
-            'Animal Crossing Data', defines=['ACNH_DATA_FOLDER="ACNH-3.0.3"'])
+            'Animal Crossing Data', defines=['ACNH_DATA_FOLDER="ACNH-3.0.3"', 'ACNH_MODS_VERSION="acnh303"'])
 EOW = Game('eow', 'games/eow/app/launcher.c', 'Echoes of Wisdom', 'Resources/game/build/eow-native', 'EoW', None,
            frameworks=['CoreFoundation'], extra=['Resources/game/romfs/runtime-index.bin'])
 
@@ -323,6 +323,7 @@ class AnimalCrossingLauncher(Common, Moves, Check, LauncherCase):
         self.assertEqual(env['ACNH_FPS_ASSETS'], str(game / 'fps60'))
         self.assertNotIn('ACNH_FPS120_ASSETS', env)
         self.assertEqual((env['DM_PRESENT_HZ'], env['TOTK_UNCAPPED'], env['TOTK_GPU_MIDCLEAR']), ('60', '0', '1'))
+        self.assertEqual(env['TOTK_ROMFS_MODS'], str(self.data / 'mods/acnh303'))
         self.assertNotIn('TOTK_LOCALE', env)   # runtime/services.c reads the Mac's language itself
 
     def test_a_given_controls_file_is_replaced(self):

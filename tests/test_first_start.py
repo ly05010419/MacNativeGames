@@ -44,7 +44,7 @@ WORK = '<work>'   # in the paths below: the work folder, which three of the game
 #: keys of Info.plist, and how it is compiled when not by the game's Makefile ($(OUT)/launcher).
 LAUNCHERS = {
     'acnh': dict(name='Animal Crossing', program='MacOS/acnh-native', source='scripts/acnh_app_launcher.c',
-                 defines=['ACNH_DATA_FOLDER="ACNH-3.0.3"']),
+                 defines=['ACNH_DATA_FOLDER="ACNH-3.0.3"', 'ACNH_MODS_VERSION="acnh303"']),
     'alc': dict(name='Astral Chain', program='Resources/work/build/alc-native',
                 needs=['Resources/work/rewritten/v101/main.patched.bin']),
     'by3': dict(name='Bayonetta 3', program=f'{WORK}/build/by3-native', info={'BY3WorkFolder': WORK}),
