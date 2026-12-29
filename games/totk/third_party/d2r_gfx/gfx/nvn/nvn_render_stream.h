@@ -39,7 +39,7 @@ static _Atomic uint64_t g_rs_spin_flag;   // "flag rs_spin_us <µs>": set while 
 static uint64_t rs_spin_ns(void) {
     uint64_t f = atomic_load_explicit(&g_rs_spin_flag, memory_order_relaxed); if (f) return f;
     static uint64_t v;
-#if defined(GAME_OOT) || defined(GAME_BOTW) || !defined(GAME_NS2)   /* !GAME_NS2 and not Breath of the Wild: Tears of the Kingdom */
+#if defined(GAME_OOT) || defined(GAME_BOTW) || defined(GAME_BOTW2) || defined(GAME_TOTK2) || !defined(GAME_NS2)   /* !GAME_NS2 and not Breath of the Wild: Tears of the Kingdom */
     /* Ocarina (2026-11-08): 200 us kept B on a P-core 77% of the frame; 20 us -> 48%, fps unchanged (cp1 52.4 vs j22 52.6).
        Breath of the Wild 1.9.0 (2026-11-14, M4 Max, Kakariko standing still, about 105 fps, no frame interpolation): B in
        this wait 62% -> 51% of its samples, package CPU power about 10.7 -> 10.3 W (powermetrics), frame p50 9.5 -> 9.25 ms. */
@@ -47,12 +47,20 @@ static uint64_t rs_spin_ns(void) {
     /* Ocarina, 2026-11-24 (M6, field, 1080p, about 99 fps, 20 s each at one place, "flag rs_spin_us"): 20 us 326-327 % CPU
        of the process, 5 us 308 % at the same fps (99.2 against 98.6-100.1), 1 us 293 % but 97.4 fps. */
     enum { RS_SPIN_DEFAULT_US = 5 };
-#elif defined(GAME_BOTW190) && !TARGET_OS_IPHONE
+#elif (defined(GAME_BOTW190) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
     /* Breath of the Wild 1.9.0 on the Mac, Kakariko at night, "flag rs_spin_us" 20 / 5 switched in ABBA pairs inside one run
        (Link standing still, frame step pinned): 1080p (about 100 fps) frame p50 -0.11 +- 0.07 ms and p95 -0.25 +- 0.11 ms
        over 8 pairs (95 % intervals), GPU time unchanged; 3840x2160 (GPU-bound, about 45 fps) frame unchanged, process CPU
        about -2 points, the same in separate runs of the recorded Kakariko route (two each way, TOTK_RS_SPIN_US=5 or not).
+       Breath of the Wild NS2 (GAME_BOTW2) on Mac mini M4: -1.73% p50 and -1.03 ms/frame CPU at 5 us vs 20 us.
        Not measured on 1.6.0 (20 us there) nor on an iPhone or iPad (the render stream is off there by default). */
+    enum { RS_SPIN_DEFAULT_US = 5 };
+#elif defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+    /* Tears of the Kingdom NS2 Edition on the Mac (Apple M4, 2048x1152 unlocked visible, 8x30 s ABBABAAB,
+       TOTK_RS_SPIN_US=5 vs 20, n = 10,504 / 10,324 frames): Time Profiler had rs_worker spinning empty at 9.83 % of
+       process CPU (62.1 % of the encode thread); 5 us lowered process CPU 316.6 -> 312.8 % (-3.8 points, proc_cpu_ms
+       38.17 -> 37.85 ms) with frame p50 (11.841 -> 11.872 ms, +0.26 %), p95 (13.290 -> 13.260 ms, -0.23 %) and GPU
+       p50 (-0.32 %) unchanged. Switch 1 1.4.3 and iOS keep 20 us (the render stream is off on iOS by default). */
     enum { RS_SPIN_DEFAULT_US = 5 };
 #else
     /* Tears of the Kingdom 1.4.3 (2026-11-24, M6, field at the save, about 1,910 draws a frame, 15 s each at one place,
@@ -199,16 +207,38 @@ static void rs_sync(void) {
     if (!g_rs_created) return;
     if (g_rs_active) MDIE("render stream: sync inside a streamed pass");
     rs_publish();
-    uint64_t t0 = rs_now(), produced = g_rs_fifo.produced, done;
-    nvn_encode_wait wait = {.looked = t0}; int said = 0;
-    while ((done = atomic_load_explicit(&g_rs_fifo.consumed, memory_order_acquire)) != produced) {
+    uint64_t produced = g_rs_fifo.produced;
+    uint64_t done = atomic_load_explicit(&g_rs_fifo.consumed, memory_order_acquire);
+    if (done == produced) {
+        g_rs_syncs++;
+        if (totk_tl_on()) totk_tl(TL_RS_JOIN, 0, g_rs_syncs);
+        return;
+    }
+    uint64_t t0 = rs_now();
+    nvn_encode_wait wait = {.consumed = done, .looked = t0}; int said = 0;
+    while (done != produced) {
         __builtin_arm_wfe();
+        done = atomic_load_explicit(&g_rs_fifo.consumed, memory_order_acquire);
+        if (done == produced) break;
+        /* Progress needs no clock. Start timing the new packet on its first unchanged wake. */
+        if (done != wait.consumed) {
+            wait = (nvn_encode_wait){.consumed = done};
+            continue;
+        }
+        if (!wait.looked) { wait.looked = rs_now(); continue; }
         uint64_t still = nvn_encode_wait_look(&wait, done, rs_now());
         if (still < NVN_ENCODE_SLOW_NS) continue;
+        /* B may have advanced while A was descheduled after sampling done. */
+        done = atomic_load_explicit(&g_rs_fifo.consumed, memory_order_acquire);
+        if (done != wait.consumed) {
+            wait = (nvn_encode_wait){.consumed = done};
+            continue;
+        }
         uint64_t op = nvn_encode_fifo_at(&g_rs_fifo, done);
         const char *at = op == RS_BEGIN ? "opening a pass" : op == RS_END ? "closing a pass" : "inside a pass";
         if (!said++) MLOG("[nvn] 编码线程 2 s 没有处理完一个包，继续等 | the encode stage has been %s (packet %llu) for 2 s; waiting", at, (unsigned long long)op);
-        if (still > NVN_ENCODE_STUCK_NS) MDIE("render stream: the encode stage has been %s (packet %llu) for 30 s", at, (unsigned long long)op);
+        if (still > NVN_ENCODE_STUCK_NS)
+            MDIE("render stream: the encode stage has been %s (packet %llu) for 30 s", at, (unsigned long long)op);
     }
     uint64_t dt = rs_now() - t0; g_rs_syncs++; g_rs_sync_ns += dt; if (dt > g_rs_sync_max_ns) g_rs_sync_max_ns = dt;
     if (totk_tl_on()) totk_tl(TL_RS_JOIN, dt, g_rs_syncs);

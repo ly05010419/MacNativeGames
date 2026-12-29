@@ -1,4 +1,7 @@
 """The ERROR line of a failed step says why it failed (tools/failure_reason.py; the site's reports 1745, 1760, 1772)."""
+import contextlib
+import importlib.util
+import io
 from pathlib import Path
 import re
 import subprocess
@@ -10,7 +13,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 import build_app  # noqa: E402
 from tools.builder_jobs.build_job import _FULL_OUTPUT  # noqa: E402
-from tools.failure_reason import LONGEST, failure_reason, macos_refused  # noqa: E402
+from tools.failure_reason import LONGEST, failure_reason, last_lines, macos_refused  # noqa: E402
 from tools.port_app import adapter  # noqa: E402
 
 STOPS = 'raise ValueError("not enough disk space: need 24.4 GiB plus reserve")'
@@ -67,6 +70,30 @@ class Steps(unittest.TestCase):
             line = str(stopped.exception).splitlines()[0]
             self.assertEqual(_FULL_OUTPUT.search(line)[1], str(log))   # MNG Launcher still finds the log
             return line
+
+    def test_a_damaged_game_file_is_said(self):
+        """Reports 2060 and 2061: "merging the RomFS failed (its output is above)", and above only a block number."""
+        said = failure_reason(['ValueError: IVFC level 5 block 37673 failed'])
+        for words in ('block 37673', 'damaged', 'dump both again', '重新导出'):
+            self.assertIn(words, said)
+        self.assertNotIn('damaged', failure_reason(['ValueError: corrupt ExeFS']))
+
+    def test_a_log_that_is_gone_does_not_hide_the_failure(self):   # report 2050, a Kirby update on an external disk
+        self.assertIn('disk', failure_reason(last_lines(Path('/nowhere/step.log'), 12)))
+        spec = importlib.util.spec_from_file_location('build_kirby_reason', REPO / 'games/kirby/scripts/build_kirby.py')
+        kirby = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(kirby)
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / 'logs/step.log'
+            with self.assertRaisesRegex(kirby.BuildError, r'failed \(exit 3\).*disk'):
+                kirby.run(['/bin/sh', '-c', f'rm -r "{log.parent}"; exit 3'], log)
+
+    def test_a_step_shown_as_it_runs_says_why_too(self):
+        with contextlib.redirect_stdout(io.StringIO()) as shown, self.assertRaisesRegex(ValueError, 'need 24.4 GiB'):
+            adapter.run_shown([sys.executable, '-c', STOPS], 'step')
+        self.assertIn('24.4', shown.getvalue())
+        for name in ('mk8dx', 'p5r'):
+            self.assertIn('adapter.run_shown(', (REPO / f'games/{name}/scripts/build_{name}.py').read_text())
 
     def test_build_app(self):
         self.assertIn('need 24.4 GiB', self.first_line(build_app.run))

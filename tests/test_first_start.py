@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -43,7 +44,7 @@ WORK = '<work>'   # in the paths below: the work folder, which three of the game
 #: keys of Info.plist, and how it is compiled when not by the game's Makefile ($(OUT)/launcher).
 LAUNCHERS = {
     'acnh': dict(name='Animal Crossing', program='MacOS/acnh-native', source='scripts/acnh_app_launcher.c',
-                 defines=['ACNH_DATA_FOLDER="ACNH-3.0.3"']),
+                 defines=['ACNH_DATA_FOLDER="ACNH-3.0.3"', 'ACNH_MODS_VERSION="acnh303"']),
     'alc': dict(name='Astral Chain', program='Resources/work/build/alc-native',
                 needs=['Resources/work/rewritten/v101/main.patched.bin']),
     'by3': dict(name='Bayonetta 3', program=f'{WORK}/build/by3-native', info={'BY3WorkFolder': WORK}),
@@ -343,6 +344,24 @@ class CheckInstalled(unittest.TestCase):
             build_app.check_installed(app, self.root, [])
         self.assertEqual(self.asked(), ['--check', '--check'])
         self.assertIn('ended by SIGKILL', ' '.join(str(c.args[0]) for c in said.call_args_list if c.args))
+
+    def test_what_macos_wrote_about_it_is_said(self):
+        """Report 2091: "ended by SIGKILL, twice", and no word of why."""
+        app, reports = answering(self.root / 'refused.app', 'kill -KILL $$'), self.root / 'reports'
+        reports.mkdir()
+        name = first_start.plistlib.loads((app / 'Contents/Info.plist').read_bytes())['CFBundleExecutable']
+        body = '{"app_name":"x"}\n{"termination": {"namespace": "CODESIGNING", "indicator": "Invalid Page"}}'
+        old = reports / f'{name}-old.ips'
+        old.write_text(body.replace('Invalid Page', 'of an earlier start'))
+        os.utime(old, (1, 1))
+        (reports / f'{name}-a-half.ips').write_text('{"app_name"')
+        with mock.patch('builtins.print'), mock.patch.object(first_start, 'REPORTS', reports), \
+                mock.patch.object(first_start, 'REPORT_WAIT_S', 0.3):
+            self.assertRegex(first_start.ask_launcher(app), 'ended by SIGKILL, twice$')
+            os.utime(reports / f'{name}-a-half.ips', (time.time() + 60,) * 2)
+            (reports / f'{name}-new.ips').write_text(body)
+            os.utime(reports / f'{name}-new.ips', (time.time() + 60,) * 2)   # written after the check began
+            self.assertRegex(first_start.ask_launcher(app), 'SIGKILL, twice, macOS: CODESIGNING, Invalid Page$')
 
     def test_an_app_whose_check_is_ended_twice_stops_the_build(self):
         app = answering(self.root / 'ended.app', 'kill -KILL $$')

@@ -184,9 +184,7 @@ void botw_t2b_note(const void *c, const void *tex, const void *mb, uint64_t mo, 
 #define BOTW_T2B_NOTE(c, t, mb, mo, n) botw_t2b_note((c), (__bridge const void *)(t), (mb), (mo), (n));
 /* A GPU copy into pool memory is newer than an earlier GPU rendering of a texture over the same bytes: that rendering's
    write-back record (wb_note, written back at nvnMemoryPoolInvalidateMappedRange) is dropped, else it overwrote the copy
-   (the black save thumbnail, botw.md; end of nvn_mtl.m). */
-void botw_gpu_copy_supersedes(const void *mb, uint64_t mo, size_t n);
-#define BOTW_GPU_COPY_SUPERSEDES(mb, mo, n) botw_gpu_copy_supersedes((mb), (mo), (n));
+   (the black save thumbnail, botw.md; end of nvn_mtl.m). Shared by GAME_BOTW and GAME_BOTW2 below. */
 void botw_serial_note(uint64_t serial, const char *what);
 #define BOTW_SERIAL_NOTE(k, what) botw_serial_note((k), (what));
 #define BOTW_TILELOG_NOTE(t) if (tilelog_match(t)) botw_serial_note((t)->serial, NULL);
@@ -208,6 +206,7 @@ void botw_mfx_scene_ready(void);   /* the upscale draw happened (or MetalFX repl
    (2026-10-23). 1.9.0 found bd7ffdd4 by its 1600x900 source and 1920x1080 target on the Kakariko route. */
 #define BOTW_MFXUP_KEY "bd7ffdd435c6c3bc997653d5fb9a0cc7f2f411dd51ce88c3cafe6574c8624908-"
 #define BOTW_MFXUP_DOCK_KEY(fs) int botw_ = !strncmp((fs)->key, BOTW_MFXUP_KEY, 65); if (botw_) botw_mfx_scene_ready();
+#define BOTW_MFXUP_DOCK_MARK(fs) if (!strncmp((fs)->key, BOTW_MFXUP_KEY, 65)) botw_mfx_scene_ready();
 #define BOTW_AND_NOT_DOCK && !botw_
 #define BOTW_MFXUP_DOCK_REGION(cw, ch, src) if (botw_ && !why) { (cw) = (src).width; (ch) = (src).height; }
 /* Breath of the Wild's upscale draw writes RGB only (mask 0x7): the canvas keeps its cleared alpha, which nothing reads
@@ -241,10 +240,15 @@ int botw_uw_scene_picture(void);   /* end of nvn_mtl.m */
    into a shared stage buffer at its end (botw_wb_stage_encode); the invalidate waits only for the fences of the listed
    renderings and swizzles a staged texture from its stage. fence: the submission that rendered it last; stage_fence:
    the submission whose end copied it into stage. */
-#define BOTW_WB_ENT_FIELDS uint64_t fence; void *stage; uint64_t stage_fence; uint64_t late_fence;
+#define BOTW_WB_SKIP_INLINE 4
+typedef struct { size_t lo, hi; } botw_wb_skip;
+typedef struct { botw_wb_skip inline_s[BOTW_WB_SKIP_INLINE]; botw_wb_skip *heap_s; int n, cap; } botw_skip_list;
+void botw_wb_skip_reset(botw_skip_list *sl);
+#define BOTW_WB_ENT_FIELDS uint64_t fence; void *stage; uint64_t stage_fence; uint64_t late_fence; uint64_t late_pending; uint64_t render_id; botw_skip_list skips;
 void botw_wb_sub_note(uint64_t serial);
-#define BOTW_WB_NOTED(e, k) (e)->fence = g_fence + 1; botw_wb_sub_note(k); (e)->late_fence = botw_late_note(&(e)->t, (e)->obj, (e)->stamp, (e)->fence); botw_render_note(&(e)->t, (e)->obj, (e)->stamp);
-#define BOTW_WB_STAGE_FREE(e) if ((e)->stage) { defer_obj_release((__bridge id)(e)->stage); CFRelease((e)->stage); } if (!((e)->late_fence && (e)->late_fence == (e)->fence)) botw_render_gone((e)->t.mem, (e)->obj);
+#define BOTW_WB_NOTED(e, k) (e)->fence = __atomic_load_n(&g_fence, __ATOMIC_RELAXED) + 1; botw_wb_skip_reset(&(e)->skips); (e)->late_fence = 0; (e)->render_id = botw_render_note(&(e)->t, (e)->obj, (e)->stamp, (e)->pools); (e)->late_pending = botw_late_note(&(e)->t, (e)->obj, (e)->stamp, (e)->pools, (e)->fence, (e)->render_id); botw_wb_sub_note(k);
+#define BOTW_WB_STAGE_FREE_AT(e, rf) if ((e)->stage) { defer_obj_at((__bridge id)(e)->stage, 0, (rf)); CFRelease((e)->stage); } botw_wb_skip_reset(&(e)->skips); if (!((e)->late_fence && (e)->late_fence == (e)->fence)) botw_render_gone((e)->t.mem, (e)->pools, (e)->render_id);
+#define BOTW_WB_STAGE_FREE(e) BOTW_WB_STAGE_FREE_AT(e, ((e)->stage_fence > (e)->fence ? (e)->stage_fence : (e)->fence ? (e)->fence : __atomic_load_n(&g_fence, __ATOMIC_ACQUIRE) + 1))
 void botw_wb_stage_encode(void);
 #define BOTW_WB_STAGE() botw_wb_stage_encode();
 /* Only a read-back blit (an entry not staged after its last rendering, wb_tex_back) needs the uploads finished: it runs
@@ -252,7 +256,8 @@ void botw_wb_stage_encode(void);
    does not wait for them: the uploads the replay of the next frame keeps committing sit behind this frame's GPU work, and
    the 1 ms polls held the game's main thread there for about a quarter of its time (1.6.0, Hebra, 2026-10-27). */
 #define WB_STAGED(e) ((e)->stage && (e)->stage_fence >= (e)->fence)
-#define WB_LATE_FENCE(e) (e)->late_fence   /* lands on completion (botw_late_commit): not staged */
+#define WB_LATE_FENCE(e) (e)->late_fence   /* armed in botw_late_commit after buffer/job/callback are ready */
+#define WB_LATE_PENDING(e) ((e)->late_pending && (e)->late_pending == (e)->fence)
 #define BOTW_WB_IS_STAGED(e) WB_STAGED(e)   /* TOTK_TIMELINE wb_out: a list with a read-back blit */
 #define WB_WAIT_GPU(list, nl) { uint64_t need_ = 0; int blit_ = 0; for (int i_ = 0; i_ < (nl); i_++) { if ((list)[i_]->fence > need_) need_ = (list)[i_]->fence; \
         if ((list)[i_]->stage_fence > need_) need_ = (list)[i_]->stage_fence; blit_ |= !WB_STAGED((list)[i_]); } if (need_) mtl_wait(need_, UINT64_MAX); \
@@ -264,40 +269,34 @@ int botw_wb_from_stage(void *e);   /* 1 written back from the stage, 0 failed, W
 /* BOTW (nvn_mtl.m, after a re-upload): the range that tracked the texture can be gone by now (a neighbour pool destroyed,
    nvn_dirty.c); its protect then did nothing, and a kept "tracked" would let the replay's shortcut call it clean next time */
 #define BOTW_REUP_TRACKED(pk, t) (pk)->tracked = nvn_dirty_tracked((t)->mem, (t)->L.size);
-/* Water colours (end of nvn_mtl.m): tiny GPU renders the CPU reads without an invalidate are written into their memory
-   when the submission that rendered them completes. */
-void botw_tiny_note(const void *t, const void *o);
-#define BOTW_TINY_NOTE(t, o) botw_tiny_note((t), (__bridge const void *)(o));
-void botw_tiny_commit(void);
-/* Grass masks (end of nvn_mtl.m): a target the flush has waited for in many frames is written into its memory when its
-   submission completes, and the flush no longer waits for it. late_fence: the submission whose end copies it out. */
-uint64_t botw_late_note(const tex_t *t, void *obj, uint64_t stamp, uint64_t fence);
-void botw_late_commit(void);
-int botw_late_filter(void **list, int nl);
-void botw_late_drop(uintptr_t lo, uintptr_t hi);
-void botw_late_copy_drop(uintptr_t lo, uintptr_t hi);   /* a GPU copy into the memory (botw_gpu_copy_supersedes) */
-#define BOTW_TINY_COMMIT() botw_tiny_commit(); botw_late_commit();
-#define BOTW_LATE_FILTER(list, nl) (nl) = botw_late_filter((void **)(list), (nl));
-#define BOTW_LATE_DROP(lo, hi) botw_late_drop((lo), (hi));
-/* Sinking legs (end of nvn_mtl.m): a write-back puts a GPU rendering into memory that other texture objects sample from
-   copies uploaded earlier; their next use uploads the memory again, as their descriptors would read it on hardware. */
-void botw_wb_landed(const void *mem);
-uint64_t botw_wb_gen(void);
-int botw_wb_newer(const void *mem, uint64_t gen);
-#define BOTW_PKG_FIELDS uint64_t wb_gen;
-#define BOTW_WB_LANDED(t) botw_wb_landed((t)->mem);
-#define BOTW_PKG_WB_SEEN(pk) (pk)->wb_gen = botw_wb_gen();
-#define BOTW_PKG_WB_TAKE() uint64_t wbg_ = botw_wb_gen();
-#define BOTW_PKG_WB_SET(pk) (pk)->wb_gen = wbg_;
-#define BOTW_PKG_WB_STALE(pk, t, clean) if (clean && botw_wb_newer((t)->mem, (pk)->wb_gen)) clean = 0;
-/* ... and while a GPU rendering of the same memory and layout waits for its write-back (the CPU has not written there
-   since), a sampled copy reads that rendering, as its descriptor would on hardware. */
-void botw_render_note(const tex_t *t, void *obj, uint64_t stamp);
-void *botw_render_alias(const tex_t *t, const void *own);   /* the pending rendering's MTLTexture (not retained: its record holds it) or NULL */
-void botw_render_gone(const void *mem, const void *obj);   /* its write-back record was freed */
-extern _Thread_local int botw_bra_attach;   /* tex_mtl for a render target: its own copy, never the alias */
-#define BOTW_ATTACH_TEX_U(t) ((__bridge id<MTLTexture>)({ botw_bra_attach = 1; void *r_ = tex_mtl_p(t); botw_bra_attach = 0; r_; }))
-#define BOTW_PKG_RENDER_ALIAS(pk, t) if (pk && pk->tex && !pk->owned && !botw_bra_attach) { void *a_ = botw_render_alias(t, (__bridge const void *)pk->tex); if (a_) return a_; }
+#else
+#ifdef GAME_BOTW2
+/* Breath of the Wild NS2 (GAME_BOTW2): the same scene / UI boundary and camera layout as 1.9.0. Its canvas is
+   RG11B10Float in SDR (RGB10A2Unorm in carried / HDR paths), its Ampere FXAA / upscale draw is a2047493
+   (agl_technique_pfx.sharcb|bahs|2005, RGB-only mask 0x7), its compose draw is 8df2e4b9 (SDR) / e1031201 (native HDR),
+   and its camera block (gsys_context) is vertex uniform 0, 2336 bytes (same 2320-byte shader block layout as 1.9.0). */
+#define MFX_CANVAS_FMT_OK(f) (pf_is_float(f) || (f) == MTLPixelFormatRGB10A2Unorm)
+void botw_mfx_scene_ready(void);
+int botw_mfx_ui_draw(void *prog);
+void botw_mfx_frame_reset(void);
+void botw_mfx_no_ui_scene(void);
+#define BOTW_MFXUP_KEY "a2047493adbd566afca670cd8305c2a6bf52cec94c96cf258aeac267c21fcd5d-"
+#define BOTW_MFXUP_DOCK_KEY(fs) int botw_ = !strncmp((fs)->key, BOTW_MFXUP_KEY, 65);
+#define BOTW_MFXUP_DOCK_MARK(fs) if (!strncmp((fs)->key, BOTW_MFXUP_KEY, 65)) botw_mfx_scene_ready();
+#define BOTW_AND_NOT_DOCK && !botw_
+#define BOTW_MFXUP_DOCK_REGION(cw, ch, src) if (botw_ && !why) { (cw) = (src).width; (ch) = (src).height; }
+#define BOTW_MFXUP_MASK_BAD (botw_ ? (S.chmask.mask & 0x7) != 0x7 : (S.chmask.mask & 0xf) != 0xf)
+#define MFX_UI_DRAW(pr) botw_mfx_ui_draw((__bridge void *)(pr))
+#define BOTW_MFX_FRAME_RESET() botw_mfx_frame_reset();
+#define BOTW_MFX_NO_UI_SCENE() botw_mfx_no_ui_scene();
+#define MFX_CAM_SLOT 0
+#define MFX_CAM_SIZE 2336
+/* Breath of the Wild's Nintendo Switch 2 Edition: the rule of the versions above. Its canvas (2560x1440, R11G11B10) holds
+   the finished scene and the menus' blurred picture as full-screen triangles and nothing else but the UI's 6-index quads
+   (2026-12-16, every draw of a frame in the world, the pouch and the map). */
+#define UW_UI_BEGINS(pr) 1
+int botw_uw_scene_picture(void);   /* end of nvn_mtl.m */
+#define UW_NOT_UI_DRAW(vs, dw, di) ((dw ? dw->count : di ? di->count : 0) != 6 || botw_uw_scene_picture())
 #else
 #define MFX_CANVAS_FMT_OK(f) pf_is_float(f)
 #ifdef GAME_OOT
@@ -311,17 +310,8 @@ extern _Thread_local int botw_bra_attach;   /* tex_mtl for a render target: its 
 #else
 #define MFX_UI_DRAW(pr) mfx_ui_vs(pr->sh[0]->key)
 #endif
-#ifdef GAME_BOTW2
-/* Breath of the Wild's Nintendo Switch 2 Edition: the rule of the versions above. Its canvas (2560x1440, R11G11B10) holds
-   the finished scene and the menus' blurred picture as full-screen triangles and nothing else but the UI's 6-index quads
-   (2026-12-16, every draw of a frame in the world, the pouch and the map). */
-#define UW_UI_BEGINS(pr) 1
-int botw_uw_scene_picture(void);   /* end of nvn_mtl.m */
-#define UW_NOT_UI_DRAW(vs, dw, di) ((dw ? dw->count : di ? di->count : 0) != 6 || botw_uw_scene_picture())
-#else
 #define UW_UI_BEGINS(pr) mfx_ui_vs(pr->sh[0]->key)
 #define UW_NOT_UI_DRAW(vs, dw, di) !uw_ui_vs(vs) || (dw ? dw->count : di ? di->count : 0) != 6
-#endif
 #define BOTW_MFX_FRAME_RESET()
 #ifdef GAME_OOT
 void oot_mfx_no_ui_scene(void);   /* as Breath of the Wild's botw_mfx_no_ui_scene (end of nvn_mtl.m) */
@@ -337,10 +327,11 @@ void oot_mfx_no_ui_scene(void);   /* as Breath of the Wild's botw_mfx_no_ui_scen
 #endif
 #define BOTW_MFXUP_MASK_BAD (S.chmask.mask & 0xf) != 0xf
 #define BOTW_MFXUP_DOCK_KEY(fs)
+#define BOTW_MFXUP_DOCK_MARK(fs)
 #define BOTW_AND_NOT_DOCK
 #define BOTW_MFXUP_DOCK_REGION(cw, ch, src)
+#endif
 #define BOTW_T2B_NOTE(c, t, mb, mo, n)
-#define BOTW_GPU_COPY_SUPERSEDES(mb, mo, n)
 #define BOTW_SERIAL_NOTE(k, what)
 #define BOTW_TILELOG_NOTE(t)
 #define BOTW_TEX_FOLLOW(t)
@@ -355,14 +346,35 @@ void oot_mfx_no_ui_scene(void);   /* as Breath of the Wild's botw_mfx_no_ui_scen
    Kingdom's Nintendo Switch 2 Edition reads two 1x1 renderings after each nvnSyncWait while its render thread replays
    the next frame: the blit and the 1 ms upload polls held its main thread 3.3 ms inside the replay section, its present
    waited as long, and every other frame took 15 ms (ns2-tl-2, 2026-12-10). TOTK_WB_STAGE=0 turns the copies off. */
+#ifdef GAME_BOTW2
+/* Breath of the Wild NS2 Edition shares Switch 1's grass-mask late write-back, tiny completion write-back,
+   and pending-render aliasing (ser=11476 512x512 RGBA8 plus tiny 1x1/3x3/8x8 targets). */
+#define BOTW_WB_SKIP_INLINE 4
+typedef struct { size_t lo, hi; } botw_wb_skip;
+typedef struct { botw_wb_skip inline_s[BOTW_WB_SKIP_INLINE]; botw_wb_skip *heap_s; int n, cap; } botw_skip_list;
+void botw_wb_skip_reset(botw_skip_list *sl);
+#define BOTW_WB_ENT_FIELDS uint64_t fence; void *stage; uint64_t stage_fence; uint64_t late_fence; uint64_t late_pending; uint64_t render_id; botw_skip_list skips;
+void botw_wb_sub_note(uint64_t serial);
+#define BOTW_WB_NOTED(e, k) (e)->fence = __atomic_load_n(&g_fence, __ATOMIC_RELAXED) + 1; botw_wb_skip_reset(&(e)->skips); (e)->late_fence = 0; (e)->render_id = botw_render_note(&(e)->t, (e)->obj, (e)->stamp, (e)->pools); (e)->late_pending = botw_late_note(&(e)->t, (e)->obj, (e)->stamp, (e)->pools, (e)->fence, (e)->render_id); botw_wb_sub_note(k);
+#define BOTW_WB_STAGE_FREE_AT(e, rf) if ((e)->stage) { defer_obj_at((__bridge id)(e)->stage, 0, (rf)); CFRelease((e)->stage); } botw_wb_skip_reset(&(e)->skips); if (!((e)->late_fence && (e)->late_fence == (e)->fence)) botw_render_gone((e)->t.mem, (e)->pools, (e)->render_id);
+#define BOTW_WB_STAGE_FREE(e) BOTW_WB_STAGE_FREE_AT(e, ((e)->stage_fence > (e)->fence ? (e)->stage_fence : (e)->fence ? (e)->fence : __atomic_load_n(&g_fence, __ATOMIC_ACQUIRE) + 1))
+void botw_wb_stage_encode(void);
+#define BOTW_WB_STAGE() botw_wb_stage_encode();
+#define WB_STAGED(e) ((e)->stage && (e)->stage_fence >= (e)->fence)
+#define WB_LATE_FENCE(e) (e)->late_fence   /* armed in botw_late_commit after buffer/job/callback are ready */
+#define WB_LATE_PENDING(e) ((e)->late_pending && (e)->late_pending == (e)->fence)
+#else
 #define BOTW_WB_ENT_FIELDS uint64_t fence; void *stage; uint64_t stage_fence;
 void botw_wb_sub_note(uint64_t serial);
-#define BOTW_WB_NOTED(e, k) (e)->fence = g_fence + 1; botw_wb_sub_note(k);
+#define BOTW_WB_NOTED(e, k) (e)->fence = __atomic_load_n(&g_fence, __ATOMIC_RELAXED) + 1; botw_wb_sub_note(k);
+#define BOTW_WB_STAGE_FREE_AT(e, rf) if ((e)->stage) { defer_obj_at((__bridge id)(e)->stage, 0, (rf)); CFRelease((e)->stage); }
 #define BOTW_WB_STAGE_FREE(e) if ((e)->stage) { defer_obj_release((__bridge id)(e)->stage); CFRelease((e)->stage); }
 void botw_wb_stage_encode(void);
 #define BOTW_WB_STAGE() botw_wb_stage_encode();
 #define WB_STAGED(e) ((e)->stage && (e)->stage_fence >= (e)->fence)
 #define WB_LATE_FENCE(e) 0   /* Breath of the Wild's renderings that land on completion (botw_late_commit) */
+#define WB_LATE_PENDING(e) 0
+#endif
 int totk_wb_fence_on(void);
 int botw_wb_staged_skip_on(void);   /* TOTK_WB_STAGED_NOWAIT=0 waits for the uploads also for staged lists */
 /* TOTK_WB_FENCE=0 waits for all submitted GPU work, as before. Otherwise a write-back waits only for the submissions that
@@ -385,7 +397,9 @@ int splr_wb_from_stage(void *entry);
 #undef BOTW_WB_ENT_FIELDS
 #define BOTW_WB_ENT_FIELDS uint64_t fence; void *stage; uint64_t stage_fence;
 #undef BOTW_WB_NOTED
-#define BOTW_WB_NOTED(e, k) (e)->fence = g_fence + 1; splr_wb_sub_note(k);
+#define BOTW_WB_NOTED(e, k) (e)->fence = __atomic_load_n(&g_fence, __ATOMIC_RELAXED) + 1; splr_wb_sub_note(k);
+#undef BOTW_WB_STAGE_FREE_AT
+#define BOTW_WB_STAGE_FREE_AT(e, rf) if ((e)->stage) { defer_obj_at((__bridge id)(e)->stage, 0, (rf)); CFRelease((e)->stage); }
 #undef BOTW_WB_STAGE_FREE
 #define BOTW_WB_STAGE_FREE(e) if ((e)->stage) { defer_obj_release((__bridge id)(e)->stage); CFRelease((e)->stage); }
 #undef BOTW_WB_STAGE
@@ -400,10 +414,6 @@ int splr_wb_from_stage(void *entry);
 #undef BOTW_WB_FROM_STAGE
 #define BOTW_WB_FROM_STAGE(e, ok, layers) { int s_ = splr_wb_from_stage(e); if (s_ != -1) { (ok) = s_; (layers) = 0; } }
 #endif
-#define BOTW_TINY_NOTE(t, o)
-#define BOTW_TINY_COMMIT()
-#define BOTW_LATE_FILTER(list, nl)
-#define BOTW_LATE_DROP(lo, hi)
 #define UNCAPPED_INTERVAL_FROM_ENV(e) e && atoi(e)
 #if defined(GAME_OOT) || defined(GAME_SPLR)
 void botw_ashot_poll(const void *t, long cur);   /* OOT (2026-11-09): "ashot" / "ashotn" background screenshots at the real frame rate (flicker measurements) */
@@ -416,7 +426,68 @@ void botw_ashot_poll(const void *t, long cur);   /* OOT (2026-11-09): "ashot" / 
 #else
 #define BOTW_REUP_TRACKED(pk, t)
 #endif
+#endif
+/* Breath of the Wild (Switch 1 and Switch 2 Edition): GPU copy superseding, tiny completion write-back,
+   grass-mask late write-back, and pending-rendering / landed-writeback sampled-copy coherence. */
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
+void botw_gpu_copy_supersedes(const void *mb, uint64_t mo, size_t n);
+void botw_gpu_copy_supersedes_strided(const void *mb, uint64_t mo, size_t packed_row, size_t row_stride, size_t rows, size_t img_stride, size_t nz);
+#define BOTW_GPU_COPY_SUPERSEDES(mb, mo, n) botw_gpu_copy_supersedes((mb), (mo), (n));
+#define BOTW_GPU_COPY_SUPERSEDES_STRIDED(mb, mo, pr, rs, rows, is, nz) botw_gpu_copy_supersedes_strided((mb), (mo), (pr), (rs), (rows), (is), (nz));
+/* Water colours (end of nvn_mtl.m): tiny GPU renders the CPU reads without an invalidate are written into their memory
+   when the submission that rendered them completes. */
+void botw_tiny_note(const void *t, const void *o);
+#define BOTW_TINY_NOTE(t, o) botw_tiny_note((t), (__bridge const void *)(o));
+void botw_tiny_commit(void);
+/* Grass masks (end of nvn_mtl.m): a target the flush has waited for in many frames is written into its memory when its
+   submission completes, and the flush no longer waits for it. late_pending: reserved in wb_note; late_fence: armed in
+   botw_late_commit only after Metal buffer, in-flight slot, blit copy, and completion callback are all committed. */
+uint64_t botw_late_note(const tex_t *t, void *obj, uint64_t stamp, uint64_t pools, uint64_t fence, uint64_t render_id);
+void botw_late_commit(void);
+int botw_late_filter(void **list, int nl);
+void botw_late_drop(uintptr_t lo, uintptr_t hi);
+void botw_late_copy_drop(uintptr_t lo, uintptr_t hi);   /* a GPU copy into the memory (botw_gpu_copy_supersedes) */
+void botw_late_sync_busy(uintptr_t lo, uintptr_t hi);   /* wait only for an active in-progress copy in [lo, hi) */
+void botw_late_wait_range(uintptr_t lo, uintptr_t hi);  /* wait for GPU + completion of all in-flight late jobs overlapping [lo, hi) */
+void botw_tiny_drop(uintptr_t lo, uintptr_t hi);
+void botw_tiny_copy_supersedes(uintptr_t lo, uintptr_t hi);
+#define BOTW_TINY_COMMIT() botw_tiny_commit(); botw_late_commit();
+#define BOTW_LATE_FILTER(list, nl) (nl) = botw_late_filter((void **)(list), (nl));
+#define BOTW_LATE_DROP(lo, hi) botw_late_drop((lo), (hi)); botw_tiny_drop((lo), (hi)); botw_render_drop_range((lo), (hi), 0);
+#define BOTW_LATE_SYNC_BUSY(lo, hi) botw_late_sync_busy((lo), (hi));
+#define BOTW_LATE_WAIT_RANGE(lo, hi) botw_late_wait_range((lo), (hi));
+/* Sinking legs (end of nvn_mtl.m): a write-back puts a GPU rendering into memory that other texture objects sample from
+   copies uploaded earlier; their next use uploads the memory again, as their descriptors would read it on hardware. */
+void botw_wb_landed(const void *mem, uint64_t pools, uint64_t render_id);
+uint64_t botw_wb_gen(void);
+int botw_wb_newer(const void *mem, uint64_t gen);
+#define BOTW_PKG_FIELDS uint64_t wb_gen;
+#define BOTW_WB_LANDED_ID(t, pools, rid) botw_wb_landed((t)->mem, (pools), (rid));
+#define BOTW_WB_LANDED(t) botw_wb_landed((t)->mem, 0, 0);
+#define BOTW_PKG_WB_SEEN(pk) (pk)->wb_gen = botw_wb_gen();
+#define BOTW_PKG_WB_TAKE() uint64_t wbg_ = botw_wb_gen();
+#define BOTW_PKG_WB_SET(pk) (pk)->wb_gen = wbg_;
+#define BOTW_PKG_WB_STALE(pk, t, clean) if (clean && botw_wb_newer((t)->mem, (pk)->wb_gen)) clean = 0;
+/* ... and while a GPU rendering of the same memory and layout waits for its write-back (the CPU has not written there
+   since), a sampled copy reads that rendering, as its descriptor would on hardware. */
+uint64_t botw_render_note(const tex_t *t, void *obj, uint64_t stamp, uint64_t pools);
+void *botw_render_alias(const tex_t *t, const void *own);   /* the pending rendering's MTLTexture (not retained: its record holds it) or NULL */
+void botw_render_gone(const void *mem, uint64_t pools, uint64_t render_id);   /* erase alias only if (pools, <= render_id) matches */
+void botw_render_drop_range(uintptr_t lo, uintptr_t hi, int full_cover_only);
+extern _Thread_local int botw_bra_attach;   /* tex_mtl for a render target: its own copy, never the alias */
+#define BOTW_ATTACH_TEX_U(t) ((__bridge id<MTLTexture>)({ botw_bra_attach = 1; void *r_ = tex_mtl_p(t); botw_bra_attach = 0; r_; }))
+#define BOTW_PKG_RENDER_ALIAS(pk, t) if (pk && pk->tex && !pk->owned && !botw_bra_attach) { void *a_ = botw_render_alias(t, (__bridge const void *)pk->tex); if (a_) return a_; }
+#else
+#define BOTW_GPU_COPY_SUPERSEDES(mb, mo, n)
+#define BOTW_GPU_COPY_SUPERSEDES_STRIDED(mb, mo, pr, rs, rows, is, nz)
+#define BOTW_TINY_NOTE(t, o)
+#define BOTW_TINY_COMMIT()
+#define BOTW_LATE_FILTER(list, nl)
+#define BOTW_LATE_DROP(lo, hi)
+#define BOTW_LATE_SYNC_BUSY(lo, hi) ((void)0);
+#define BOTW_LATE_WAIT_RANGE(lo, hi) ((void)0);
 #define BOTW_PKG_FIELDS
+#define BOTW_WB_LANDED_ID(t, pools, rid)
 #define BOTW_WB_LANDED(t)
 #define BOTW_PKG_WB_SEEN(pk)
 #define BOTW_PKG_WB_TAKE()
@@ -427,11 +498,11 @@ void botw_ashot_poll(const void *t, long cur);   /* OOT (2026-11-09): "ashot" / 
 #endif
 /* Sharp UI art (ui_pack.h, included at the end of nvn_mtl.m): a texture pack's larger copy of a UI texture is the sampling
    base of the texture-pool slots that view it whole (tex_by_id); harvest mode writes the UI textures into a folder. On
-   for a Mac build of a Switch 1 game (Switch 2 games and iOS: off); -DMNG_UI_PACK=0 turns it off. g_ui_pack: -1 not yet
-   set up (the first upload does it), 0 off. */
+   for a Mac build of a Switch 1 game or Tears of the Kingdom NS2 (other Switch 2 games and iOS: off); -DMNG_UI_PACK=0
+   turns it off. g_ui_pack: -1 not yet set up (the first upload does it), 0 off. */
 #ifndef MNG_UI_PACK
 #include <TargetConditionals.h>
-#if !defined(GAME_NS2) && !TARGET_OS_IPHONE
+#if (!defined(GAME_NS2) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE
 #define MNG_UI_PACK 1
 #else
 #define MNG_UI_PACK 0
@@ -470,6 +541,10 @@ void ui_pack_harvest(const char *fs_key, const tex_t *t);
 #else
 #define TAA_COMPOSE(fs) !strncmp(fs->key, "d14b1c38f70d2ed8355a18183099d088e798b831f919c8be4d1f797a3cdc2689-", 65)
 #endif
+#elif defined(GAME_BOTW2)
+/* Breath of the Wild NS2 (uking_pass_shader.sharcb): 8df2e4b9 (bahs|551, SDR counterpart of 1.9.0 f7ee6fe1) and
+   e1031201 (bahs|561, native HDR compose); both sample the linear HDR scene at slot 0 and bloom at slot 1. */
+#define TAA_COMPOSE(fs) (!strncmp((fs)->key, "8df2e4b9effddb1f1a874a09914c37bac8e348df06315925efb3cecc1bddd15c-", 65) || !strncmp((fs)->key, "e10312019a4e8c0ea507142e5e0bc42ae8cd3131c180d5cf769a6e890b4ca9c0-", 65))
 #elif defined(GAME_SPLR)
 /* Linear HDR scene at slot 0; bloom at 1 and color-grading LUT at 2, before the HUD. */
 #define TAA_COMPOSE(fs) !strncmp(fs->key, "497030cc168cca360ac7728b0fb1ca59ae18a4970dce2046b4065fbbac141c01-", 65)
@@ -477,8 +552,23 @@ void ui_pack_harvest(const char *fs_key, const tex_t *t);
 /* The forward pass's linear HDR scene (R11G11B10F, the canvas size at native resolution) at slot 0, before the end-of-frame
    network or its 1:1 copy and the HUD; found in Death Mountain Trail with a one-frame list of draws (2026-12-23). */
 #define TAA_COMPOSE(fs) !strncmp(fs->key, "99d1ecbf2947464b", 16)
+#elif defined(GAME_TOTK2)
+/* Tears of the Kingdom NS2 (AglShader.sharcb): 6b1084b2 is Switch 1 0ac9a549's counterpart (linear HDR scene at slot 0,
+   bloom at slot 1, 1-exp(-x) tone map and saturation grade); 69a7a9f2 is its native-HDR counterpart in the same archive
+   (same inputs, highlight shoulder above fp_c3[1].y for Game's HDR output). */
+#define TAA_COMPOSE(fs) (!strncmp((fs)->key, "6b1084b28602c5776ef1485251edf6a2cb695cfb6050fcf02bf4f30b5d0bc6fb-", 65) || \
+                         !strncmp((fs)->key, "69a7a9f20650d9c34b716e26d79fb94da8109ed7a5b29fb83857c6fb213c3390-", 65))
 #else
 #define TAA_COMPOSE(fs) !strncmp(fs->key, "0ac9a54938974396", 16)
+#endif
+/* TOTK-only diagnostics (DM_NVN_FLASHHDR, DM_NVN_TONEIN_LOG): Switch 1 TOTK and TOTK NS2 only,
+   leaving BotW, Splatoon Raiders, Ocarina of Time, and other games untouched. */
+#if defined(GAME_TOTK2)
+#define TOTK_DIAG_COMPOSE(fs) TAA_COMPOSE(fs)
+#elif !defined(GAME_BOTW) && !defined(GAME_SPLR) && !defined(GAME_OOT) && !defined(GAME_NS2)
+#define TOTK_DIAG_COMPOSE(fs) !strncmp((fs)->key, "0ac9a54938974396", 16)
+#else
+#define TOTK_DIAG_COMPOSE(fs) 0
 #endif
 typedef struct { float depth; int32_t depth_mask, stencil, stencil_mask; } p_clear_ds;
 typedef struct { int32_t first, n; float v[16][6]; } p_viewports;          // x, y, w, h, 近, 远（近远由 DEPTH_RANGE 覆盖） | x, y, w, h, near, far (near and far are overridden by DEPTH_RANGE)

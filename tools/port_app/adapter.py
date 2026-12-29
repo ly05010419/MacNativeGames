@@ -9,6 +9,7 @@ makes the installed app again from its work folder, without the game files. A bu
 packages, steps and blocker's file list, and uses these for the rest. Every function takes what differs as an argument:
 nothing here knows a game."""
 import argparse
+import collections
 import contextlib
 import hashlib
 import json
@@ -25,7 +26,7 @@ import time
 REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:   # the repository root, after the caller's own modules
     sys.path.append(str(REPO))
-from tools.failure_reason import failure_reason  # noqa: E402  the last error of a failed step, on its ERROR line
+from tools.failure_reason import failure_reason, last_lines  # noqa: E402  the last error of a failed step, on its ERROR line
 
 XCODE = Path('/Applications/Xcode.app/Contents/Developer')
 STOPPED = 'the build stopped (its ERROR line above says why)'
@@ -67,6 +68,21 @@ def run_logged(cmd, work, name, env=None, cwd=REPO):
     run_to_log(cmd, Path(work) / 'logs' / f'{name}.log', name, env=env, cwd=cwd)
 
 
+def run_shown(cmd, what, env=None, cwd=REPO):
+    """One step with its output shown as it comes. A failure is a ValueError with the step's own last error in it: the ERROR
+    line is all that the Launcher's first line and the list of failed builds show (reports 2060 and 2061 said that its output is
+    above)."""
+    last = collections.deque(maxlen=25)
+    proc = subprocess.Popen([str(c) for c in cmd], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            errors='replace', env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', **(env or {})})
+    with proc.stdout:
+        for line in proc.stdout:
+            print(line, end='', flush=True)
+            last.append(line)
+    if proc.wait():
+        raise ValueError(f'{what} failed (exit {proc.returncode}){failure_reason(last) or "; its output is above"}')
+
+
 def run_to_log(cmd, log, name, env=None, cwd=REPO):
     """One step with its whole output in log. A failure is a ValueError naming the step and the log, with the log's last
     lines: build_app.py prints it as the ERROR line, and MNG Launcher sends the log a 'full output: <log>' names with
@@ -78,7 +94,7 @@ def run_to_log(cmd, log, name, env=None, cwd=REPO):
         result = subprocess.run([str(c) for c in cmd], cwd=cwd, stdout=out, stderr=subprocess.STDOUT,
                                 env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', **(env or {})})
     if result.returncode:
-        tail = log.read_text(errors='replace').strip().splitlines()[-12:]
+        tail = last_lines(log, 12)
         raise ValueError(f'{name} failed{failure_reason(tail)} (full output: {log})\n' + '\n'.join(tail))
 
 

@@ -47,11 +47,38 @@ class Tk2BowWiring(unittest.TestCase):
         text = code(RUNTIME / 'feedback_game.h')
         self.assertIn('defined(GAME_TOTK2)', text.split('#define BOW_STATE_SUPPORTED 1')[0])
         branch = text.split('#elif defined(GAME_TOTK2)')[1].split('#else')[0]
+        self.assertIn('if (!runtime_save_opened()) return BOW_UNKNOWN;', branch)
         self.assertIn('bow_state_totk_at(main_base, TOTK2_SCENE_SLOT, TOTK2_SCENE, TOTK2_ACTOR_NAME', branch)
 
     def test_probe_is_off_by_default(self):
         text = code(RUNTIME / 'feedback_game.h')
         self.assertIn('getenv("TOTK_BOW_PROBE") && bow_state_supported()', text)
+
+
+class Bw2BowWiring(unittest.TestCase):
+    def test_botw2_offsets(self):
+        text = code(RUNTIME / 'bow_state.h')
+        self.assertRegex(text, r'BOTW2_DRAW_SLOT\s*=\s*0x1f1f4d0\b')
+        self.assertRegex(text, r'BOTW2_DRAW_VTABLE\s*=\s*0x1dc0220\b')
+        self.assertRegex(text, r'BOTW2_DRAW_TIMER\s*=\s*0xa0\b')
+        self.assertRegex(text, r'BOTW2_PLAYER_INFO_SLOT\s*=\s*0x1efd308\b')
+        self.assertRegex(text, r'BOTW2_PLAYER_INFO_VTABLE\s*=\s*0x1d90670\b')
+        self.assertRegex(text, r'BOTW2_PLAYER_VTABLE\s*=\s*0x1d90698\b')
+
+    def test_botw2_reads_its_own_chain(self):
+        text = code(RUNTIME / 'feedback_game.h')
+        self.assertIn('defined(GAME_BOTW2)', text.split('#define BOW_STATE_SUPPORTED 1')[0])
+        branch = text.split('#elif defined(GAME_BOTW2)')[1].split('#elif')[0]
+        self.assertIn('bow_state_botw2(main_base, bow_read)', branch)
+        self.assertIn('== KERN_SUCCESS && got == size', text)
+
+    def test_botw2_range_and_stability_checks(self):
+        text = code(RUNTIME / 'bow_state.h')
+        fn = text.split('bow_state_botw2(')[1].split('\n}\n')[0]
+        self.assertIn('progress < 0.0f || progress > 1.0f', fn)
+        self.assertIn('info2 != info', fn)
+        self.assertIn('player2 != player', fn)
+        self.assertIn('ui2 != ui', fn)
 
 
 if __name__ == '__main__':

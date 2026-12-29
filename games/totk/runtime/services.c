@@ -49,6 +49,9 @@ static uint64_t alias_size(void){if(!alias_len)alias_len=alias_requested();retur
 static int dram_8gb(void){
 #if TARGET_OS_IPHONE
  return 0;
+#elif defined(GAME_NS2)
+ (void)runtime_texture_pack_active();   /* freeze choice before guest memory is reserved; NS2 already uses a 10 GiB pool */
+ return 0;
 #else
  static int v=-1;if(v<0){const char *e=getenv("TOTK_DRAM_8GB");v=e?(*e&&strcmp(e,"0")):runtime_texture_pack_active();
   if(!v&&runtime_texture_pack_active())runtime_fail("texture pack requires the 8 GB layout; remove TOTK_DRAM_8GB=0");}return v;
@@ -109,7 +112,7 @@ static uint8_t user_exception_context[0x1000] __attribute__((aligned(0x1000)));
 #else
 #define APP_POOL_DEFAULT (dram_8gb()?0x1b3400000ULL:0xcd500000ULL)
 #endif
-#ifdef TOTK_GAME_V143   /* mods: the constant the game keeps for its resources grows, and the pool with it */
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)   /* mods: the constant the game keeps for its resources grows, and the pool with it */
 #include "resource_memory.h"
 #define RESOURCE_EXTRA resource_memory_extra()
 #else
@@ -339,7 +342,7 @@ static void performance_config(int mode,int cfg) {if(mode<0||mode>1)runtime_fail
 /* The game's language: TOTK_LANG as given (a Switch language code), otherwise from a locale: TOTK_LOCALE, which the
    launcher sets to the app's first preferred language (BCP 47, e.g. "pt-BR"; it follows a per-app language), or else
    the Mac's current locale, mapped by game_language.h (regional variants as on the console: en-GB, fr-CA, es-419, and pt-BR
-   only in the 1.4.3 build and in Breath of the Wild 1.9.0, whose RomFS have the official USpt text). */
+   only in the 1.4.3 build, its Switch 2 Edition and in Breath of the Wild 1.9.0, whose RomFS have the official USpt text). */
 static uint64_t desired_language(void) {
  const char *explicit=getenv("TOTK_LANG");char code[8]={0};
  if(explicit){if(strlen(explicit)>7)runtime_fail("language code too long");memcpy(code,explicit,strlen(explicit));}
@@ -361,7 +364,7 @@ static uint64_t desired_language(void) {
    value=CFLocaleGetValue(locale,kCFLocaleCountryCode);
    if(value)CFStringGetCString(value,region,sizeof(region),kCFStringEncodingUTF8);CFRelease(locale);
   }
-#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190)
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2) || defined(GAME_BOTW190)
   const int brazil=1;
 #else
   const int brazil=0;

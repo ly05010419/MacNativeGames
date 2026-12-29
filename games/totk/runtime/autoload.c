@@ -79,8 +79,8 @@ static void *press_loop(void *arg) {
     return NULL;
 }
 
-#ifdef GAME_BOTW
-/* Breath of the Wild: "save:/N/<name>" (slots 0..7, read at boot); a slot's data is game_data.sav. */
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
+/* Breath of the Wild (Switch 1 and Switch 2 Edition): "save:/N/<name>" (slots 0..7, read at boot); a slot's data is game_data.sav. */
 static int slot_file(const char *path, const char *name) {
     static const char prefix[] = "save:/";
     if (!path || strncmp(path, prefix, sizeof prefix - 1)) return 0;

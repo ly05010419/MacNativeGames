@@ -89,3 +89,26 @@ static void gpu_hang_guard(NSError *error) {
     if (n >= 2 && oom) MDIE("GPU 内存不足（Metal：Insufficient Memory），停止游戏；%s：%s", gpu_memory_words().UTF8String, d.UTF8String);
     if (n >= 2) MDIE("GPU 连续超时 / 挂起，停止游戏以保护系统（WindowServer 看门狗会让整机重启）：%s", d.UTF8String);
 }
+/* The submission that failed, for a thread that waits for its results and stops the game because they never come. Metal
+   says a failure on its own queue, and a waiter often ended the game before the guard above saw the second one: reports 2143,
+   2150 and 2151 (December 2026, Ocarina of Time on Macs with 8 GB, the game at 9 GB) read "descriptor input writer failed", and
+   the player got no notice, when the GPU had no memory left. gpu_error_report keeps the error (the first one, or the
+   first that says there was no memory) before the flag a waiter looks at is set. */
+static NSError *g_gpu_failure;
+static pthread_mutex_t g_gpu_failure_lock = PTHREAD_MUTEX_INITIALIZER;
+static inline void gpu_failure_keep(NSError *error) {
+    if (!error) return;
+    pthread_mutex_lock(&g_gpu_failure_lock);
+    if (!g_gpu_failure || (gpu_error_is_out_of_memory(error) && !gpu_error_is_out_of_memory(g_gpu_failure))) g_gpu_failure = error;
+    pthread_mutex_unlock(&g_gpu_failure_lock);
+}
+static inline void gpu_failure_stop(const char *waiting) {   // does not return
+    pthread_mutex_lock(&g_gpu_failure_lock);
+    NSError *error = g_gpu_failure;
+    pthread_mutex_unlock(&g_gpu_failure_lock);
+    int oom = gpu_error_is_out_of_memory(error);
+    const char *d = error ? error.description.UTF8String : "no error kept";
+    if (oom || gpu_error_is_hang(error)) stop_notice_gpu(oom);
+    if (oom) MDIE("GPU 内存不足（Metal：Insufficient Memory），停止游戏；%s（%s）：%s", gpu_memory_words().UTF8String, waiting, d);
+    MDIE("GPU 提交失败，停止游戏（%s）：%s", waiting, d);
+}

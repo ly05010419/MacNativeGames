@@ -17,8 +17,9 @@ struct BuilderApp: App {
     @StateObject private var model = Model()
 
     var body: some Scene {
-        Window(Self.windowTitle, id: "main") {
+        Window(Self.windowTitle(code: nil), id: "main") {
             ContentView()
+                .navigationTitle(Self.windowTitle(code: model.codeNumbers.here))   // follows the code in use
                 .frame(minWidth: 640, minHeight: 620)
                 // where the version label was: the 新功能 / 这次更新 button (WhatsNew.swift), the Launcher's own update in
                 // progress left of it (LauncherUpdate.swift), and new code got outside a build (CodeUpdate.swift)
@@ -40,10 +41,10 @@ struct BuilderApp: App {
     /// title 上"; until then a label at the window's bottom right, 2026-11-17), from its Info.plist (make_app.py: the
     /// release's --version). Only a release has a version ("版本号 不对？？？" — a Launcher built from a checkout said
     /// 1.0.0): one built here names its bundled code's commit instead.
-    static var windowTitle: String {
+    static func windowTitle(code: Int?) -> String {
         let info = Bundle.main.infoDictionary ?? [:]
         return T.windowTitle(release: Paths.isRelease, version: info["CFBundleShortVersionString"] as? String ?? "?",
-                             commit: (info["MNGSourceCommit"] as? String).map { String($0.prefix(8)) } ?? "?")
+                             commit: (info["MNGSourceCommit"] as? String).map { String($0.prefix(8)) } ?? "?", code: code)
     }
 }
 

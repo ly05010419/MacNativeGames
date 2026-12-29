@@ -43,11 +43,11 @@ static NSUInteger par4_period_max(void) {
     return n;
 }
 static int par4_on(void) {
-    static int on = -1;
-    if (on < 0) {
+    static int on; static dispatch_once_t once;
+    dispatch_once(&once, ^{
         const char *e = getenv("TOTK_PSO_MTL4"), *dev = getenv("TOTK_SHADER_DEVICE_LIBS");
         on = par_enabled() && !(e && !strcmp(e, "0")) && !(dev && !strcmp(dev, "1"));
-    }
+    });
     return on;
 }
 static NSString *par4_dir(void) { return [totk_rt_dir() stringByAppendingPathComponent:@"pipelines-mtl4"]; }

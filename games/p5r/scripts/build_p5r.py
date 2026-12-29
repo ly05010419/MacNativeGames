@@ -65,9 +65,10 @@ def say(message):
 
 def run(cmd, what, env=None, cwd=HERE):
     print('   $ ' + ' '.join(str(c) for c in cmd), flush=True)
-    done = subprocess.run([str(c) for c in cmd], cwd=cwd, env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', **(env or {})})
-    if done.returncode:
-        raise Stop(f'{what} failed (exit {done.returncode}; its output is above)')
+    try:
+        adapter.run_shown(cmd, what, env=env, cwd=cwd)
+    except ValueError as error:
+        raise Stop(str(error)) from None
 
 
 def sha(path):

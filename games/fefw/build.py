@@ -15,7 +15,7 @@ GAME = Path(__file__).resolve().parent
 if str(GAME.parents[1]) not in sys.path:
     sys.path.append(str(GAME.parents[1]))
 from tools.port_app.make_path import make_path  # noqa: E402
-from tools import app_info  # noqa: E402
+from tools import app_info, work_env  # noqa: E402
 from tools.port_app import adapter  # noqa: E402  a step that fails names its log (run_logged, run_to_log)
 
 VERSION = 'fefw'
@@ -974,7 +974,7 @@ def build(args, source):
     run = step_runner(work, env, tree)
 
     py = work / 'venv/bin/python'
-    if not py.exists():
+    if not work_env.usable(work / 'venv'):
         run([sys.executable, '-m', 'venv', '--clear', work / 'venv'], 'python-environment', work)
     dependencies = subprocess.run([py, '-c', 'import cryptography,lz4.block,capstone,zbic'], capture_output=True)
     if dependencies.returncode:

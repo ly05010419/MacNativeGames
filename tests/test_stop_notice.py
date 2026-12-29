@@ -209,9 +209,10 @@ class Renderers(unittest.TestCase):
         self.assertEqual(ends, {POOLS: 1, ROOT / 'shared/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m': 1})
 
     def test_a_gpu_that_stopped(self):
-        """The one guard for every game, and the watchdog that four copies have."""
+        """The one guard for every game, a waiter's end beside it, and the watchdog that four copies have."""
         text = GUARD.read_text()
-        self.assertEqual(text.count('stop_notice_gpu('), 1)
+        self.assertEqual(text.count('stop_notice_gpu('), 2)   # the guard, and a thread that waits for the failed work
+        self.assertRegex(text, r'\n +if \(oom \|\| gpu_error_is_hang\(error\)\) stop_notice_gpu\(oom\);\n +if \(oom\) MDIE\("GPU 内存不足')
         self.assertRegex(text, r'\n +if \(n >= 2\) stop_notice_gpu\(oom\);\n +if \(n >= 2 && oom\) MDIE\("GPU 内存不足[^\n]*\n +if \(n >= 2\) MDIE\("GPU 连续超时')
         watched = 0
         for path in RENDERERS:

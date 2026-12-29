@@ -46,7 +46,7 @@ class Smash(ScriptCases, unittest.TestCase):
     def tool(self, name, words):
         work, build, folder = self.work, self.work / 'build', self.script.VERSION
         if name == 'venv':
-            self.program(work / 'venv/bin/python')
+            self.environment(work / 'venv')
         elif name == 'extract-code':
             out = self.after(words, '--output')
             for file in self.script.EXPECTED['exefs_sha256']:

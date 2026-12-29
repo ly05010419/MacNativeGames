@@ -57,7 +57,7 @@ int mtl_probe_writeback(void) {
     if (g_wb.n) MDIE("writeback lifetime probe: re-enabling restored stale entries");
     checked++;
     mtl_finish(); munmap(backing, page * 3);
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     mtl_init();
     tex_t t = {.serial = 0xffffffa9, .d = {.width = 1, .height = 1, .depth = 1, .levels = 1,
         .target = 1, .format = NVN_FORMAT_RGBA32F, .flags = 0x40, .swizzle_r = 2, .swizzle_g = 3, .swizzle_b = 4, .swizzle_a = 5}};
@@ -355,7 +355,7 @@ static int probe_writeback_ended_pool(void) {
         }
         probe_wb_close(&c);
     }
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     static const struct { const char *what; unsigned side; int learned; } landings[] = {
         {"a tiny target landing on completion", 1, 0}, {"a learned mask landing on completion", 512, 1},
         {"a learned mask under a page landing on completion", 16, 1}};
@@ -445,7 +445,7 @@ int mtl_probe_writeback(void) {
 #ifdef GAME_SPLR
     checked += splr_probe_mips();
 #endif
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     mtl_init();
     tex_t t = {.serial = 0xffffffa9, .d = {.width = 1, .height = 1, .depth = 1, .levels = 1,
         .target = 1, .format = NVN_FORMAT_RGBA32F, .flags = 0x40, .swizzle_r = 2, .swizzle_g = 3, .swizzle_b = 4, .swizzle_a = 5}};
@@ -599,6 +599,236 @@ int mtl_probe_writeback(void) {
                 if (atomic_load(&g_wb_pool_gone) != gone + 1) MDIE("late write-back probe: the refused landing was not counted");
                 checked++;
                 nvn_dirty_remove_range(backing); mtl_pool_del(backing); mtl_pool_add(backing, span); nvn_dirty_add_range(backing, span);
+            }
+            {   /* Cross-frame two-color FlushMappedRange -> InvalidateMappedRange in-flight check:
+                   Frame 1 renders green=64 and lands. Frame 2 renders green=192, FlushMappedRange unlinks g_wb
+                   without waiting, then mtl_pool_invalidate (nvnMemoryPoolInvalidateMappedRange) locates and
+                   awaits the unlinked in-flight late job via botw_late_wait_range without needing mtl_finish(). */
+                dm_guest_write_prepare(backing, span); memset(backing, 0, span);
+                /* Frame 1: solid green=64 */
+                mtl_sub_begin(); op_hdr end = {OP_END, 8}; mtl_exec((const uint8_t *)&end);
+                MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
+                rp.colorAttachments[0].texture = rendered; rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 64.0 / 255.0, 0, 1);
+                rp.renderTargetWidth = rp.renderTargetHeight = side;
+                id<MTL4RenderCommandEncoder> en = enc_r_begin(rp); enc_r_end(en);
+                wb_note(&mask); mtl_sub_commit();
+                flush((const NVNmemoryPool *)&cached, off + 1, 2);
+                mtl_finish();
+                for (size_t i = 0; i < (size_t)side * side; i++) {
+                    if (lm[i * bpp + 1] != 64) MDIE("cross-frame probe Frame 1 pixel %zu: %u != 64", i, lm[i * bpp + 1]);
+                    checked++;
+                }
+                /* Frame 2: solid green=192; FlushMappedRange unlinks g_wb, then explicit mtl_pool_invalidate awaits it. */
+                rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 192.0 / 255.0, 0, 1);
+                mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+                id<MTL4RenderCommandEncoder> en2 = enc_r_begin(rp); enc_r_end(en2);
+                wb_note(&mask); mtl_sub_commit();
+                flush((const NVNmemoryPool *)&cached, off + 1, 2);
+                mtl_pool_invalidate(&cached, off + 1, 2);
+                for (size_t i = 0; i < (size_t)side * side; i++) {
+                    if (lm[i * bpp + 1] != 192) MDIE("cross-frame InvalidateMappedRange pixel %zu: %u != 192 (torn or stale)", i, lm[i * bpp + 1]);
+                    checked++;
+                }
+            }
+            {   /* Render-alias generation safety (interleaved Frame F / F+1 on same memory), real tex_mtl sampling,
+                   and immediate alias removal on GPU-copy cancellation. */
+                MTLTextureDescriptor *md2 = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:side height:side mipmapped:NO];
+                md2.storageMode = MTLStorageModePrivate; md2.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+                id<MTLTexture> rendered2 = [g_dev newTextureWithDescriptor:md2];
+                if (!rendered2) MDIE("render-alias probe texture 2");
+                res_add(rendered2);
+                tex_t mask2 = mask; mask2.serial = mask.serial + 2;
+                serial_put(mask2.serial, rendered2);
+                tex_t sampled = mask; sampled.serial = mask.serial + 0x100;
+                uint64_t gen0 = botw_wb_gen();
+
+                dm_guest_write_prepare(backing, span); memset(backing, 0, span);
+                /* Frame F renders into mask (rendered). */
+                mtl_sub_begin(); op_hdr end = {OP_END, 8}; mtl_exec((const uint8_t *)&end);
+                MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
+                rp.colorAttachments[0].texture = rendered; rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                rp.colorAttachments[0].clearColor = MTLClearColorMake(.25, 1, .75, 1);
+                rp.renderTargetWidth = rp.renderTargetHeight = side;
+                id<MTL4RenderCommandEncoder> en = enc_r_begin(rp); enc_r_end(en);
+                wb_note(&mask);
+                if (botw_render_alias(&sampled, (__bridge const void *)rendered) != (__bridge void *)rendered)
+                    MDIE("render-alias probe: sampled object did not alias Frame F rendering");
+                if (botw_render_alias(&mask, (__bridge const void *)rendered) != NULL)
+                    MDIE("render-alias probe: same serial aliased itself");
+                mtl_sub_commit();
+                flush((const NVNmemoryPool *)&cached, off + 1, 2);   // hands Frame F to completion (do NOT mtl_finish yet)
+
+                /* Frame F+1 renders into mask2 (rendered2) over the SAME memory BEFORE Frame F finishes! */
+                mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+                rp.colorAttachments[0].texture = rendered2;
+                id<MTL4RenderCommandEncoder> en_next = enc_r_begin(rp); enc_r_end(en_next);
+                wb_note(&mask2);
+                /* Let Frame F's late_land complete now; Frame F+1 is NOT yet committed/landed! */
+                mtl_finish();
+                /* Frame F completing MUST advance wb_gen AND MUST NOT delete Frame F+1's newer alias! */
+                if (!botw_wb_newer(mask.mem, gen0)) MDIE("render-alias probe: Frame F landing did not advance wb generation");
+                if (botw_render_alias(&sampled, (__bridge const void *)rendered) != (__bridge void *)rendered2)
+                    MDIE("render-alias probe: Frame F completion deleted Frame F+1 newer alias");
+                /* Exercise real texture lookup (tex_mtl -> NvPkg -> BOTW_PKG_RENDER_ALIAS) sampling Frame F+1. */
+                id<MTLTexture> resolved = tex_mtl(&sampled);
+                if (resolved != rendered2) MDIE("render-alias probe: real tex_mtl(&sampled) did not resolve to Frame F+1 texture");
+                checked += 5;
+
+                /* GPU copy over mask2's memory supersedes Frame F+1 and MUST drop its alias immediately. */
+                id<MTLBuffer> copy_buf = [g_dev newBufferWithBytesNoCopy:backing length:span options:MTLResourceStorageModeShared deallocator:nil];
+                if (!copy_buf) MDIE("gpu-copy-supersedes probe buffer");
+                botw_gpu_copy_supersedes((__bridge const void *)copy_buf, off, mask.L.size);
+                if (botw_render_alias(&sampled, (__bridge const void *)rendered) != NULL)
+                    MDIE("render-alias probe: canceled Frame F+1 alias remained active after GPU copy");
+                mtl_sub_commit(); mtl_finish();
+                checked++;
+
+                /* Full-cover GPU copy over a learned late-slot render prevents landing from overwriting copy bytes. */
+                dm_guest_write_prepare(backing, span); memset(backing, 0, span);
+                mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+                rp.colorAttachments[0].texture = rendered;
+                id<MTL4RenderCommandEncoder> en_full = enc_r_begin(rp); enc_r_end(en_full);
+                wb_note(&mask);
+                botw_gpu_copy_supersedes((__bridge const void *)copy_buf, off, mask.L.size);
+                mtl_sub_commit(); mtl_finish();
+                for (size_t i = 0; i < mask.L.size; i++) if (lm[i]) MDIE("full-cover gpu-copy-supersedes overwrote byte %zu", i);
+                checked++;
+
+                /* Partial-range GPU copy over first half [0, half) via production mtl_sub_copy preserves first half
+                   AND lands uncovered second half with zero heap allocation in wb_rows_write_masked! */
+                size_t half = mask.L.size / 2;
+                size_t src_span = (half + pg - 1) & ~(pg - 1);
+                uint8_t *copy_src = mmap(NULL, src_span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+                if (copy_src == MAP_FAILED) MDIE("partial gpu-copy src mmap");
+                mtl_pool_add(copy_src, src_span); nvn_dirty_add_range(copy_src, src_span);
+                dm_guest_write_prepare(copy_src, src_span); memset(copy_src, 0x33, half);
+                dm_guest_write_prepare(backing, span); memset(backing, 0, span);
+                mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+                rp.colorAttachments[0].texture = rendered;
+                rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 1, 0, 1);
+                id<MTL4RenderCommandEncoder> en_part = enc_r_begin(rp); enc_r_end(en_part);
+                wb_note(&mask);
+                /* Production mtl_sub_copy (OP_COPY_B2B path) writing 0x33 into the first half of lm. */
+                mtl_sub_copy((uint64_t)(uintptr_t)copy_src, (uint64_t)(uintptr_t)lm, half);
+                mtl_sub_commit();
+                flush((const NVNmemoryPool *)&cached, off + 1, 2);
+                mtl_finish();
+                for (size_t i = 0; i < half; i++) {
+                    if (lm[i] != 0x33) MDIE("partial mtl_sub_copy overwrote covered byte %zu: %u != 0x33", i, lm[i]);
+                    checked++;
+                }
+                for (size_t i = half / bpp; i < (size_t)side * side; i++) {
+                    if (lm[i * bpp + 1] != 255) MDIE("partial mtl_sub_copy dropped uncovered pixel %zu: %u != 255", i, lm[i * bpp + 1]);
+                    checked++;
+                }
+
+                /* Lossless >4 disjoint partial-cover ranges via production mtl_sub_copy:
+                   [0,4), [8,12), [16,20), [24,28), [32,36) MUST preserve every uncovered gap including [28,32)! */
+                dm_guest_write_prepare(copy_src, 64); memset(copy_src, 0x5A, 64);
+                dm_guest_write_prepare(backing, span); memset(backing, 0, span);
+                mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+                rp.colorAttachments[0].texture = rendered;
+                rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 1, 0, 1);
+                id<MTL4RenderCommandEncoder> en_5rng = enc_r_begin(rp); enc_r_end(en_5rng);
+                wb_note(&mask);
+                const size_t rng5[5][2] = {{0, 4}, {8, 12}, {16, 20}, {24, 28}, {32, 36}};
+                for (int ri = 0; ri < 5; ri++)
+                    mtl_sub_copy((uint64_t)(uintptr_t)copy_src, (uint64_t)(uintptr_t)(lm + rng5[ri][0]), rng5[ri][1] - rng5[ri][0]);
+                mtl_sub_commit();
+                flush((const NVNmemoryPool *)&cached, off + 1, 2);
+                mtl_finish();
+                for (size_t b = 0; b < 40; b++) {
+                    int covered = (b < 4) || (b >= 8 && b < 12) || (b >= 16 && b < 20) || (b >= 24 && b < 28) || (b >= 32 && b < 36);
+                    if (covered) {
+                        if (lm[b] != 0x5A) MDIE("5-range partial copy overwrote covered byte %zu: %u != 0x5A", b, lm[b]);
+                    } else if ((b % 4) == 1) {
+                        if (lm[b] != 255) MDIE("5-range partial copy lost uncovered gap byte %zu (e.g. [28,32)): %u != 255", b, lm[b]);
+                    }
+                    checked++;
+                }
+
+                /* Strided copy_t2b via production copy_t2b entry: 4x4 RGBA8 (packed_row=16) copied with row_stride=64
+                   MUST preserve written [y*64, y*64+16) red pixels AND MUST NOT cancel unwritten inter-row padding [y*64+16, y*64+64)! */
+                tex_t tsrc = {.serial = 0xffffffad, .d = {.width = 4, .height = 4, .depth = 1, .levels = 1,
+                    .target = 1, .format = NVN_FORMAT_RGBA8, .flags = 0x40,
+                    .swizzle_r = 2, .swizzle_g = 3, .swizzle_b = 4, .swizzle_a = 5}};
+                nvn_tex_layout(&tsrc.d, &tsrc.L);
+                MTLTextureDescriptor *sd4 = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:4 height:4 mipmapped:NO];
+                sd4.storageMode = MTLStorageModePrivate; sd4.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+                id<MTLTexture> tsrc_mtl = [g_dev newTextureWithDescriptor:sd4];
+                if (!tsrc_mtl) MDIE("strided copy_t2b source texture");
+                res_add(tsrc_mtl); serial_put(tsrc.serial, tsrc_mtl);
+                dm_guest_write_prepare(backing, span); memset(backing, 0, span);
+                mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+                /* Render red (255,0,0,255) into 4x4 tsrc and green (0,255,0,255) into 512x512 mask. */
+                MTL4RenderPassDescriptor *rp_red = [MTL4RenderPassDescriptor new];
+                rp_red.colorAttachments[0].texture = tsrc_mtl; rp_red.colorAttachments[0].loadAction = MTLLoadActionClear;
+                rp_red.colorAttachments[0].storeAction = MTLStoreActionStore;
+                rp_red.colorAttachments[0].clearColor = MTLClearColorMake(1, 0, 0, 1);
+                rp_red.renderTargetWidth = rp_red.renderTargetHeight = 4;
+                id<MTL4RenderCommandEncoder> en_red = enc_r_begin(rp_red); enc_r_end(en_red);
+                rp.colorAttachments[0].texture = rendered;
+                rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 1, 0, 1);
+                id<MTL4RenderCommandEncoder> en_str = enc_r_begin(rp); enc_r_end(en_str);
+                wb_note(&mask);
+                /* Production copy_t2b with row_stride=64 (> packed_row=16) into lm. */
+                uint32_t saved_cs = S.copy_stride, saved_cis = S.copy_image_stride;
+                S.copy_stride = 64; S.copy_image_stride = 0;
+                p_copy_b2t t2b_cmd = {.src = (uint64_t)(uintptr_t)lm, .tex = &tsrc, .r = {.xoffset = 0, .yoffset = 0, .zoffset = 0, .width = 4, .height = 4, .depth = 1}};
+                copy_t2b(&t2b_cmd);
+                S.copy_stride = saved_cs; S.copy_image_stride = saved_cis;
+                mtl_sub_commit();
+                flush((const NVNmemoryPool *)&cached, off + 1, 2);
+                mtl_finish();
+                for (size_t row_y = 0; row_y < 4; row_y++) {
+                    size_t rbase = row_y * 64;
+                    for (size_t bx = 0; bx < 16; bx += 4) {
+                        if (lm[rbase + bx] != 255 || lm[rbase + bx + 1] != 0)
+                            MDIE("strided copy_t2b overwrote written red pixel row %zu x %zu: (%u,%u)", row_y, bx, lm[rbase + bx], lm[rbase + bx + 1]);
+                        checked++;
+                    }
+                    for (size_t bx = 16; bx < 64; bx += 4) {
+                        if (lm[rbase + bx] != 0 || lm[rbase + bx + 1] != 255)
+                            MDIE("strided copy_t2b canceled unwritten inter-row padding row %zu x %zu: (%u,%u)", row_y, bx, lm[rbase + bx], lm[rbase + bx + 1]);
+                        checked++;
+                    }
+                }
+                serial_del(tsrc.serial); res_remove(tsrc_mtl); defer_obj_release(tsrc_mtl);
+
+                /* Tiny render + same-submission production mtl_sub_copy of zeros: stale tiny color MUST NOT overwrite zeros. */
+                dm_guest_write_prepare(copy_src, 64); memset(copy_src, 0, 64);
+                tex_t tiny2 = {.serial = 0xffffffac, .d = {.width = 1, .height = 1, .depth = 1, .levels = 1,
+                    .target = 1, .format = NVN_FORMAT_RGBA32F, .flags = 0x40,
+                    .swizzle_r = 2, .swizzle_g = 3, .swizzle_b = 4, .swizzle_a = 5}};
+                nvn_tex_layout(&tiny2.d, &tiny2.L);
+                tiny2.mem = lm; tiny2.pool = &cached;
+                MTLTextureDescriptor *td2 = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float width:1 height:1 mipmapped:NO];
+                td2.storageMode = MTLStorageModePrivate; td2.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+                id<MTLTexture> ttex2 = [g_dev newTextureWithDescriptor:td2];
+                if (!ttex2) MDIE("tiny supersede probe texture");
+                res_add(ttex2);
+                dm_guest_write_prepare(backing, span); memset(lm, 0, tiny2.L.size);
+                mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+                MTL4RenderPassDescriptor *trp2 = [MTL4RenderPassDescriptor new];
+                trp2.colorAttachments[0].texture = ttex2; trp2.colorAttachments[0].loadAction = MTLLoadActionClear;
+                trp2.colorAttachments[0].storeAction = MTLStoreActionStore;
+                trp2.colorAttachments[0].clearColor = MTLClearColorMake(.25, .5, .75, 1);
+                trp2.renderTargetWidth = trp2.renderTargetHeight = 1;
+                id<MTL4RenderCommandEncoder> ten2 = enc_r_begin(trp2); enc_r_end(ten2);
+                botw_tiny_note(&tiny2, (__bridge const void *)ttex2);
+                /* Production mtl_sub_copy of zeros back over tiny2's address: MUST cancel tiny2! */
+                mtl_sub_copy((uint64_t)(uintptr_t)copy_src, (uint64_t)(uintptr_t)lm, tiny2.L.size);
+                mtl_sub_commit(); mtl_finish();
+                for (int c = 0; c < 4; c++) {
+                    if (((float *)lm)[c] != 0.0f) MDIE("tiny mtl_sub_copy overwrote zero channel %d with %g", c, ((float *)lm)[c]);
+                    checked++;
+                }
+                res_remove(ttex2);
+                nvn_dirty_remove_range(copy_src); mtl_pool_del(copy_src); munmap(copy_src, src_span);
+                serial_del(sampled.serial); serial_del(mask2.serial); defer_obj_release(rendered2); mtl_finish();
             }
             mask.mem = backing;
         }

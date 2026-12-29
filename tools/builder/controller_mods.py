@@ -16,8 +16,8 @@ import shutil
 from tools.builder import clarity_mod, game_state, icons_mod, mod_add, mod_applied, mod_code, mod_find, mod_library, mod_outfits, mod_tools
 
 LATEST = {'totk': 'v143', 'botw': 'botw190', 'oot': 'oot',   # oot: Ocarina of Time's RomFS folder (update 131072)
-          'tk2': 'tk2'}   # the Nintendo Switch 2 Edition's RomFS folder (extracted/tk2)
-LABELS = {'oot': '1.1.1'}
+          'tk2': 'tk2', 'bw2': 'bw2', 'acnh': 'acnh303'}   # acnh303: Animal Crossing 3.0.3 (ACNH-3.0.3/mods/acnh303)
+LABELS = {'oot': '1.1.1', 'acnh121': '1.2.1', 'acnh301': '3.0.1', 'acnh303': '3.0.3'}
 CLARITY_GAMES = ('totk', 'tk2')   # the 画面清晰度 page (clarity)         # a version whose folder name is not one of the spec's version keys
 
 

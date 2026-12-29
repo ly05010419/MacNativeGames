@@ -19,86 +19,259 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 enum {
-    BOTW_PHYS_WORLDS = 8,
+    BOTW_PHYS_WORLDS = 8,            /* inline data-page veneer slots on BotW 1.9.0 */
+    BOTW_PHYS_TRACKED = 64,          /* full software + bw2 body-veneer table slots (never evict an active world) */
     BOTW_PHYS_SOLVER_INFO = 0x2b0,   /* hkpWorld -> hkpSolverInfo (handed to the body integration loops) */
     BOTW_PHYS_CLASSES = 0x314,       /* hkpWorld -> 6 deactivation classes, 0x20 bytes each */
-    BOTW_PHYS_TICK_TABLE = 0x80,     /* data page +0x80: 8 x {uint64_t solver_info; uint64_t tick;} (128 bytes) */
+    BOTW_PHYS_TICK_TABLE = 0x80,     /* data page +0x80: 8 inline slots on 1.9.0, or {slots64_ptr, tramp_ptr} on bw2 */
+    BOTW_PHYS_STALE_STEPS = 120,     /* steps by other worlds before a slot is considered idle / phase resets */
 };
+_Static_assert(BOTW_PHYS_TRACKED < 255 && BOTW_PHYS_WORLDS < 255, "slot indices fit in uint8_t (+1 encoding)");
+#define BOTW_PHYS_STALE_NS 500000000ull   /* 0.5 s idle gap resets accumulated phase / allows idle slot recycling */
+#ifndef BOTW_PHYS_GEN_SHIFT
+#define BOTW_PHYS_GEN_SHIFT 32u   /* 1.9.0 body veneer loads lower 32 bits (ldr w10); bw2 overrides to 1 (63-bit gen) */
+#endif
 
 typedef struct {
     _Atomic uint64_t solver_info;
-    _Atomic uint64_t tick;
+    _Atomic uint64_t tick;        /* packed (gen << BOTW_PHYS_GEN_SHIFT) | (tick ? 1 : 0) */
 } BotwPhysTickSlot;
+_Static_assert(sizeof(BotwPhysTickSlot) == 16, "BotwPhysTickSlot must be 16 bytes for body veneer stride");
 
 typedef struct {
-    _Atomic uint64_t world;   /* 0 = free */
+    uint64_t world;           /* 0 = free (protected by g_botw_phys_lock) */
+    uint64_t last_seq;        /* global step sequence when this slot was last stepped */
+    uint64_t last_ns;         /* monotonic timestamp when this slot was last stepped */
+    uint64_t slot_gen;        /* monotonic generation for this world's current table-slot tenure */
+    uint8_t table_slot_plus1; /* 0 = none, 1..g_botw_phys_table_len = published table slot + 1 */
     float frames;             /* console frames accumulated since the last tick */
     float game[6][2];         /* original {multiplier, sleep_speed} per deactivation class */
     float put[6][2];          /* last scaled values written to hkpWorld */
     float put_r;              /* frame ratio those scaled values were computed for */
 } BotwPhysWorld;
 
-static BotwPhysWorld g_botw_phys_worlds[BOTW_PHYS_WORLDS];
+static atomic_flag g_botw_phys_lock = ATOMIC_FLAG_INIT;
+static uint64_t g_botw_phys_seq;
+static uint64_t g_botw_phys_gen;
+static BotwPhysWorld g_botw_phys_worlds[BOTW_PHYS_TRACKED];
+static uint8_t g_botw_phys_slot_owner_plus1[BOTW_PHYS_TRACKED];   /* 0 = free, 1..BOTW_PHYS_TRACKED = world_idx + 1 */
+static _Alignas(16) BotwPhysTickSlot g_botw_phys_slots64[BOTW_PHYS_TRACKED];
 static BotwPhysTickSlot *g_botw_phys_table;
+static int g_botw_phys_table_len = BOTW_PHYS_WORLDS;
 static _Atomic uint64_t *g_botw_phys_step_data;
 
 /* Target function pointer invoked by botw_phys_tick_trampoline (set to runtime_hle_wrap_named(botw_phys_tick, ...) in the
    runtime, or directly to botw_phys_tick in standalone native probes). Non-static so the inline asm symbol resolves cleanly. */
 void *g_botw_phys_tick_fn;
 
-static void botw_phys_tick_reset(void) {
-    memset(g_botw_phys_worlds, 0, sizeof g_botw_phys_worlds);
-    if (g_botw_phys_table) memset(g_botw_phys_table, 0, BOTW_PHYS_WORLDS * sizeof *g_botw_phys_table);
+static uint64_t botw_phys_now_ns(void) {
+#if defined(__APPLE__)
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+#endif
 }
 
-static int botw_phys_find_world(uint64_t world) {
-    for (int i = 0; i < BOTW_PHYS_WORLDS; i++) {
-        uint64_t w = atomic_load_explicit(&g_botw_phys_worlds[i].world, memory_order_acquire);
-        if (w == world) return i;
-        uint64_t none = 0;
-        if (!w && atomic_compare_exchange_strong_explicit(&g_botw_phys_worlds[i].world, &none, world,
-                                                          memory_order_acq_rel, memory_order_acquire))
-            return i;
-        if (!w && none == world) return i;
-    }
-    return -1;
+static void botw_phys_lock(void) {
+    while (atomic_flag_test_and_set_explicit(&g_botw_phys_lock, memory_order_acquire)) {}
 }
+
+static void botw_phys_unlock(void) {
+    atomic_flag_clear_explicit(&g_botw_phys_lock, memory_order_release);
+}
+
+static float botw_phys_load_f32(const void *addr) {
+    uint32_t bits = atomic_load_explicit((const _Atomic uint32_t *)addr, memory_order_acquire);
+    float v;
+    memcpy(&v, &bits, 4);
+    return v;
+}
+
+static void botw_phys_store_f32(void *addr, float v) {
+    uint32_t bits;
+    memcpy(&bits, &v, 4);
+    atomic_store_explicit((_Atomic uint32_t *)addr, bits, memory_order_release);
+}
+
+static uint64_t botw_phys_pack_state(uint64_t gen, int tick) {
+    return (gen << BOTW_PHYS_GEN_SHIFT) | (uint64_t)(tick ? 1u : 0u);
+}
+
+static int botw_phys_table_count(void) {
+    return g_botw_phys_table_len > 0 && g_botw_phys_table_len <= BOTW_PHYS_TRACKED
+               ? g_botw_phys_table_len
+               : BOTW_PHYS_WORLDS;
+}
+
+static int botw_phys_is_idle(uint64_t last_seq, uint64_t last_ns, uint64_t seq, uint64_t now_ns) {
+    uint64_t seq_gap = seq - last_seq;
+    uint64_t ns_gap = now_ns > last_ns ? now_ns - last_ns : 0;
+    return seq_gap > BOTW_PHYS_STALE_STEPS || ns_gap > BOTW_PHYS_STALE_NS;
+}
+
+static void botw_phys_release_table_slot_locked(int slot) {
+    uint8_t op1 = g_botw_phys_slot_owner_plus1[slot];
+    if (op1) {
+        g_botw_phys_worlds[op1 - 1].table_slot_plus1 = 0;
+        g_botw_phys_worlds[op1 - 1].slot_gen = 0;
+        g_botw_phys_slot_owner_plus1[slot] = 0;
+    }
+    if (g_botw_phys_table) {
+        /* Bump monotonic generation and set safe tick=1 BEFORE clearing solver_info so any concurrent
+           (seq1, key, seq2) reader observes seq1 != seq2 even across an A -> B -> A recycle. */
+        uint64_t g = ++g_botw_phys_gen;
+        atomic_store_explicit(&g_botw_phys_table[slot].tick, botw_phys_pack_state(g, 1), memory_order_release);
+        atomic_store_explicit(&g_botw_phys_table[slot].solver_info, 0, memory_order_release);
+    }
+}
+
+static void botw_phys_tick_reset(void) {
+    botw_phys_lock();
+    g_botw_phys_seq = 0;
+    memset(g_botw_phys_worlds, 0, sizeof g_botw_phys_worlds);
+    memset(g_botw_phys_slot_owner_plus1, 0, sizeof g_botw_phys_slot_owner_plus1);
+    if (g_botw_phys_table) {
+        const int n = botw_phys_table_count();
+        for (int i = 0; i < n; i++) {
+            uint64_t g = ++g_botw_phys_gen;
+            atomic_store_explicit(&g_botw_phys_table[i].tick, botw_phys_pack_state(g, 1), memory_order_release);
+            atomic_store_explicit(&g_botw_phys_table[i].solver_info, 0, memory_order_release);
+        }
+    }
+    botw_phys_unlock();
+}
+
+static int botw_phys_find_world_locked(uint64_t world, uint64_t seq, uint64_t now_ns, int *fresh) {
+    int free_idx = -1, idle_idx = -1;
+    for (int i = 0; i < BOTW_PHYS_TRACKED; i++) {
+        uint64_t w = g_botw_phys_worlds[i].world;
+        if (w == world) {
+            if (botw_phys_is_idle(g_botw_phys_worlds[i].last_seq, g_botw_phys_worlds[i].last_ns, seq, now_ns))
+                g_botw_phys_worlds[i].frames = 0.0f;
+            *fresh = 0;
+            return i;
+        }
+        if (!w) {
+            if (free_idx < 0) free_idx = i;
+        } else if (botw_phys_is_idle(g_botw_phys_worlds[i].last_seq, g_botw_phys_worlds[i].last_ns, seq, now_ns)) {
+            if (idle_idx < 0 || g_botw_phys_worlds[i].last_seq < g_botw_phys_worlds[idle_idx].last_seq)
+                idle_idx = i;
+        }
+    }
+    int idx = free_idx >= 0 ? free_idx : idle_idx;
+    if (idx < 0) return -1;   /* all software slots belong to currently active worlds; never evict */
+    if (g_botw_phys_worlds[idx].table_slot_plus1)
+        botw_phys_release_table_slot_locked((int)g_botw_phys_worlds[idx].table_slot_plus1 - 1);
+    memset(&g_botw_phys_worlds[idx], 0, sizeof g_botw_phys_worlds[idx]);
+    g_botw_phys_worlds[idx].world = world;
+    *fresh = 1;
+    return idx;
+}
+
+static int botw_phys_acquire_table_slot_locked(int world_idx, uint64_t seq, uint64_t now_ns) {
+    if (g_botw_phys_worlds[world_idx].table_slot_plus1)
+        return (int)g_botw_phys_worlds[world_idx].table_slot_plus1 - 1;
+    const int n = botw_phys_table_count();
+    int free_slot = -1, idle_slot = -1;
+    for (int s = 0; s < n; s++) {
+        uint8_t op1 = g_botw_phys_slot_owner_plus1[s];
+        if (!op1) { free_slot = s; break; }
+        const BotwPhysWorld *ow = &g_botw_phys_worlds[op1 - 1];
+        if (botw_phys_is_idle(ow->last_seq, ow->last_ns, seq, now_ns)) {
+            if (idle_slot < 0 || ow->last_seq < g_botw_phys_worlds[g_botw_phys_slot_owner_plus1[idle_slot] - 1].last_seq)
+                idle_slot = s;
+        }
+    }
+    int slot = free_slot >= 0 ? free_slot : idle_slot;
+    if (slot < 0) return -1;   /* all veneer slots belong to currently active worlds; do not evict */
+    if (g_botw_phys_slot_owner_plus1[slot]) botw_phys_release_table_slot_locked(slot);
+    g_botw_phys_slot_owner_plus1[slot] = (uint8_t)(world_idx + 1);
+    g_botw_phys_worlds[world_idx].table_slot_plus1 = (uint8_t)(slot + 1);
+    return slot;
+}
+
+#ifndef BOTW_PHYS_SKIP_CLASS_MASK
+#define BOTW_PHYS_SKIP_CLASS_MASK 0u
+#endif
 
 static int botw_phys_tick(uint64_t world) {
     if (!world || !g_botw_phys_step_data) return 1;
-    int slot = botw_phys_find_world(world);
-    if (slot < 0) return 1;
-    BotwPhysWorld *p = &g_botw_phys_worlds[slot];
 
-    uint32_t lo = (uint32_t)atomic_load_explicit(g_botw_phys_step_data, memory_order_relaxed);
+    uint32_t lo = (uint32_t)atomic_load_explicit(g_botw_phys_step_data, memory_order_acquire);
     float r;
     memcpy(&r, &lo, 4);
     if (!(r > 0.0f) || r > 1.0f) r = 1.0f;
 
-    p->frames += r;
-    int tick = p->frames >= 0.999f;
-    if (tick) p->frames = fmaxf(p->frames - 1.0f, 0.0f);
-
-    if (g_botw_phys_table) {
-        atomic_store_explicit(&g_botw_phys_table[slot].tick, (uint64_t)(unsigned)tick, memory_order_release);
-        if (atomic_load_explicit(&g_botw_phys_table[slot].solver_info, memory_order_relaxed) != world + BOTW_PHYS_SOLVER_INFO)
-            atomic_store_explicit(&g_botw_phys_table[slot].solver_info, world + BOTW_PHYS_SOLVER_INFO, memory_order_release);
+    uint64_t now_ns = botw_phys_now_ns();
+    botw_phys_lock();
+    uint64_t seq = ++g_botw_phys_seq;
+    int fresh = 0;
+    int idx = botw_phys_find_world_locked(world, seq, now_ns, &fresh);
+    if (idx < 0) {
+        botw_phys_unlock();
+        return 1;
     }
+    BotwPhysWorld *p = &g_botw_phys_worlds[idx];
 
+    int recreated = 0;
     for (int i = 0; i < 6; i++) {
-        float *m = (float *)(uintptr_t)(world + BOTW_PHYS_CLASSES + 0x20u * (unsigned)i + 8u);
-        if (m[0] != p->put[i][0] || m[1] != p->put[i][1]) {
-            p->game[i][0] = m[0];
-            p->game[i][1] = m[1];
+        if (BOTW_PHYS_SKIP_CLASS_MASK & (1u << i)) continue;
+        uint8_t *m = (uint8_t *)(uintptr_t)(world + BOTW_PHYS_CLASSES + 0x20u * (unsigned)i + 8u);
+        float m0 = botw_phys_load_f32(m);
+        float m1 = botw_phys_load_f32(m + 4);
+        if (fresh || m0 != p->put[i][0] || m1 != p->put[i][1]) {
+            if (!fresh && p->put_r != 0.0f) recreated = 1;
+            p->game[i][0] = m0;
+            p->game[i][1] = m1;
             p->put_r = 0.0f;
         }
         if (r == p->put_r) continue;
-        m[0] = p->put[i][0] = (r == 1.0f) ? p->game[i][0] : powf(p->game[i][0], r);
-        m[1] = p->put[i][1] = p->game[i][1] * r;
+        float n0 = (r == 1.0f) ? p->game[i][0] : powf(p->game[i][0], r);
+        float n1 = p->game[i][1] * r;
+        p->put[i][0] = n0;
+        p->put[i][1] = n1;
+        botw_phys_store_f32(m, n0);
+        botw_phys_store_f32(m + 4, n1);
     }
     p->put_r = r;
+    if (recreated) p->frames = 0.0f;
+
+    p->frames += r;
+    int tick = p->frames >= 0.999f;
+    if (tick) p->frames = fmaxf(p->frames - 1.0f, 0.0f);
+    p->last_seq = seq;
+    p->last_ns = now_ns;
+
+    if (g_botw_phys_table) {
+        const uint64_t sinfo = world + BOTW_PHYS_SOLVER_INFO;
+        int slot = botw_phys_acquire_table_slot_locked(idx, seq, now_ns);
+        if (slot >= 0) {
+            uint64_t cur = atomic_load_explicit(&g_botw_phys_table[slot].solver_info, memory_order_relaxed);
+            if (cur == sinfo) {
+                atomic_store_explicit(&g_botw_phys_table[slot].tick,
+                                      botw_phys_pack_state(p->slot_gen, tick), memory_order_release);
+            } else {
+                if (cur != 0) {
+                    uint64_t g0 = ++g_botw_phys_gen;
+                    atomic_store_explicit(&g_botw_phys_table[slot].tick,
+                                          botw_phys_pack_state(g0, 1), memory_order_release);
+                    atomic_store_explicit(&g_botw_phys_table[slot].solver_info, 0, memory_order_release);
+                }
+                /* Publish new owner key while state still has tick=1, then advance gen and publish tick. */
+                atomic_store_explicit(&g_botw_phys_table[slot].solver_info, sinfo, memory_order_release);
+                uint64_t g1 = ++g_botw_phys_gen;
+                p->slot_gen = g1;
+                atomic_store_explicit(&g_botw_phys_table[slot].tick,
+                                      botw_phys_pack_state(g1, tick), memory_order_release);
+            }
+        }
+    }
+    botw_phys_unlock();
     return tick;
 }
 

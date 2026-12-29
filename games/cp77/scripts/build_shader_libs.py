@@ -249,7 +249,6 @@ def main():
                 tmp_src.unlink(missing_ok=True)
 
     failed, done = [], 0
-    os.environ.setdefault('TOTK_GAME_SLOT_DIR', str(Path.home() / 'Library/Application Support/MacNativeGames/TOTK/game-slot'))
     with GameSlot(owner='build', purpose='CP77 offline Metal libraries', expect_seconds=1800):
         with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
             for source_hash, parser_depth, f in pool.map(compile_one, todo.items()):

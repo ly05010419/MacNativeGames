@@ -32,7 +32,8 @@ import mod_folder                                  # noqa: E402
 import test_file_handles as handles                # noqa: E402
 import test_start_notice                           # noqa: E402
 from install_texture_pack import prepare           # noqa: E402
-from make_mod_manifest import HEAPDEF, heap_sizes  # noqa: E402
+from make_mod_manifest import HEAPDEF, heap_sizes, installed_pack  # noqa: E402
+from texture_pack_tables import HEAPDEF_OUNCE      # noqa: E402
 from test_mod_heap_tables import DICTIONARY, fonts   # noqa: E402
 from test_mod_manifest import fake_romfs, run, sarc   # noqa: E402
 from test_texture_pack_install import heap         # noqa: E402
@@ -437,6 +438,158 @@ class TheGame(Case):
         self.assertEqual(self.game()[B], f'{self.mods}/{B}')
         self.assertIn(f"42 files from {self.mods} replace the texture pack's", self.log)   # B, the 40 and the size table
         self.assertLess(len(self.log.splitlines()), 40, self.log)
+
+
+@unittest.skipUnless(sys.platform == 'darwin' and handles.compiler(), "needs a Mac's compiler and CoreFoundation")
+class TheTk2Game(unittest.TestCase):
+    """Tears of the Kingdom NS2 (GAME_TOTK2) texture pack installation, mod merging, and romfs.c overlay mounting."""
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        folder = Path(tmp.name)
+        (folder / 'stubs.c').write_text(test_start_notice.STUBS)
+        for header, text in handles.GENERATED.items():
+            (folder / header).write_text(text)
+        flags = ['-DGAME_TOTK_RT=1', '-DGAME_TOTK2=1', '-DGAME_NS2=1', *handles.includes(ROOT / 'games/totk'), f'-I{folder}']
+        source = ROOT / 'games/totk/runtime/romfs.c'
+        cls.program, problem = handles.build(folder, 'test-tk2',
+                                             [(ROOT / 'tests/texture_pack_with_mods.c', [f'-DHANDLE_SOURCE="{source}"']),
+                                              (folder / 'stubs.c', [])], flags, ['-framework', 'CoreFoundation'])
+        if not cls.program:
+            raise AssertionError(problem)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.app = self.root / 'Tears of the Kingdom NS2.app'
+        self.table = 'System/Resource/ResourceSizeTable.Product.143.Nin_Ounce_NVN2.rsizetable.zs'
+        self.nx_table = TABLE
+        self.ounce_heaps = dict(TextureHeap=4587520, Graphics=403456, DynamicTextureAllocatorMem=212992,
+                                NvInitializeGraphics=0, ReservedByFramework=34816, RSDB=300, UI=51832, **{'草': 9318})
+        self.nx_heaps = dict(TextureHeap=506880, Graphics=201728, DynamicTextureAllocatorMem=113664,
+                             NvInitializeGraphics=16384, ReservedByFramework=43008, RSDB=300, UI=45688, **{'草': 9318})
+        self.romfs = fake_romfs(self.app / 'Contents/Resources/totk/extracted/tk2/romfs', {
+            HEAPDEF: zstd.compress(heap(self.nx_heaps)),
+            HEAPDEF_OUNCE: zstd.compress(heap(self.ounce_heaps)),
+            self.nx_table: table(STOCK),
+            self.table: table(STOCK),
+            A: b'a' * 10, B: b'b' * 10, C: b'original c',
+        })
+        (self.app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'org.macnativegames.totk2'}))
+        self.home = self.root / 'home'
+        home = patch.dict(os.environ, HOME=str(self.home), MNG_LANG='en')
+        home.start()
+        self.addCleanup(home.stop)
+        self.mods = mod_folder.mods_folder('tk2')
+        self.data = self.mods.parents[1]
+        self.mods.mkdir(parents=True)
+        self.overlays = self.romfs.parent / 'romfs-patches-out'
+        orig_zs = zstd.compress(heap(self.ounce_heaps))
+        for mode, extra in (('3840x2160', 536576), ('5120x2880', 1126400)):
+            grown = {**self.ounce_heaps, 'Graphics': self.ounce_heaps['Graphics'] + extra,
+                     'DynamicTextureAllocatorMem': self.ounce_heaps['DynamicTextureAllocatorMem'] + extra}
+            raw = zstd.compress(heap(grown))
+            put(self.overlays / mode, HEAPDEF_OUNCE, raw)
+            (self.overlays / mode / 'manifest.tsv').write_text(
+                '\t'.join((HEAPDEF_OUNCE, str(len(raw)), *(hashlib.sha256(b).hexdigest() for b in (raw, orig_zs)))) + '\n')
+
+    def game(self, pack=True, mods=True, output=None):
+        env = dict(TEST_SETTINGS=str(self.data), TOTK_ROMFS_PATCHES='0', TOTK_ROMFS_MODS=str(self.mods) if mods else '0',
+                   TOTK_ROMFS_PATCHES_OUT=str(self.overlays), TOTK_SLOT_OWNER='user', TOTK_UI_LANG='en',
+                   **({'TOTK_TEXTURE_PACK': '1'} if pack else {}), **({'TEST_OUTPUT': output} if output else {}))
+        ran = subprocess.run([self.program, self.romfs, self.table, A, B, C, HEAPDEF_OUNCE], env=env,
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(ran.returncode, 0, ran.stderr[-2000:])
+        self.log = ran.stderr
+        return dict(line.split('\t', 1) for line in ran.stdout.splitlines())
+
+    def test_tk2_pack_mounts_overlays_and_merges_with_mods(self):
+        source = self.root / 'hd-source'
+        put(source, HEAPDEF, zstd.compress(heap({**self.nx_heaps, 'TextureHeap': 3925880, '草': 19318})))
+        for texture in (A, B):
+            put(source, texture, b'P' * 510)
+        pack = self.root / 'installed-tk2'
+        prepare(source, self.app, 'tk2', pack)
+        (self.data / 'texture-pack-path.txt').write_text(f'{pack}\n')
+        self.assertEqual(installed_pack('tk2'), pack)
+        self.assertIsNone(installed_pack('v143'))
+
+        # Pack alone: heap-default, 3840x2160, and 5120x2880 overlays all resolve to the pack's Ounce HeapDef
+        self.assertEqual(self.game(pack=True, mods=False), {
+            self.table: f'{pack}/{self.table}', A: f'{pack}/{A}', B: f'{pack}/{B}', C: 'original',
+            HEAPDEF_OUNCE: f'{pack}/heap-default/{HEAPDEF_OUNCE}'})
+        self.assertIn('NS2 memory layout', self.log)
+        for mode in ('3840x2160', '5120x2880'):
+            self.assertEqual(self.game(pack=True, mods=False, output=mode)[HEAPDEF_OUNCE],
+                             f'{pack}/romfs-patches-out/{mode}/{HEAPDEF_OUNCE}')
+        # Pack disabled: stock resources & app overlays
+        self.assertEqual(self.game(pack=False, mods=False, output='3840x2160')[HEAPDEF_OUNCE],
+                         f'{self.overlays}/3840x2160/{HEAPDEF_OUNCE}')
+
+        # Mods + pack: Ounce ResourceSizeTable & Ounce HeapDef merge cleanly into .texture-pack/
+        put(self.mods, B, b'mod b')
+        put(self.mods, C, b'mod c')
+        put(self.mods, self.table, table({**STOCK, 'Pack/C.pack': 9000}))
+        put(self.mods, HEAPDEF_OUNCE, zstd.compress(heap({**self.ounce_heaps, 'RSDB': 900})))
+        applied = run(self.mods, '--app', self.app, '--version', 'tk2')
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertFalse(mod_tools.recheck(ROOT, self.app, 'tk2', self.mods))
+        self.assertEqual(self.game(pack=True, mods=True, output='3840x2160'), {
+            self.table: f'{self.mods}/.texture-pack/{self.table}',
+            A: f'{pack}/{A}', B: f'{self.mods}/{B}', C: f'{self.mods}/{C}',
+            HEAPDEF_OUNCE: f'{self.mods}/.texture-pack/heap/romfs-patches-out/3840x2160/{HEAPDEF_OUNCE}'})
+        merged_4k = heap_sizes(zstd.decompress(
+            (self.mods / '.texture-pack/heap/romfs-patches-out/3840x2160' / HEAPDEF_OUNCE).read_bytes()))
+        self.assertEqual(merged_4k['RSDB'], 900)
+        self.assertEqual(merged_4k['草'], 19318)
+        self.assertEqual(merged_4k['Graphics'], 403456 + 536576)
+        self.assertEqual(merged_4k['NvInitializeGraphics'], 0)
+        self.assertEqual(tab_mods.say('changed.tk2'), tab_mods.say('changed.totk'))
+
+    def test_tk2_rejects_nx_only_texture_pack_and_nx_only_heap_overlay(self):
+        # Build a genuine Switch 1 v143 installed pack whose .txtg and NX tables match tk2 RomFS originals
+        v143_app = self.root / 'Tears of the Kingdom.app'
+        v143_romfs = fake_romfs(v143_app / 'Contents/Resources/totk/extracted/v143/romfs', {
+            HEAPDEF: zstd.compress(heap(self.nx_heaps)),
+            self.nx_table: table(STOCK),
+            A: b'a' * 10, B: b'b' * 10, C: b'original c',
+        })
+        orig_nx = zstd.compress(heap(self.nx_heaps))
+        grown_nx = zstd.compress(heap({**self.nx_heaps, 'Graphics': self.nx_heaps['Graphics'] + 50,
+                                       'DynamicTextureAllocatorMem': self.nx_heaps['DynamicTextureAllocatorMem'] + 50}))
+        put(v143_romfs.parent / 'romfs-patches-out/3840x2160', HEAPDEF, grown_nx)
+        (v143_romfs.parent / 'romfs-patches-out/3840x2160/manifest.tsv').write_text(
+            '\t'.join((HEAPDEF, str(len(grown_nx)), *(hashlib.sha256(b).hexdigest() for b in (grown_nx, orig_nx)))) + '\n')
+        source = self.root / 'v143-pack-source'
+        put(source, HEAPDEF, zstd.compress(heap({**self.nx_heaps, 'TextureHeap': 3925880, '草': 19318})))
+        put(source, A, b'P' * 510)
+        nx_pack = self.root / 'installed-v143'
+        prepare(source, v143_app, 'v143', nx_pack)
+
+        # Pointing GAME_TOTK2 at the v143 NX-only pack must fail cleanly instead of mounting stock Ounce tables
+        (self.data / 'texture-pack-path.txt').write_text(f'{nx_pack}\n')
+        for mode in (None, '3840x2160'):
+            with self.subTest(case='nx_only_pack', output=mode):
+                ended = self.game(pack=True, mods=False, output=mode)
+                self.assertIn('missing Ounce resource size table', ended.get('ended', ''))
+                self.assertIn('texture pack', ended.get('notice', ''))
+
+        # A pack with Ounce RESTBL in its base manifest but NX-only HeapDef in heap-default / 3840x2160 must fail too
+        tk2_pack = self.root / 'installed-tk2-bad-heap'
+        prepare(source, self.app, 'tk2', tk2_pack)
+        shutil.copytree(nx_pack / 'heap-default', tk2_pack / 'heap-default', dirs_exist_ok=True)
+        (tk2_pack / 'heap-default' / HEAPDEF_OUNCE).unlink()
+        shutil.copytree(nx_pack / 'romfs-patches-out/3840x2160', tk2_pack / 'romfs-patches-out/3840x2160', dirs_exist_ok=True)
+        (tk2_pack / 'romfs-patches-out/3840x2160' / HEAPDEF_OUNCE).unlink()
+        (self.data / 'texture-pack-path.txt').write_text(f'{tk2_pack}\n')
+        for mode in (None, '3840x2160'):
+            with self.subTest(case='nx_only_heap_overlay', output=mode):
+                ended = self.game(pack=True, mods=False, output=mode)
+                self.assertIn('missing Ounce HeapDef', ended.get('ended', ''))
+                self.assertIn('texture pack', ended.get('notice', ''))
 
 
 if __name__ == '__main__':

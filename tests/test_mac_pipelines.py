@@ -119,16 +119,21 @@ class MacPipelinesStamp(unittest.TestCase):
         (self.build / 'totk-native').write_bytes(b'binary')
         (self.build / 'shader-libs').mkdir()
 
-    def stamp(self):
+    def stamp(self, version='v143', env=None):
         """The stamp mac_pipelines writes, and whether the tool was asked to check the last archive (TOTK_PAR_RECHECK)."""
         import contextlib
+        import os
         from unittest import mock
-        with mock.patch.object(build_app, 'run_outside_bundle', return_value=contextlib.nullcontext('tool')), \
+        clean = {k: v for k, v in os.environ.items() if k != 'TOTK_PSO_MTL4'}
+        if env:
+            clean.update(env)
+        with mock.patch.dict(os.environ, clean, clear=True), \
+                mock.patch.object(build_app, 'run_outside_bundle', return_value=contextlib.nullcontext('tool')), \
                 mock.patch.object(build_app, 'run') as ran, mock.patch.object(build_app, 'last_json', return_value={}), \
                 mock.patch.object(build_app, 'say'):
-            build_app.mac_pipelines(self.tree, self.res, 'v143', self.logs)
+            build_app.mac_pipelines(self.tree, self.res, version, self.logs)
         recheck = ran.call_args.kwargs['env']['TOTK_PAR_RECHECK']
-        return (self.tree / 'build/mac-pipelines/v143/inputs.txt').read_text().split()[0], recheck
+        return (self.tree / f'build/mac-pipelines/{version}/inputs.txt').read_text().split()[0], recheck
 
     def test_a_new_library_set_checks_the_archive_again(self):
         import hashlib
@@ -137,13 +142,53 @@ class MacPipelinesStamp(unittest.TestCase):
         self.assertEqual(none, hashlib.sha256(b''.join(p.read_bytes() for p in inputs)).hexdigest(),
                          'an app without libraries keeps the stamp it had')
         self.assertEqual(self.stamp(), (none, '0'))
-        (self.build / 'shader-libs' / ('a' * 64 + '.metallib')).write_bytes(b'lib')
+        lib_a = self.build / 'shader-libs' / ('a' * 64 + '.metallib')
+        lib_a.write_bytes(b'lib')
         one, recheck = self.stamp()
         self.assertNotEqual(one, none)
         self.assertEqual(recheck, '1')
         self.assertEqual(self.stamp(), (one, '0'))
+        # Modifying variant/shader library bytes with the same filename invalidates the fingerprint.
+        lib_a.write_bytes(b'lib-modified-bytes')
+        mod, recheck_mod = self.stamp()
+        self.assertNotEqual(mod, one)
+        self.assertEqual(recheck_mod, '1')
         (self.build / 'shader-libs' / ('b' * 64 + '.metallib')).write_bytes(b'lib')
-        self.assertNotEqual(self.stamp()[0], one)
+        self.assertNotEqual(self.stamp()[0], mod)
+
+    def test_bw2_archive_mode_toggle_and_variant_bytes_invalidate_fingerprint(self):
+        lib = self.build / 'shader-libs' / ('c' * 64 + '.metallib')
+        lib.write_bytes(b'variant-v1')
+        pso4_stamp, recheck1 = self.stamp('bw2')
+        self.assertEqual(recheck1, '1')
+        self.assertEqual(self.stamp('bw2'), (pso4_stamp, '0'))
+        legacy_stamp, recheck2 = self.stamp('bw2', {'TOTK_PSO_MTL4': '0'})
+        self.assertNotEqual(legacy_stamp, pso4_stamp)
+        self.assertEqual(recheck2, '1')
+        self.assertEqual(self.stamp('bw2', {'TOTK_PSO_MTL4': '0'}), (legacy_stamp, '0'))
+        back_stamp, recheck3 = self.stamp('bw2')
+        self.assertEqual((back_stamp, recheck3), (pso4_stamp, '1'))
+        lib.write_bytes(b'variant-v2')
+        changed_stamp, recheck4 = self.stamp('bw2')
+        self.assertNotEqual(changed_stamp, pso4_stamp)
+        self.assertEqual(recheck4, '1')
+
+    def test_mac_pipeline_files_omits_mtl4_when_disabled(self):
+        import os
+        from unittest import mock
+        made, seed = self.tree / 'made/pipelines', self.tree / 'out-seed'
+        m4 = made.parent / 'pipelines-mtl4'
+        made.mkdir(parents=True); m4.mkdir(parents=True); seed.mkdir(parents=True)
+        (made / 'old.metalarchive').write_bytes(b'legacy')
+        (made / 'old.keys').write_text('k1\n')
+        (m4 / 'new-1.mtl4a').write_bytes(b'mtl4')
+        (m4 / 'new-1.keys').write_text('k1\nk2\n')
+        os.utime(made / 'old.keys', (1000, 1000)); os.utime(m4 / 'new-1.keys', (2000, 2000))
+        with mock.patch.dict(os.environ, {'TOTK_PSO_MTL4': '0'}):
+            n = build_app.mac_pipeline_files(made, seed, 'applegpu_g15s', 'c')
+        self.assertEqual(n, 1)
+        self.assertEqual((seed / 'pipelines-applegpu_g15s.tsv').read_text(), 'k1\told\n')
+        self.assertFalse(any(p.suffix == '.mtl4a' for p in seed.iterdir()))
 
 
 if __name__ == '__main__':

@@ -16,8 +16,12 @@ class StorageReuse(unittest.TestCase):
     def test_only_finished_same_sized_renderings_are_written_back(self):
         source = (GFX / 'nvn_mtl.m').read_text(errors='replace')
         body = re.search(r'void mtl_wb_storage_reused\(.*?\n\}', source, re.S).group(0)
-        for needed in ('n > WB_SNAP_MAX', 'e->t.L.size != n', 'e->fence > done', 'wb_write_list(list, nl, 0)'):
+        for needed in ('n > WB_SNAP_MAX', 'e->t.L.size != n', 'e->fence > done'):
             self.assertIn(needed, body)
+        self.assertRegex(body, r'wb_(?:write_list\(list, nl, 0\)|run_list_fly\(list, nl, 0, &fly\))')
+        if 'wb_run_list_fly(' in body:
+            helper = re.search(r'static void wb_run_list_fly\(.*?\n\}', source, re.S).group(0)
+            self.assertIn('wb_write_list(', helper)
 
     def test_a_finalized_texture_made_again_takes_its_pending_rendering(self):
         # 2026-12-03 (user-tile-1: ser=605922 rendered at f20253, finalized, made again at f74683 from pool bytes the render
@@ -42,8 +46,12 @@ class StorageReuse(unittest.TestCase):
         # per-frame transient targets.
         source = (GFX / 'nvn_mtl.m').read_text(errors='replace')
         body = re.search(r'void mtl_wb_fence_done\(.*?\n\}', source, re.S).group(0)
-        for needed in ('e->fence > done', 'WB_FENCE_SMALL_MAX', 'WB_SNAP_MAX', 'WB_FENCE_QUIET_FRAMES', 'wb_write_list(list, nl, 0)'):
+        for needed in ('e->fence > done', 'WB_FENCE_SMALL_MAX', 'WB_SNAP_MAX', 'WB_FENCE_QUIET_FRAMES'):
             self.assertIn(needed, body)
+        self.assertRegex(body, r'wb_(?:write_list\(list, nl, 0\)|run_list_fly\(list, nl, 0, &fly\))')
+        if 'wb_run_list_fly(' in body:
+            helper = re.search(r'static void wb_run_list_fly\(.*?\n\}', source, re.S).group(0)
+            self.assertIn('wb_write_list(', helper)
         note = re.search(r'static void wb_note\(.*?\n\}', source, re.S).group(0)
         self.assertIn('e->frame = frame', note)
 

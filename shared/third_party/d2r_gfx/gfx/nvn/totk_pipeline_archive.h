@@ -184,8 +184,8 @@ static int par_batch_size(void) {
 #endif
 #endif
 static int par_enabled(void) {
-    static int on = -1;
-    if (on < 0) { const char *e = getenv("TOTK_PIPELINE_ARCHIVE"); on = !(e && !strcmp(e, "0")); }
+    static int on; static dispatch_once_t once;
+    dispatch_once(&once, ^{ const char *e = getenv("TOTK_PIPELINE_ARCHIVE"); on = !(e && !strcmp(e, "0")); });
     return on;
 }
 // The first run without valid archives: fill them in the background without keeping the pipelines (iOS; the full
@@ -356,6 +356,7 @@ static NSArray<NSDictionary *> *par_ga_dirs(void) {   // @{path, own}
     return dirs;
 #else
 #ifdef PSO4_BUILT
+static int par4_on(void);                                              // nvn_pso4.h: off with TOTK_PSO_MTL4=0 or device libs
 static NSUInteger par4_load_dir(id<MTLDevice> dev, uint64_t *bytes);   // nvn_pso4.h: the Metal 4 archive's own files
 static BOOL par4_name(NSString *name);                                 // a Metal 4 file's name (m4:<base>, m4-<stem>)
 static void par4_open_all(id<MTLDevice> dev);                          // every Metal 4 file opened in the background
@@ -522,11 +523,24 @@ static NSUInteger par_load_prebuilt(id<MTLDevice> dev) {
     for (NSString *line in [index componentsSeparatedByString:@"\n"]) {
         NSArray<NSString *> *c = [line componentsSeparatedByString:@"\t"];
         if (c.count != 2 || !c[0].length || !c[1].length || [c[1] containsString:@"/"]) continue;
+#ifdef PSO4_BUILT
+        /* TOTK_PSO_MTL4=0 (A/B): skip the app's Metal 4 entries before duplicate tracking so they neither shadow local
+           legacy files, trigger false duplicate counts, nor stop par_write from filling the legacy archive on this run. */
+        if (!par4_on() && par4_name(c[1])) continue;
+#endif
         /* A key listed twice: the App's index must give each key one file (build_app.py mac_pipeline_files). 2026-11-15:
            a pipeline written again stayed listed in its old file too, the old row came first, and the game took that
            stale pipeline, which Metal refused (14 mesh pipelines compiled again at every start): red, so it is seen. */
         if ([listed containsObject:c[0]]) { twice++; continue; }
         [listed addObject:c[0]];
+        /* Metal 4 entries (m4-<stem>) in the App's index cannot be opened by the legacy MTLBinaryArchive API: skip them
+           whenever Metal 4 is not compiled in or disabled at runtime (TOTK_PSO_MTL4=0 / TOTK_SHADER_DEVICE_LIBS=1), so
+           they never shadow a device's own legacy file or pollute g_par_have. */
+#ifdef PSO4_BUILT
+        if (par4_name(c[1]) && !par4_on()) continue;
+#else
+        if ([c[1] hasPrefix:@"m4-"]) continue;
+#endif
         NSString *own = g_par_where[c[0]], *app = par_app_name(c[1]);
         /* The device's own file wins; the app's is asked when it misses (par_app_retry): it was written after one of the
            app's files missed (an older macOS took them), or by another app of the game (other libraries). */
@@ -744,7 +758,7 @@ static void par_open_dir(id<MTLDevice> dev) {
 #else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
 #else
-#if defined(GAME_OOT) || defined(GAME_TOTK2)
+#if defined(GAME_OOT) || defined(GAME_TOTK2) || defined(GAME_BOTW2)
 /* Ocarina of Time: at most TOTK_PAR_OPEN_MAX (256) archive files stay open, least recently used out first; 0 keeps every
    one (A/B). iOS: an open archive keeps its file mapped, one vnode each, and the iPad (A16) has about 11,400 for the whole
    device: with the device archive at one file per pipeline (19,750 files, 2026-11-13) the warm-up kept every one open and
@@ -752,17 +766,17 @@ static void par_open_dir(id<MTLDevice> dev) {
    (2026-11-16): each open archive keeps about 116 KB of Metal's flatbuffers on the heap, 3,878 of them 452 MB after the
    warm-up opened the App's 3,800 files (heap with MallocStackLogging, scratch/runs/2026-11/oot-mem10g/msl-1). A pipeline
    already made does not need its archive; a later lookup in a closed file opens it again. Under g_par_mu.
-   Tears of the Kingdom NS2: the same limit, but only from the end of the start-up warm-up on. The warm-up keeps every file it
-   opens, since its rows come back to the same files; then all of them close (par_close_all) and the limit starts. On iOS the
-   other lists are filled into the archive after that, with the limit on: each open file holds a vnode there.
-   TOTK_PAR_CLOSE=0 keeps every file (A/B). */
+   Tears of the Kingdom NS2 and Breath of the Wild NS2: the same limit, but only from the end of the start-up warm-up on.
+   The warm-up keeps every file it opens, since its rows come back to the same files; then all of them close (par_close_all)
+   and the limit starts. On iOS the other lists are filled into the archive after that, with the limit on: each open file
+   holds a vnode there. TOTK_PAR_CLOSE=0 keeps every file (A/B). */
 static NSMutableArray<NSString *> *g_par_open_lru; static uint64_t g_par_open_closed;
-#ifdef GAME_TOTK2
+#if defined(GAME_TOTK2) || defined(GAME_BOTW2)
 static int g_par_lru_live;   // set by par_close_all; under g_par_mu
 static int par_close_off(void) { const char *e = getenv("TOTK_PAR_CLOSE"); return e && !strcmp(e, "0"); }
 #endif
 static void par_open_note(NSString *name) {
-#ifdef GAME_TOTK2
+#if defined(GAME_TOTK2) || defined(GAME_BOTW2)
     if (!g_par_lru_live) return;
 #endif
     static NSUInteger cap; if (!cap) { const char *e = getenv("TOTK_PAR_OPEN_MAX"); long v = e && *e ? atol(e) : 256; cap = v == 0 ? NSUIntegerMax : (NSUInteger)(v < 8 ? 8 : v); }
@@ -776,7 +790,7 @@ static void par_open_note(NSString *name) {
             MLOG("pipeline archive: at most %lu files open at a time (vnodes): %llu closed so far", (unsigned long)cap, (unsigned long long)g_par_open_closed);
     }
 }
-#ifdef GAME_TOTK2
+#if defined(GAME_TOTK2) || defined(GAME_BOTW2)
 /* Closes every open archive file and starts the limit: at the end of the warm-up, or at the start without one. The
    dictionary is swapped under g_par_mu and the old one released outside it. A lookup in flight holds its own reference, and a
    later miss opens its file again (g_par_where stays). A second call keeps the files: the limit already bounds them. */

@@ -513,6 +513,13 @@ int runtime_app_launch(int argc, char **argv, char ***boot) {
         BOOL quick = [shaders isKindOfClass:NSString.class] && [shaders isEqualToString:@"title"];
         setenv("TOTK_BOARD_DIR", data.fileSystemRepresentation, 0);   // the leaderboard's folder (runtime/board_upload.h); a test run keeps its own;
         //   named first: the uploads below send the board's id with the rows (totk_inbox_board_id)
+        /* An App with every shader (MNGShaders 'full') loads the libraries of a program's shaders when the game sets them,
+           on background threads (nvn_mtl.m mtl_prog_prefetch), not one after another in the frame that first draws them.
+           With the memory saver (the default) that frame loaded about 200 on entering Hyrule Field: 252-288 ms, with this
+           131-141 ms (M4 Max, three runs each, 2026-12-27); about 180 MB more in memory. Only where the libraries are in
+           the App, 2 ms each: a quick App would compile them from source, about 145 ms each (#186), ahead of the ones its
+           draws wait for (docs/pipeline-prediction-stalls.md). TOTK_SHADER_PREFETCH=0 turns it off. */
+        if ([shaders isKindOfClass:NSString.class] && [shaders isEqualToString:@"full"]) setenv("TOTK_SHADER_PREFETCH", "1", 0);
         // a quick App always, any App while 诊断模式 is on (MNG Launcher's card switch, diagnostics.txt)
         if (quick) start_diagnostics(home, "quick App");
         else if (diagnostics_switch(data)) start_diagnostics(home, "诊断模式 (diagnostics.txt)");

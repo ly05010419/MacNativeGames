@@ -14,7 +14,7 @@ import time
 GAME=Path(__file__).resolve().parent
 if str(GAME.parents[1]) not in sys.path:sys.path.append(str(GAME.parents[1]))   # the repository root, after this folder
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)   # first here (#2045)
-from tools import app_info  # noqa: E402
+from tools import app_info, work_env  # noqa: E402
 from tools.port_app import adapter  # noqa: E402  a step that fails names its log (run_logged, run_to_log)
 VERSION='oot'
 TITLE='0400486024DEC000'
@@ -511,6 +511,24 @@ def compute_pipeline_archive(work, tree, lists, mode='full'):
     (target/'compute-manifest.json').write_text(json.dumps(report,indent=2)+'\n')
     return target
 
+def patched_shaders(tree,mode='full'):
+    """build/patched-shaders<suffix>.pack: the patched shader sources the pipeline-archive tool compiled (its folder's
+    variants/<SHA-256>.metal, nvn_mtl.m variant_record), which the App compiles before the title instead of in play
+    (nvn_patched_ahead.h). Raw deflate, a zero byte after each text. A file whose name is not its digest is left out.
+    None when there is none: the App then has no pack and compiles them when first drawn, as before."""
+    import zlib
+    suffix=shader_dirs(tree,mode)[2]
+    texts=[]
+    for p in sorted((tree/f'build/compute-pipelines/archive{suffix}/variants').glob('*.metal')):
+        text=p.read_bytes()
+        if text and b'\0' not in text and hashlib.sha256(text).hexdigest()==p.stem:texts.append(text)
+    if not texts:return None
+    packer=zlib.compressobj(6,zlib.DEFLATED,-15)
+    out=tree/f'build/patched-shaders{suffix}.pack';part=out.with_name(out.name+'.part')
+    part.write_bytes(packer.compress(b''.join(t+b'\0' for t in texts))+packer.flush());os.replace(part,out)
+    print(f'   patched shaders: {len(texts)} compiled before the title, {out.stat().st_size/1e6:.0f} MB',flush=True)
+    return out
+
 RENDER_ROWS=('R\t','B\t','T\t')   # the warm rows that are render pipelines (shader_list.py row kinds)
 MESH_ROWS=('M\t',)                 # mesh pipelines: archived since 2026-11-11 (nvn_mesh_tasks.inc mtk_archive_key)
 MESH_KEY='m'                       # their archive keys ('m' + 40 hex; render keys are hex, compute keys 'c' + hex)
@@ -604,6 +622,8 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     took('pool sources')
     pipelines=compute_pipeline_archive(work,tree,lists,mode) if shader_record else None
     took('pipeline archive')
+    patched=patched_shaders(tree,mode) if shader_record else None   # after the archive: the tool writes the sources
+    took('patched shaders')
     prepared=shader_bundle(tree,shader_record,mode) if shader_record else None
     piped=pipeline_bundle(tree,pipelines,suffix) if pipelines else None
     took('shader data and pipeline bundles')
@@ -672,13 +692,17 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     title,manifest=lists   # the archive's lists, beside the shader map, where the runtime and the launcher look (build_app.py resolve_lists)
     clone_file(title,data/'build/pso_title.tsv');clone_file(manifest,data/'build/pso_manifest.tsv')
     if c1:clone_file(c1,data/'build/c1_bounded.tsv')   # beside the shader map, where nvn_mtl.m c1_bounded_load reads it
+    if patched:clone_file(patched,data/'build/patched-shaders.pack')   # beside it too: nvn_mtl.m patched_ahead
     if pools:clone_file(pools,data/'build/pool_sources.tsv')   # beside it too: nvn_mtl.m pool_list_load
     if pipelines:check_archive_lists(data/'build')   # never an App whose archive was built from other lists
     took('App assembled')
     # VideoToolbox is the primary AV1 decoder; the bounded dav1d fallback is linked statically (build_app.codec_libraries
     # builds it from its pinned source), so the App carries no dylib for it, only its license.
     clone_file(GAME/'third_party/dav1d-COPYING',res/'licenses/dav1d-COPYING')
-    info=dict(CFBundleDevelopmentRegion='en',CFBundleExecutable='OcarinaOfTime',CFBundleIdentifier='org.macnativegames.oot',CFBundleName='Ocarina of Time',CFBundleDisplayName='Ocarina of Time',CFBundlePackageType='APPL',CFBundleShortVersionString='131072',CFBundleVersion='131072',LSMinimumSystemVersion='26.0',NSHighResolutionCapable=True,LSSupportsGameMode=True,GCSupportsControllerUserInteraction=True,CFBundleLocalizations=list(APP_LOCALIZATIONS))
+    # No Game Mode: with it macOS puts the GPU in a slow state about half a minute into play (M4 Max, 60 fps lock, 2K, on mains,
+    # 2026-12-27: 685 MHz and 100 % busy for 63 of 79 s in Hyrule Field; without it never, 1380 MHz and 69 % busy), and a
+    # heavier view then has no time left. games/ark/scripts/package_app.py leaves it out for the same reason.
+    info=dict(CFBundleDevelopmentRegion='en',CFBundleExecutable='OcarinaOfTime',CFBundleIdentifier='org.macnativegames.oot',CFBundleName='Ocarina of Time',CFBundleDisplayName='Ocarina of Time',CFBundlePackageType='APPL',CFBundleShortVersionString='131072',CFBundleVersion='131072',LSMinimumSystemVersion='26.0',NSHighResolutionCapable=True,LSSupportsGameMode=False,GCSupportsControllerUserInteraction=True,CFBundleLocalizations=list(APP_LOCALIZATIONS))
     icon=tree/'build/AppIcon.icns'   # the game's icon (assets/app-icon-original.json, made by build), as build_app.py puts it in the app
     if icon.is_file():clone_file(icon,res/'AppIcon.icns');info['CFBundleIconFile']='AppIcon'
     # The microphone, off unless the settings panel's switch is on (runtime/audio_input.h, app/launcher.m microphone_setting):
@@ -958,7 +982,7 @@ def tools_python(work,run):
     """<work>/venv's Python with requirements.txt, made when it is missing or broken (a Launcher moved away, the folder
     tidied up): an update makes it as the full build does, not only tells of it (the website's reports 401-403)."""
     py=work/'venv/bin/python'
-    if not py.exists():run([sys.executable,'-m','venv','--clear',work/'venv'],'python-environment',work)
+    if not work_env.usable(work/'venv'):run([sys.executable,'-m','venv','--clear',work/'venv'],'python-environment',work)
     dependencies=subprocess.run([py,'-c','import lz4.block,capstone,zbic'],capture_output=True)
     if dependencies.returncode:run([py,'-m','pip','install','-r',GAME/'requirements.txt'],'python-dependencies',work)
     return py

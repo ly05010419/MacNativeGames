@@ -292,6 +292,12 @@ def data_folder(display_version):
     return "ACNH" if display_version == "1.2.1" else f"ACNH-{display_version}"
 
 
+def mods_version(display_version):
+    """The version key of the app's RomFS mods folder (runtime/game_version.h TOTK_GAME_DIR; shared/scripts/mod_folder.py
+    ACNH_FOLDERS)."""
+    return {"1.2.1": "acnh121", "3.0.1": "acnh301", "3.0.3": "acnh303"}.get(display_version, f"acnh{display_version.replace('.', '')}")
+
+
 def place_shader_data(app: Path, game: Path, work: Path, version: str, seed, logs: Path):
     """The shader seed verify_inputs checked (None: no seed) and the precompiled Metal libraries in a ShaderData bundle of
     their own (tools/port_app/shader_data.py, as Tears of the Kingdom's build_app.shader_bundle), placed in
@@ -357,7 +363,8 @@ def assemble(output: Path, work: Path, prepared: Path, fonts: Path, icon, record
     launcher_src = HERE / "acnh_app_launcher.c"
     launcher_bin = macos / "Animal Crossing"
     bundle.compile_launcher(launcher_src, launcher_bin,
-                            defines=[f'ACNH_DATA_FOLDER="{data_folder(expected["display_version"])}"'])
+                            defines=[f'ACNH_DATA_FOLDER="{data_folder(expected["display_version"])}"',
+                                     f'ACNH_MODS_VERSION="{mods_version(expected["display_version"])}"'])
 
     # 2. Bundle game runtime and tools
     clone(work / "build/acnh-native", game / "build/acnh-native")

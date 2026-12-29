@@ -20,7 +20,12 @@ If a test here fails because someone turned something back, do not just update t
 each failure message says, and record the new measurements here and in issues_lessons.md.
 """
 from pathlib import Path
+import os
+import platform
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,18 +41,18 @@ def function(source, name):   # the definition, not a forward declaration
 
 class BotwSyncLagCopies(unittest.TestCase):
     def test_storage_copies_are_on_in_botw_and_mac_splr(self):
-        self.assertRegex(MTL, r'#if defined\(GAME_BOTW\) \|\| \(defined\(GAME_SPLR\) && !TARGET_OS_IPHONE\)\n'
+        self.assertRegex(MTL, r'#if defined\(GAME_BOTW\) \|\| defined\(GAME_BOTW2\) \|\| \(defined\(GAME_SPLR\) && !TARGET_OS_IPHONE\)\n'
                          r'#define SBUF_SNAP_DEFAULT 1\n#else\n#define SBUF_SNAP_DEFAULT 0\n#endif\n',
-            'Breath of the Wild must copy small read-only storage buffers at the encode by default while its sync lag is on: '
-            'without the copy the Game Over / name-card glyphs show another frame (PR #2201, 12,909 races). Turning it off '
+            'Breath of the Wild (Switch 1 and NS2) must copy small read-only storage buffers at the encode by default while its sync lag is on: '
+            'without the copy the Game Over / name-card glyphs show another frame (PR #2201, #2346, 12,909 races). Turning it off '
             'needs the wait made honest first (TOTK_SYNC_LAG off by default or a fence that keeps the frame rate) and '
             'OOT_RACE_CHECK=1 showing s=0 races on the same save; record the numbers in this file and in issues_lessons.md.')
         self.assertIn('on = e ? atoi(e) : SBUF_SNAP_DEFAULT;', MTL,
             'sbuf_snap_on must take SBUF_SNAP_DEFAULT when OOT_SBUF_SNAPSHOT is not set (Breath of the Wild: on).')
 
     def test_the_copies_are_there_because_breath_of_the_wild_keeps_the_sync_lag(self):
-        self.assertRegex(HLE, r'#ifdef GAME_BOTW\n#define SYNC_LAG_DEFAULT 1\n',
-            'Breath of the Wild keeps TOTK_SYNC_LAG on by default for the frame rate (user 2026-11-22: off cost 18%, '
+        self.assertRegex(HLE, r'#if defined\(GAME_BOTW\) \|\| defined\(GAME_BOTW2\)\n#define SYNC_LAG_DEFAULT 1\n',
+            'Breath of the Wild (Switch 1 and NS2) keeps TOTK_SYNC_LAG on by default for the frame rate (user 2026-11-22: off cost 18%, '
             '135 -> 110.5 fps on the M4). If it goes off by default, measure the frame rate on the fixtures '
             '(botw160-complete-hebra, botw160-play-1028, run2.sh) and let the user decide; only then may the storage copy '
             'be reconsidered, and this test with it.')
@@ -80,6 +85,52 @@ class BotwSyncLagCopies(unittest.TestCase):
         self.assertIn('DO NOT TURN THIS OFF for Breath of the Wild while its TOTK_SYNC_LAG stays on', MTL,
             'Keep the note next to SBUF_SNAP_DEFAULT in nvn_mtl.m: why the copy is on and what must be solved before it '
             'goes off.')
+
+    @unittest.skipUnless(platform.system() == 'Darwin' and shutil.which('xcrun'), 'macOS clang')
+    def test_guardrail_2346_runtime_coupling(self):
+        """OOT_SBUF_SNAPSHOT=0 disables default TOTK_SYNC_LAG=1 on GAME_BOTW / GAME_BOTW2 unless TOTK_SYNC_LAG=1 is explicit."""
+        probe_src = (
+            '#include NVN_HLE_SOURCE\n'
+            'int main(void) { printf("sync_lag=%d\\n", nvn_sync_lag_active()); return 0; }\n'
+        )
+        for name, defines in (('botw', ['-DGAME_BOTW=1']), ('bw2', ['-DGAME_NS2=1', '-DGAME_BOTW2=1'])):
+            with self.subTest(config=name), tempfile.TemporaryDirectory() as d:
+                work = Path(d)
+                src = work / 'guardrail_probe.c'
+                src.write_text(probe_src)
+                obj = work / 'probe.o'
+                r = subprocess.run([
+                    'xcrun', 'clang', '-std=gnu11', '-O1', '-w', '-fobjc-arc', *defines,
+                    f'-DNVN_HLE_SOURCE="{NVN / "hle_nvn.c"}"', f'-I{NVN}', f'-I{NVN / "include"}',
+                    '-c', str(src), '-o', str(obj),
+                ], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+                objs = [str(obj)]
+                for asm in ('nvn_thunks.S', 'nvn_entry.S'):
+                    o = work / (asm + '.o')
+                    subprocess.run(['xcrun', 'clang', '-c', str(NVN / asm), '-o', str(o)], check=True)
+                    objs.append(str(o))
+                exe = work / 'probe'
+                link = ['xcrun', 'clang', *objs, '-framework', 'Foundation', '-framework', 'Metal',
+                        '-framework', 'QuartzCore', '-framework', 'CoreGraphics', '-framework', 'IOKit',
+                        '-framework', 'CoreFoundation', '-o', str(exe)]
+                r = subprocess.run(link, capture_output=True, text=True)
+                if r.returncode:
+                    missing = sorted(set(re.findall(r'^\s+"_([A-Za-z0-9_$]+)", referenced from', r.stderr, re.M)))
+                    stubs = work / 'stubs.c'
+                    stubs.write_text(''.join(f'long {s}(void) {{ return 0; }}\n' for s in missing))
+                    subprocess.run(['xcrun', 'clang', '-w', '-c', str(stubs), '-o', str(work / 'stubs.o')], check=True)
+                    r = subprocess.run([*link[:2 + len(objs)], str(work / 'stubs.o'), *link[2 + len(objs):]], capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+                base_env = {k: v for k, v in os.environ.items() if k not in ('TOTK_SYNC_LAG', 'OOT_SBUF_SNAPSHOT')}
+                for extra, want in (
+                    ({}, 'sync_lag=1'),
+                    ({'OOT_SBUF_SNAPSHOT': '0'}, 'sync_lag=0'),
+                    ({'OOT_SBUF_SNAPSHOT': '0', 'TOTK_SYNC_LAG': '1'}, 'sync_lag=1'),
+                    ({'TOTK_SYNC_LAG': '0'}, 'sync_lag=0'),
+                ):
+                    run = subprocess.run([str(exe)], env={**base_env, **extra}, capture_output=True, text=True, check=True)
+                    self.assertEqual(run.stdout.strip(), want, f'{name} env={extra}: got {run.stdout!r}')
 
 
 if __name__ == '__main__':

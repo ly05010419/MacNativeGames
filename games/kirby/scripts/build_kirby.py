@@ -46,6 +46,8 @@ GAME_DIR = Path(__file__).resolve().parents[1]
 if str(GAME_DIR.parents[1]) not in sys.path:   # the repository root, after this folder's own modules
     sys.path.append(str(GAME_DIR.parents[1]))
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)
+from tools import work_env  # noqa: E402  whether the work folder's Python can be used
+from tools.failure_reason import failure_reason, last_lines  # noqa: E402  the last error of a failed step, on its ERROR line
 from tools.port_app.digests import Digests  # noqa: E402  the inputs' digests, read once while unchanged
 EXPECTED = json.loads((GAME_DIR / 'assets/expected-v1.0.0.json').read_text())
 FILES = EXPECTED['files']
@@ -86,8 +88,8 @@ def run(cmd, log, cwd=GAME_DIR, env=None):
         code = p.wait()
         done.set()
     if code:
-        tail = log.read_text(errors='replace').strip().splitlines()[-5:]
-        raise BuildError(f'{Path(str(cmd[1] if len(cmd) > 1 else cmd[0])).name} failed (log: {log}):\n   ' + '\n   '.join(tail))
+        tail = last_lines(log, 12)
+        raise BuildError(f'{Path(str(cmd[1] if len(cmd) > 1 else cmd[0])).name} failed (exit {code}){failure_reason(tail)}; full output: {log}\n   ' + '\n   '.join(tail))
 
 
 def sha256(path):
@@ -152,7 +154,7 @@ def pinned_deps(*names):
 def prepare_tools(work, python, logs):
     pinned_deps(*DEPS)
     venv = work / '.venv'
-    if not (venv / 'bin/python').exists():
+    if not work_env.usable(venv):
         say('1. Python environment for the build tools')
         run([python, '-m', 'venv', '--clear', venv], logs / 'venv.log')
     run([venv / 'bin/python', '-m', 'pip', 'install', '-q', '-r', GAME_DIR / 'requirements.txt'], logs / 'pip.log')

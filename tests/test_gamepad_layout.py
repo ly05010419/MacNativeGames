@@ -31,5 +31,17 @@ class IosReadsControls(unittest.TestCase):
         self.assertIn('setenv("TOTK_CONTROLS",[docs stringByAppendingPathComponent:@"controls.txt"]', main)
 
 
+class OneCopy(unittest.TestCase):
+    def test_a_game_has_no_gamepad_file_of_its_own_that_is_shared(self):
+        """2026-12-29: gamepad_mouse.h asked the shared gamepad_hid_pad.h something new; Fire Emblem had an old copy of that
+        header and of gamepad_layout.h beside links to the rest, and its gamepad.m no longer compiled."""
+        root = TOTK.parents[1]
+        shared = {p.name for p in (root / 'shared/runtime').glob('gamepad_*.h')} - {'gamepad_game.h'}   # what a game says of itself
+        self.assertGreater(len(shared), 5)
+        own = [str(p.relative_to(root)) for p in sorted(root.glob('games/*/runtime/gamepad_*.h'))
+               if p.name in shared and p.resolve().parent != (root / 'shared/runtime').resolve()]
+        self.assertEqual(own, [])
+
+
 if __name__ == '__main__':
     unittest.main()

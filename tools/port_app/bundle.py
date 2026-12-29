@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 
-from tools import app_info, finder_marks, first_start
+from tools import app_info, app_strays, code_number, finder_marks, first_start
 from tools.app_seal import seal_problem
 
 REPO = Path(__file__).resolve().parents[2]
@@ -92,10 +92,11 @@ def source_commit(repo=REPO):
 def update_record(work, repo=REPO, python=None):
     """What made the app, for MNG Launcher's update (update_runtime.py reads them; build_app.record_update_source writes
     the same keys): this checkout, the work folder and the build's Python; and its commit, which a crash report and the HUD
-    name, and by which MNG Launcher tells whether an update brings anything new (tools/builder_jobs/installed.py current)."""
-    commit = source_commit(repo)
+    name, and by which MNG Launcher tells whether an update brings anything new (tools/builder_jobs/installed.py current);
+    and the code's number, which the settings panel shows."""
+    commit, number = source_commit(repo), code_number.number_of(repo)
     return {'MNGSourceRepo': str(repo), 'MNGWorkFolder': str(work), 'MNGBuildPython': python or sys.executable,
-            **({'MNGSourceCommit': commit} if commit else {})}
+            **({'MNGSourceCommit': commit} if commit else {}), **({'MNGCodeNumber': str(number)} if number else {})}
 
 
 def write_info(app, info):
@@ -227,6 +228,7 @@ def install_app(stage, output, *, check=False, verify=None, remove=None):
     if kept[0]:
         print(f'App: kept the folder and {kept[0]:,} unchanged files ({kept[1] / 1e9:.1f} GB) of the installed app; '
               f'seal checked in {sealed:.0f} s')
+    app_strays.move_out(output, replaced=replaced)   # the rest of it is deleted here, and those are not the app's
     stage.rename(replaced / '.new-copies')   # the new app's copies of the files kept
     for path in (*leftovers, replaced):
         remove(path)

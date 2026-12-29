@@ -65,18 +65,23 @@ static void settings_botw_effects_reset(void) {
    The sizes are the next launch's (botw_shadow_res.h); off is the effect switch "shadow" and acts at once (P9, 2026-11-05:
    on the Great Plateau the shadows of Link, rocks and cliffs go, with no other evident fault in that scene; AO and other conditions not checked). Without that switch, the sizes only. */
 static TOTKSettingRow *settings_botw190_shadow_row(NSString *t) {
- if(!runtime_shadow_res_available())return settings_fixed(t,settings_text("这个版本没有","Not in this version"));
- if(runtime_shadow_res_locked())return settings_fixed(t,settings_text("由 TOTK_SHADOW_RES 设置","Set by TOTK_SHADOW_RES"));
+ int fx=-1;for(int i=0;i<dm_gfx_fx_count();i++)if(!strcmp(dm_gfx_fx_id(i),"shadow"))fx=i;
+ if(!settings_botw_shadow_res_available()){
+  if(fx>=0&&dm_gfx_fx_available(fx))
+   return settings_row(t,@[settings_text("关（无阴影，立即生效）","Off (no shadows, at once)"),settings_text("游戏原样","As the game has it")],@[@-1,@0],
+    ^int{return dm_gfx_fx_on(fx)?0:-1;},^(int v){dm_gfx_fx_set(fx,v>=0);settings_effects_save();});
+  return settings_fixed(t,settings_text("这个版本没有","Not in this version"));
+ }
+ if(settings_botw_shadow_res_locked())return settings_fixed(t,settings_text("由 TOTK_SHADOW_RES 设置","Set by TOTK_SHADOW_RES"));
  t=[t stringByAppendingString:settings_text("（下次启动生效）"," (from the next launch)")];
  /* Off (the effect switch "shadow", totk_fx.h: every shadow-map comparison reads lit) acts at once and is saved in
     graphics-effects.txt; the resolution keeps its own file and its next-launch rule. -1 = off in this row. */
- int fx=-1;for(int i=0;i<dm_gfx_fx_count();i++)if(!strcmp(dm_gfx_fx_id(i),"shadow"))fx=i;
  if(fx<0||!dm_gfx_fx_available(fx))
   return settings_row(t,@[settings_text("游戏原样","As the game has it"),settings_text("2048（每级）","2048 per cascade")],@[@0,@2048],
-   ^int{return runtime_shadow_res_saved();},^(int v){runtime_shadow_res_save(v);});
+   ^int{return settings_botw_shadow_res_saved();},^(int v){settings_botw_shadow_res_save(v);});
  return settings_row(t,@[settings_text("关（无阴影，立即生效）","Off (no shadows, at once)"),settings_text("游戏原样","As the game has it"),settings_text("2048（每级）","2048 per cascade")],@[@-1,@0,@2048],
-  ^int{return dm_gfx_fx_on(fx)?runtime_shadow_res_saved():-1;},
-  ^(int v){dm_gfx_fx_set(fx,v>=0);if(v>=0)runtime_shadow_res_save(v);settings_effects_save();});
+  ^int{return dm_gfx_fx_on(fx)?settings_botw_shadow_res_saved():-1;},
+  ^(int v){dm_gfx_fx_set(fx,v>=0);if(v>=0)settings_botw_shadow_res_save(v);settings_effects_save();});
 }
 static NSArray<TOTKSettingRow *> *settings_effect_rows(void) {
  NSString *none=settings_text("这个版本没有","Not in this version");
@@ -116,6 +121,8 @@ static NSArray<TOTKSettingRow *> *settings_effect_rows(void) {
   if(!dm_gfx_fx_available(i)){[rows addObject:settings_fixed(t,none)];continue;}
   [rows addObject:settings_row(t,nil,nil,^int{return dm_gfx_fx_on(i);},^(int v){dm_gfx_fx_set(i,v);settings_effects_save();})];
  }
+#ifdef GAME_BOTW190
  if(totk_hdr_available())settings_hdr_rows(rows);   /* HDR / EDR: the compose f7ee6fe1's HDR twin (totk_hdr_compose.h) */
+#endif
  return rows;
 }

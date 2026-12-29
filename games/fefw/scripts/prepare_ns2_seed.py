@@ -376,7 +376,6 @@ def main():
     log = a.logs / f'ns2-seed-{v}.log'
     sys.path.insert(0, str(Path(__file__).resolve().parent / 'dev'))
     from game_slot import GameSlot
-    os.environ.setdefault('TOTK_GAME_SLOT_DIR', str(Path.home() / 'Library/Application Support/MacNativeGames/TOTK/game-slot'))
     env = {k: value for k, value in os.environ.items() if k not in ('TOTK_SHADER_XLATE', 'TOTK_SHADER_DEBUGMODE')}
     verified_list = (cache / 'verified.txt').resolve()
     verified_list.unlink(missing_ok=True)

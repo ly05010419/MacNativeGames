@@ -124,8 +124,9 @@ class Ns2Overlays(unittest.TestCase):
         self.assertIn("for size in sizes:", source)
 
     def test_native_5k_of_the_edition_is_the_builds_choice(self):
-        """tk2's 5120x2880 overlay comes only from a full build with native 5K (--native-5k, or 32 GB-plus by default);
-        the build first removes an earlier one, and an express update neither makes nor removes it (the table has 4K)."""
+        """tk2's 5120x2880 overlay is controlled by native-5k (not unconditional NS2_OUTPUT_OVERLAYS, which stays 4K):
+        full builds remove any earlier 5K overlay first and add 5120x2880 only when native 5K is enabled, while
+        update_runtime.py manages 5120x2880 separately via prepare_native_5k / replace_native_5k."""
         source = (ROOT / 'build_app.py').read_text()
         block = source[source.index("    sizes = NS2_OUTPUT_OVERLAYS.get(v, ())"):source.index("    for size in sizes:")]
         for text in ("if v == 'tk2':", 'remove_large_output_overlays(tree, v)', 'native_5k_enabled(args.platform, v, args.native_5k)',
@@ -133,6 +134,74 @@ class Ns2Overlays(unittest.TestCase):
             self.assertIn(text, block)
         self.assertLess(block.index('remove_large_output_overlays'), block.index("sizes += ('5120x2880',)"))
         self.assertNotIn('5120x2880', update_runtime.build_app.NS2_OUTPUT_OVERLAYS['tk2'])
+
+
+class Ns2RomfsPatches(unittest.TestCase):
+    """The NS2 Edition's default romfs-patches (quick-menu capture timing on Common.Product.140.Nin_Ounce_NVN2.blarc.zs
+    and DmF_SY_GameOver.bfevfl.zs), added by an express update when an older app lacks them without overwriting an
+    existing or custom --aspect romfs-patches folder."""
+    ROMFS_SHA256 = 'ef' * 32
+
+    def setUp(self):
+        base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base)
+        self.res, self.tree, self.data, self.logs = base / 'app', base / 'work/totk', base / 'data', base / 'logs'
+        for folder in (self.res, self.data, self.logs):
+            folder.mkdir(parents=True)
+        romfs = self.tree / 'extracted/tk2/romfs'
+        romfs.mkdir(parents=True)
+        (romfs / 'romfs.bin').write_bytes(b'r' * 64)
+        self.index(self.ROMFS_SHA256)
+        (self.data / 'romfs-config.txt').write_text(f'ROMFS_IMAGE_SIZE 64\nROMFS_IMAGE_SHA256 {self.ROMFS_SHA256}\n')
+        self.runs, self.said = [], mock.Mock()
+        for name, value in (('run', self.fake_run), ('say', self.said)):
+            patcher = mock.patch.object(update_runtime, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def index(self, digest):
+        (self.tree / 'extracted/tk2/romfs/index.json').write_text(json.dumps({'status': 'pass', 'romfs_sha256': digest}))
+
+    def fake_run(self, command, log, cwd=None, env=None):
+        self.runs.append([str(part) for part in command[1:]])
+        version = command[3]
+        folder = Path(cwd) / f'extracted/{version}/romfs-patches'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'manifest.tsv').write_text(f'# {version}\n')
+
+    def prepare(self, version='tk2'):
+        return update_runtime.prepare_ns2_romfs_patches(self.tree, self.data, self.res, version, self.logs, {})
+
+    def test_an_app_without_romfs_patches_gets_them(self):
+        made = self.prepare()
+        self.assertEqual(self.runs, [['scripts/make_romfs_patches.py', '--version', 'tk2']])
+        self.assertEqual(made, self.tree / 'extracted/tk2/romfs-patches')
+        update_runtime.place_ns2_romfs_patches(self.res, 'tk2', made)
+        self.assertEqual((self.res / 'extracted/tk2/romfs-patches/manifest.tsv').read_text(), '# tk2\n')
+
+    def test_existing_or_custom_aspect_romfs_patches_are_kept(self):
+        folder = self.res / 'extracted/tk2/romfs-patches'
+        folder.mkdir(parents=True)
+        (folder / 'manifest.tsv').write_text('# custom aspect\n')
+        self.assertIsNone(self.prepare())
+        self.assertEqual(self.runs, [])
+
+    def test_a_work_folder_of_another_romfs_leaves_the_app(self):
+        self.index('cd' * 32)
+        self.assertIsNone(self.prepare())
+        self.assertEqual(self.runs, [])
+        self.assertIn('not made', ' '.join(str(call) for call in self.said.call_args_list))
+
+    def test_other_ns2_games_are_left_alone(self):
+        for version in ('bw2', 'dkb', 'pkp', 'splr'):
+            self.assertIsNone(self.prepare(version))
+        self.assertEqual(self.runs, [])
+
+    def test_build_app_makes_tk2_romfs_patches(self):
+        self.assertEqual(update_runtime.build_app.NS2_ROMFS_PATCHES, ('tk2',))
+        source = (ROOT / 'build_app.py').read_text()
+        self.assertIn("if v in NS2_ROMFS_PATCHES:", source)
+        self.assertIn("run([py, 'scripts/make_romfs_patches.py', '--version', v]", source)
 
 
 if __name__ == '__main__':

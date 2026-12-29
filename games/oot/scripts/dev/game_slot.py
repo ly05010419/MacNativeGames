@@ -7,8 +7,9 @@ module is the same protocol for scripts, so a script waits for its turn *before*
 reruns a test that the user's game interrupted. Change both files together.
 
 Files in the slot directory (TOTK_GAME_SLOT_DIR, default ~/Library/Application Support/MacNativeGames/TOTK/game-slot,
-the folder the App's launcher passes to its game, so scripts, packaging steps and games all queue in one place; until
-2026-11-11 the default was <native-port>/analysis/game-slot and the packaging's pipeline step never met a running game):
+the folder the Tears of the Kingdom App's launcher passes to its game, so test scripts, Makefile probes and games queue in
+one place; a packaging step, owner "build", uses ~/Library/Application Support/MacNativeGames/build-slot instead: the user's
+game stops what holds its own slot, and it must not stop a packaging):
   lock               flock(2) target; the holder keeps it locked while its game runs (the kernel drops it on exit)
   holder             key=value lines about the current holder (stale once the lock is free)
   queue/<ns>-<pid>   waiters, first come first served
@@ -136,9 +137,17 @@ def default_slot_dir():
     return Path.home() / "Library/Application Support/MacNativeGames/TOTK/game-slot"
 
 
-def slot_dir():
+def build_slot_dir():
+    """The packaging steps' own slot (owner "build"), no game's: a game the player starts stops whoever holds its slot
+    unless that is the player's other game (runtime/game_slot.c preempt_holder). Until 2026-12-28 the steps took Tears of
+    the Kingdom's slot, so starting that game ended the packaging of Ocarina of Time (report 2076: SIGTERM at 13,500 of
+    42,848 shaders). The Apps players already have look at their own folder only, so they leave this one alone too."""
+    return Path.home() / "Library/Application Support/MacNativeGames/build-slot"
+
+
+def slot_dir(owner=""):
     env = os.environ.get("TOTK_GAME_SLOT_DIR")
-    d = Path(env) if env else default_slot_dir()
+    d = Path(env) if env else build_slot_dir() if owner == "build" else default_slot_dir()
     for sub in ("queue", "preempted"):
         (d / sub).mkdir(parents=True, exist_ok=True)
     return d.resolve()
@@ -260,7 +269,7 @@ class GameSlot:
         self.purpose = clean(purpose or "test")
         self.expect = int(expect_seconds or 0)
         self.log = log or (lambda message: print(message, file=sys.stderr, flush=True))
-        self.dir = slot_dir()
+        self.dir = slot_dir(self.owner)
         self.fd = self.token = self.since = None
         self._stopped_for_user = False
 
@@ -301,10 +310,17 @@ class GameSlot:
                         reason, key = describe_holder(d), "holder " + kv_read(d / "holder").get("token", "")
                     else:
                         old = [] if ignore_legacy else legacy_games(d, entries, upid)
-                        if not old:
+                        packing = self.owner != "build" and d == default_slot_dir().resolve() and build_slot_dir().is_dir() \
+                            and slot_held(build_slot_dir())   # a test waits for a packaging step, a player's game does not
+                        if not old and not packing:
                             break
                         fcntl.flock(self.fd, fcntl.LOCK_UN)
-                        reason, key = f"pid {old[0]} 的游戏没有接入游戏锁（旧版程序？），等它退出", f"legacy {old[0]}"
+                        if packing:
+                            reason, key = "正在打包：" + describe_holder(build_slot_dir()), "build"
+                        elif self.owner == "build":
+                            reason, key = f"有游戏在运行（pid {old[0]}），等它退出", f"legacy {old[0]}"
+                        else:
+                            reason, key = f"pid {old[0]} 的游戏没有接入游戏锁（旧版程序？），等它退出", f"legacy {old[0]}"
                 now = time.monotonic()
                 if key != last or now - last_t >= 30:
                     self.log(f"[game-slot] 等待游戏位置：{reason}")

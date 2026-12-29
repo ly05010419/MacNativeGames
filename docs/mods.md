@@ -327,6 +327,11 @@ python3.14 games/totk/scripts/install_texture_pack.py "/path/to/pack/RomFS" \
 printf '%s\n' '/path/to/installed-textures' > "$HOME/Library/Application Support/MacNativeGames/TOTK/texture-pack-path.txt"
 ```
 
+For the Nintendo Switch 2 Edition (`Tears of the Kingdom NS2.app`), pass `--version tk2` (a Switch 1 HD pack folder or
+`.zip` works; its `Product.Nin_NX_NVN.HeapDef` increments and `TexToGo/*.txtg` textures are fitted to the Switch 2
+Edition's `Product.Nin_Ounce_NVN2.HeapDef` and `ResourceSizeTable.Product.143.Nin_Ounce_NVN2`), and write the path to
+`~/Library/Application Support/MacNativeGames/TOTK2/texture-pack-path.txt`.
+
 The pack is **off by default** and has no in-game settings entry. A legacy `texture-pack.txt` is ignored.
 To enable it explicitly for one launch:
 
@@ -334,11 +339,12 @@ To enable it explicitly for one launch:
 open --env TOTK_TEXTURE_PACK=1 "/path/to/Tears of the Kingdom.app"
 ```
 
-The enabled pack loads its checked texture overlay and selects the 8 GB memory layout. An ordinary launch keeps stock
+The enabled pack loads its checked texture overlay and selects the 8 GB memory layout (the Switch 2 Edition already
+uses its 10 GiB pool). An ordinary launch keeps stock
 textures, size tables and memory layout. The installer fits the size tables to the app's game version and preserves
 all installed canvas-heap increments. Reinstall to a new output folder after changing the pack, game version or canvas
-modes, then update the saved path. `TOTK_TEXTURE_PACK_DIR` overrides the path. A conflicting `TOTK_DRAM_8GB=0` or missing
-files stop the start, and a notice on the screen says why. This feature is for Mac TOTK.
+modes, then update the saved path. `TOTK_TEXTURE_PACK_DIR` overrides the path. A conflicting `TOTK_DRAM_8GB=0` (Switch 1) or missing
+files stop the start, and a notice on the screen says why. This feature is for Mac TOTK (Switch 1 and Switch 2 Edition).
 
 The pack works together with the mods in `mods/v143`. The game reads one resource size table, so when the mods bring one
 too, applying them (the Mods page's Apply mods, or `make_mod_manifest.py`) merges it with the pack's, each record at its
@@ -459,19 +465,20 @@ looked in.
 - The game's language follows the Mac's first preferred language. A translation replaces the files of one language
   (for English, `LocalizedData/USen/...` and `LocalizedData/EUen/...`) and shows when the game runs in that language.
 
-### Sharp UI texture pack (Breath of the Wild 1.9.0 and 1.6.0, Tears of the Kingdom 1.4.3)
+### Sharp UI texture pack (Breath of the Wild 1.9.0 and 1.6.0, Tears of the Kingdom 1.4.3 and Switch 2 Edition)
 
 The games draw their UI from small textures (48x48 and 72x72 button and icon masks, colour icons) that the 3456x1944 picture
-magnifies about 2x, so their edges look soft. The Mac app of a Switch 1 game can draw larger copies instead: it looks for
+magnifies about 2x, so their edges look soft. The Mac app of a Switch 1 game or Tears of the Kingdom NS2 can draw larger copies instead: it looks for
 `<key>.png` in the pack folder when a texture is uploaded, and uses a picture whose size is a whole multiple (up to 8x, the
 same on both axes) of the texture. The app falls back to the game's own texture for every texture that has no picture. The UI
 shaders use normalised coordinates, so a larger picture draws at the same place and size. Key lists exist for Breath of the
-Wild (1.9.0 and 1.6.0 have the same keys, so one pack serves both) and for Tears of the Kingdom 1.4.3. Nothing of the game is
+Wild (1.9.0 and 1.6.0 have the same keys, so one pack serves both), Tears of the Kingdom 1.4.3 and Tears of the Kingdom NS2
+(which uses the 1.4.3 texture layout and key list). Nothing of the game is
 in the project: the pictures come from your own game.
 
 | Variable | Meaning |
 |---|---|
-| `MNG_UI_PACK_DIR` | The pack folder. Default `~/Library/Application Support/MacNativeGames/<game>/ui-pack`, where `<game>` is `BotW` or `TOTK`. |
+| `MNG_UI_PACK_DIR` | The pack folder. Default `~/Library/Application Support/MacNativeGames/<game>/ui-pack`, where `<game>` is `BotW`, `TOTK` or `TOTK2`. |
 | `MNG_UI_PACK=0` | Turns the pack off. |
 | `MNG_UI_PACK_HARVEST=<dir>` | Harvest mode: writes each UI texture the game draws into `<dir>` as `<key>.png`, with a line in `harvest.tsv`. A texture already there is not written again, so the folder grows over runs. |
 | `MNG_UI_PACK_HARVEST_FS` | The fragment shaders to harvest, as key prefixes separated by commas, or `*` for every fragment shader. Default for Breath of the Wild `87d90016,e6a88e12,e1f8208d` (the picture shaders and the temperature gauge), for other games `*`. |
@@ -498,9 +505,10 @@ premultiplied, sRGB colour left encoded) for colour.
      --screen-height 1944
    ```
 
-   For Tears of the Kingdom 1.4.3, use `--game totk-1.4.3` and the `TOTK` folders.
+   For Tears of the Kingdom 1.4.3, use `--game totk-1.4.3` and the `TOTK` folders. For Tears of the Kingdom NS2, use
+   `--game tk2` and the `TOTK2` folders.
 
-3. Start the game as usual. The log (`~/Library/Logs/MacNativeGames/botw.log` or `totk.log`) shows `[ui-pack]` lines with
+3. Start the game as usual. The log (`~/Library/Logs/MacNativeGames/botw.log`, `totk.log` or `totk2.log`) shows `[ui-pack]` lines with
    the number of pictures in use.
 
 **How the pictures are made.** The tool builds only the textures of the game's key list (`games/botw/assets/ui_pack_keys.tsv`,
@@ -894,6 +902,11 @@ python3.14 games/totk/scripts/install_texture_pack.py "/材质包路径/RomFS" \
 printf '%s\n' '/外置盘/已安装材质' > "$HOME/Library/Application Support/MacNativeGames/TOTK/texture-pack-path.txt"
 ```
 
+Nintendo Switch 2 Edition（`Tears of the Kingdom NS2.app`）传 `--version tk2`（支持解压后的目录或 `.zip` 压缩包，
+会自动将 Switch 1 材质包的堆增量与贴图适配到 NS2 版的 `Product.Nin_Ounce_NVN2.HeapDef` 与
+`ResourceSizeTable.Product.143.Nin_Ounce_NVN2`），并把路径写到
+`~/Library/Application Support/MacNativeGames/TOTK2/texture-pack-path.txt`。
+
 材质包**默认关闭，设置中没有入口**，旧的 `texture-pack.txt` 开启记录不再生效。
 仅在需要时显式启用一次：
 
@@ -901,10 +914,10 @@ printf '%s\n' '/外置盘/已安装材质' > "$HOME/Library/Application Support/
 open --env TOTK_TEXTURE_PACK=1 "/游戏路径/Tears of the Kingdom.app"
 ```
 
-启用时一起加载经过校验的材质、容量表和 8 GB 内存布局；普通启动保留原版资源与内存布局。
+启用时一起加载经过校验的材质、容量表和 8 GB 内存布局（NS2 版已自带 10 GiB 内存池）；普通启动保留原版资源与内存布局。
 安装工具按 App 的实际游戏版本生成容量表，并保留各档分辨率的堆增量。更新材质包、游戏版本或画布档位后，
-安装到新目录并修改路径文件。`TOTK_TEXTURE_PACK_DIR` 可覆盖路径；显式关闭 8 GB 布局或文件缺失时会停止启动，
-并在屏幕上说明原因。此功能只用于 Mac 的王国之泪。
+安装到新目录并修改路径文件。`TOTK_TEXTURE_PACK_DIR` 可覆盖路径；显式关闭 8 GB 布局（Switch 1）或文件缺失时会停止启动，
+并在屏幕上说明原因。此功能只用于 Mac 的王国之泪（含 Switch 2 Edition）。
 
 材质包可以和 `mods/v143` 里的模组一起用。游戏只读一张资源容量表，所以模组也带这张表时，应用模组（模组页的“应用模组”，
 或 `make_mod_manifest.py`）会把它和材质包的合并，每一项取大的那个，写进模组文件夹的 `.texture-pack`；开着材质包时游戏读这张
@@ -1003,17 +1016,17 @@ python3 games/odyssey/scripts/make_mod_manifest.py "$MODDIR" --app "/path/to/Ody
 - 按更大渲染尺寸构建的 App（默认如此，供按键 3 使用）自己会替换 `SystemData/ProjectGraphicsQuality.szs`。脚本会把这个文件从 mod 的清单里去掉：两个覆盖层替换同一个文件时，启动会停止。
 - 游戏语言跟随 Mac 的首选语言。翻译 mod 替换某一种语言的文件（英语是 `LocalizedData/USen/...` 和 `LocalizedData/EUen/...`），游戏以该语言运行时显示。
 
-### 高清界面贴图包（旷野之息 1.9.0 和 1.6.0，王国之泪 1.4.3）
+### 高清界面贴图包（旷野之息 1.9.0 和 1.6.0，王国之泪 1.4.3 及 Switch 2 版）
 
 游戏的界面用小贴图（48x48 和 72x72 的按键、图标遮罩，以及彩色图标），3456x1944 的画面把它们放大约 2 倍，边缘因此发虚。
-Switch 1 游戏的 Mac App 可以改用更大的副本：贴图上传时，它在贴图包文件夹里找 `<key>.png`，图片尺寸是贴图的整数倍
+Switch 1 游戏及王国之泪 Switch 2 版的 Mac App 可以改用更大的副本：贴图上传时，它在贴图包文件夹里找 `<key>.png`，图片尺寸是贴图的整数倍
 （最多 8 倍，两个方向相同）时就使用它。没有图片的贴图仍用游戏自己的贴图。界面着色器使用归一化坐标，所以更大的图片
-画在同一位置、同一大小。清单已有旷野之息（1.9.0 和 1.6.0 的 key 相同，一个贴图包两个版本都能用）和王国之泪 1.4.3。
+画在同一位置、同一大小。清单已有旷野之息（1.9.0 和 1.6.0 的 key 相同，一个贴图包两个版本都能用）、王国之泪 1.4.3 和王国之泪 Switch 2 版（沿用 1.4.3 贴图排布和清单）。
 项目里不含任何游戏内容：图片来自你自己的游戏。
 
 | 环境变量 | 含义 |
 |---|---|
-| `MNG_UI_PACK_DIR` | 贴图包文件夹。默认 `~/Library/Application Support/MacNativeGames/<游戏>/ui-pack`，`<游戏>` 为 `BotW` 或 `TOTK`。 |
+| `MNG_UI_PACK_DIR` | 贴图包文件夹。默认 `~/Library/Application Support/MacNativeGames/<游戏>/ui-pack`，`<游戏>` 为 `BotW`、`TOTK` 或 `TOTK2`。 |
 | `MNG_UI_PACK=0` | 关闭贴图包。 |
 | `MNG_UI_PACK_HARVEST=<dir>` | 采集模式：把游戏绘制的每张界面贴图以 `<key>.png` 写入 `<dir>`，并在 `harvest.tsv` 里记一行。已在文件夹里的贴图不会重写，所以文件夹会随多次运行增长。 |
 | `MNG_UI_PACK_HARVEST_FS` | 要采集的片段着色器，写 key 前缀，用逗号分隔，或写 `*` 表示所有片段着色器。旷野之息默认 `87d90016,e6a88e12,e1f8208d`（图片着色器和温度计），其他游戏默认 `*`。 |
@@ -1038,9 +1051,9 @@ key 为 `<哈希>-<宽>x<高>-<NVN 格式>`，哈希覆盖游戏存放的贴图�
      --screen-height 1944
    ```
 
-   王国之泪 1.4.3 用 `--game totk-1.4.3` 和 `TOTK` 文件夹。
+   王国之泪 1.4.3 用 `--game totk-1.4.3` 和 `TOTK` 文件夹；王国之泪 Switch 2 版用 `--game tk2` 和 `TOTK2` 文件夹。
 
-3. 照常启动游戏。日志（`~/Library/Logs/MacNativeGames/botw.log` 或 `totk.log`）里的 `[ui-pack]` 行会显示在用的图片数量。
+3. 照常启动游戏。日志（`~/Library/Logs/MacNativeGames/botw.log`、`totk.log` 或 `totk2.log`）里的 `[ui-pack]` 行会显示在用的图片数量。
 
 **图片怎么做。** 工具只制作该游戏清单（`games/botw/assets/ui_pack_keys.tsv`、`games/totk/assets/ui_pack_keys_v143.tsv`）里的贴图，
 按其中给定的绘制倍数和选项。它把每个遮罩描成精确的形状，再以贴图的 8 倍重画（最长边超过 128 像素时 4 倍，超过 256 时 2 倍），

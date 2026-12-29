@@ -45,8 +45,8 @@ import struct
 import sys
 
 VERSIONS = ('v0', 'v121', 'v143')
-APP_VERSIONS = VERSIONS + ('botw160', 'botw190', 'tk2')   # the folders an app's RomFS can sit in (VERSIONS: Tears of the Kingdom only;
-# tk2: its Nintendo Switch 2 Edition, the 1.4.3 data with its own platform's files beside them)
+APP_VERSIONS = VERSIONS + ('botw160', 'botw190', 'tk2', 'bw2')   # the folders an app's RomFS can sit in (VERSIONS: Tears of the Kingdom only;
+# tk2 / bw2: the Nintendo Switch 2 Editions, the Switch 1 game's data with their own platform's files beside them)
 CHUNK = 8 << 20
 # Windows/macOS droppings that mod managers (TKMM, Ryujinx output folders) leave in a RomFS tree: never a game file.
 JUNK = {'desktop.ini', 'thumbs.db', '.ds_store'}
@@ -57,6 +57,11 @@ IMAGE_DIR = None   # the folder of romfs.bin when it is not beside the index: --
 
 def image_file(romfs):
     return (IMAGE_DIR or romfs)/'romfs.bin'
+
+
+def _read_romfs_index(romfs):
+    img = image_file(romfs)
+    return read_index(romfs/'runtime-index.bin', image_size=img.stat().st_size if img.is_file() else None)
 
 
 def app_image_dir(app, version):
@@ -70,10 +75,17 @@ def app_image_dir(app, version):
         info = {}
     chosen = subprocess.run(['defaults', 'read', info['CFBundleIdentifier'], f'MNGGameDataFolder.{version}'], capture_output=True,
                             text=True).stdout.strip() if info.get('CFBundleIdentifier') else ''
-    game = 'BotW' if version.startswith('botw') else 'TOTK'
-    folders = [Path(f) for f in (chosen, info.get('MNGGameDataFolder')) if f]
+    game = ('BotW' if version.startswith('botw') else
+            'BotW2' if version == 'bw2' else
+            'TOTK2' if version == 'tk2' else 'TOTK')
+    explicit = [Path(f) for f in (chosen, info.get('MNGGameDataFolder')) if f]
+    folders = list(explicit)
     folders.append(Path.home()/f'Library/Application Support/MacNativeGames/{game}/GameData')
     places = [place for folder in folders for place in (folder/version, folder)]
+    if version == 'tk2' and not explicit:
+        legacy = Path.home()/'Library/Application Support/MacNativeGames/TOTK/GameData'/version
+        if not (places[0]/'romfs.bin').is_file() and (legacy/'romfs.bin').is_file():
+            places.append(legacy)
     return next((place for place in places if (place/'romfs.bin').is_file()), places[0])
 
 # What manifest() finds in a mod folder, read by name: a caller that only needs the lines does not break when a field is
@@ -90,16 +102,29 @@ Manifest.__doc__ = """The manifest of one mod folder.
     heap       the heap table's path when the mod changes it (its sizes go to HEAP_FOLDER, heap_tables), else None"""
 
 
-def read_index(path):
+def read_index(path, image_size=None):
     """RomFS path -> (offset, size) from runtime-index.bin (scripts/prepare_romfs_backend.py writes it)."""
-    data = path.read_bytes()
+    data = Path(path).read_bytes()
+    if len(data) < 24:
+        raise ValueError(f'{path}: truncated RomFS index header')
     magic, count, strings = struct.unpack_from('<8sQQ', data, 0)
-    if magic != b'TOTKRFS1' or strings != 24 + count*24 or strings > len(data):
+    if magic != b'TOTKRFS1' or count >= 1_000_000 or strings != 24 + count*24 or strings > len(data):
         raise ValueError(f'{path}: not a RomFS index')
+    string_bytes = len(data) - strings
     files = {}
     for i in range(count):
         offset, size, name, length = struct.unpack_from('<QQII', data, 24 + i*24)
-        files[data[strings+name:strings+name+length-1].decode()] = (offset, size)
+        if name >= string_bytes or length < 2 or length > string_bytes - name:
+            raise ValueError(f'{path}: RomFS index name out of bounds')
+        raw = data[strings+name:strings+name+length]
+        if raw[-1] != 0 or b'\0' in raw[:-1]:
+            raise ValueError(f'{path}: RomFS index name not NUL-terminated')
+        key = raw[:-1].decode('utf-8')
+        if key in files:
+            raise ValueError(f'{path}: duplicate RomFS index entry {key}')
+        if image_size is not None and (offset > image_size or size > image_size - offset):
+            raise ValueError(f'{path}: RomFS entry {key} exceeds image size')
+        files[key] = (offset, size)
     return files
 
 
@@ -273,7 +298,7 @@ def font_growth(mod, romfs, found, heap, version):
         return 0, []
     from compression import zstd                       # Python 3.14
     from font_memory import ENGINES, font_memory
-    index, engines = read_index(romfs/'runtime-index.bin'), ENGINES.get(version, 3)
+    index, engines = _read_romfs_index(romfs), ENGINES.get(version, 3)
     dictionaries = zstd_dictionaries(romfs, index)
     most, unread = 0, []
     for name in names:
@@ -322,7 +347,7 @@ def heap_tables(mod, app, version, romfs, found, heap, fonts=0):
         return {}
     from compression import zstd                       # Python 3.14
     from texture_pack_tables import resolution_heap
-    original_raw = original_file(romfs, read_index(romfs/'runtime-index.bin'), heap)
+    original_raw = original_file(romfs, _read_romfs_index(romfs), heap)
     original_sha = hashlib.sha256(original_raw).hexdigest()
     mod_raw = (mod/heap).read_bytes() if found.heap else original_raw
     original, table = zstd.decompress(original_raw), zstd.decompress(mod_raw)
@@ -362,11 +387,13 @@ PACK_HEAP = 'heap'                       # in PACK_FOLDER: the folders of HEAP_F
 def installed_pack(version):
     """The folder of the texture pack the player installed (scripts/install_texture_pack.py), from PACK_PATH as
     runtime/romfs.c reads it (runtime_texture_pack_path); None when there is none, and for a game without that option
-    (runtime_texture_pack_choice: Tears of the Kingdom has it). Its disk may be disconnected: pack_is_there."""
-    if version not in VERSIONS:
+    (runtime_texture_pack_choice: Tears of the Kingdom and its Switch 2 Edition have it). Its disk may be disconnected:
+    pack_is_there."""
+    if version not in (*VERSIONS, 'tk2'):
         return None
+    game = 'TOTK2' if version == 'tk2' else 'TOTK'
     try:
-        pack = Path((Path.home()/'Library/Application Support/MacNativeGames/TOTK'/PACK_PATH).read_text().strip())
+        pack = Path((Path.home()/'Library/Application Support/MacNativeGames'/game/PACK_PATH).read_text().strip())
     except (OSError, UnicodeDecodeError):
         return None
     return pack if pack.is_absolute() else None
@@ -414,7 +441,7 @@ def pack_tables(mod, romfs, sources, pack):
     except ImportError:
         raise ValueError('this copy of the script cannot merge the texture pack\'s size table with the mods\'; run '
                          'games/totk/scripts/make_mod_manifest.py of the source folder the app was built from') from None
-    original = original_file(romfs, read_index(romfs/'runtime-index.bin'), name)
+    original = original_file(romfs, _read_romfs_index(romfs), name)
     try:
         merged = restbl_merge.merge(original, [raw, (mod/name).read_bytes()])
     except restbl_merge.TableError as error:
@@ -500,12 +527,13 @@ def manifest(mod, romfs, excludes=(), app_replaced=None, merged=None, heap=None)
     the RomFS path that differs only in case; taken maps a left-out path to the app's own replacement of it. `heap`
     (app_heap_table) is the heap table: left out too, but a mod's own table is no taken path, it is the record's heap
     (its sizes go to HEAP_FOLDER, heap_tables)."""
-    index = read_index(romfs/'runtime-index.bin')
+    img = image_file(romfs)
+    index = read_index(romfs/'runtime-index.bin', image_size=img.stat().st_size)
     folded = {name.lower(): name for name in index}
     app_replaced = app_replaced or {}
     merged = merged or {}
     lines, same, added, misspelt, excluded, taken, changed_heap = [], [], [], [], [], {}, None
-    with image_file(romfs).open('rb') as image:
+    with img.open('rb') as image:
         for file in sorted(p for p in mod.rglob('*') if p.is_file()):
             name = file.relative_to(mod).as_posix()
             if name == 'manifest.tsv' or name.endswith(KEPT) or any(part.startswith('.') for part in file.relative_to(mod).parts):
@@ -601,6 +629,23 @@ def changes_original(name, mod, romfs, index):
         return sha256_range(handle, 0, file.stat().st_size) != sha256_range(image, offset, size)
 
 
+def _prev_manifest_sha(mod, name):
+    """The merged output SHA-256 recorded for `name` in an existing mod/manifest.tsv, or None."""
+    path = mod/'manifest.tsv'
+    if not path.is_file():
+        return None
+    try:
+        for line in path.read_text().splitlines():
+            if not line or line.startswith('#'):
+                continue
+            parts = line.split('\t')
+            if len(parts) >= 3 and parts[0] == name:
+                return parts[2]
+    except OSError:
+        return None
+    return None
+
+
 def merge_build_patch(mod, name, romfs, index, folder, build_sha):
     """Apply the build's edit (make_romfs_patches.py) to the mod's copy of the UI archive `name` and write the result in its
     place; the mod's own file is kept as <name>.mod-original. False when the mod's file is the original (nothing to merge);
@@ -617,8 +662,8 @@ def merge_build_patch(mod, name, romfs, index, folder, build_sha):
         import compression.zstd as zstd   # Python 3.14
     except ImportError:
         raise ValueError(f'{name}: merging it with the build\'s patch needs Python 3.14 (compression.zstd)') from None
-    from make_romfs_patches import MEMBERS, common_archive, patch_capture, sarc_members
-    if name not in {common_archive(v) for v in VERSIONS}:
+    from make_romfs_patches import COMMON, common_archive, sarc_members
+    if name not in {common_archive(v) for v in COMMON}:
         raise ValueError(f'{name}: the build patches this file too, and only the UI archive Common.Product.<n> can be merged; '
                          'leave it out of the mod')
     build_raw = (folder/name).read_bytes()
@@ -632,30 +677,98 @@ def merge_build_patch(mod, name, romfs, index, folder, build_sha):
             raise ValueError(f'{name}: {error}') from None
     original, build = unpack(original_file(romfs, index, name)), unpack(build_raw)
     om, bm = sarc_members(original), sarc_members(build)
-    if any(original[slice(*om[k])] != build[slice(*bm[k])] for k in om if k not in MEMBERS) or om.keys() != bm.keys():
-        raise ValueError(f'{name}: the build\'s patch changes more than {", ".join(MEMBERS)}; this tool merges only those')
-    if target.is_file():   # the mod's own file, unless it is an earlier merge (it holds the build's edit) and the copy is kept
-        candidate = unpack(target.read_bytes()); cm = sarc_members(candidate)
-        if not kept.is_file() or not all(k in cm and candidate[slice(*cm[k])] == build[slice(*bm[k])] for k in MEMBERS):
-            target.replace(kept)
-    if not kept.is_file():
+    if om.keys() != bm.keys():
+        raise ValueError(f'{name}: the build\'s archive has a different member set than the RomFS original; can\'t be merged')
+    build_changed = [k for k in sorted(om) if original[slice(*om[k])] != build[slice(*bm[k])]]
+    if not build_changed:
+        raise ValueError(f'{name}: the build\'s patch changes no members')
+    for k in build_changed:
+        if bm[k][1] - bm[k][0] != om[k][1] - om[k][0]:
+            raise ValueError(f'{name}: the build\'s patch changes the size of {k}; only in-place edits can be merged')
+    # Identify the untouched mod archive without mutating target or .mod-original until the new merge validates:
+    # if .mod-original exists and target matches the previous manifest output (or already carries this build's edits),
+    # always re-merge from .mod-original so switching --aspect layouts never overwrites .mod-original.
+    save_kept = False
+    if target.is_file():
+        target_raw = target.read_bytes()
+        is_prev_merge = False
+        if kept.is_file():
+            prev_sha = _prev_manifest_sha(mod, name)
+            if prev_sha is not None:
+                is_prev_merge = hashlib.sha256(target_raw).hexdigest() == prev_sha
+            else:
+                candidate = unpack(target_raw); cm = sarc_members(candidate)
+                is_prev_merge = all(k in cm and candidate[slice(*cm[k])] == build[slice(*bm[k])] for k in build_changed)
+        if is_prev_merge:
+            source_raw = kept.read_bytes()
+        else:
+            source_raw = target_raw
+            save_kept = True
+    elif kept.is_file():
+        source_raw = kept.read_bytes()
+    else:
         raise ValueError(f'{name}: {kept.name} is missing, so the mod\'s own archive is unknown; copy the mod\'s file in again')
-    blarc = unpack(kept.read_bytes()); members = sarc_members(blarc)
-    # A mod made for another Switch port may carry the same capture edit already (TotK Recomp's UI mods do: their
-    # ShortCutBG / AutoBuilder animations are byte for byte the build's): nothing left to apply
-    if not all(k in members and blarc[slice(*members[k])] == build[slice(*bm[k])] for k in MEMBERS):
-        for k in MEMBERS:
-            if k not in members or blarc[slice(*members[k])] != original[slice(*om[k])]:
-                raise ValueError(f'{name}: the mod changes {k}, which the build patches too, so the two can\'t be merged')
-        patch_capture(blarc, members, 0.0)
-    for k in MEMBERS:
+    blarc = unpack(source_raw); members = sarc_members(blarc)
+    # 3-way member merge relative to stock `original`: carry every member the build patched (capture animations and any
+    # --aspect layout edits) onto the mod's archive when the mod kept stock bytes (or already carries the exact build
+    # bytes, e.g. TotK Recomp's UI mods), while rejecting any member that both the build and the mod modified differently.
+    for k in build_changed:
+        if k in members and blarc[slice(*members[k])] == build[slice(*bm[k])]:
+            continue
+        if k not in members or blarc[slice(*members[k])] != original[slice(*om[k])]:
+            raise ValueError(f'{name}: the mod changes {k}, which the build patches too, so the two can\'t be merged')
+        lo, hi = members[k]
+        blarc[lo:hi] = build[slice(*bm[k])]
+    for k in build_changed:
         if blarc[slice(*members[k])] != build[slice(*bm[k])]:
-            raise ValueError(f'{name}: after the edit, {k} differs from the build\'s (another capture frame?); not merged')
+            raise ValueError(f'{name}: after the edit, {k} differs from the build\'s; not merged')
     dictionary = zstd.get_frame_info(build_raw).dictionary_id
     data = zstd.compress(bytes(blarc), level=19, zstd_dict=dictionaries[dictionary]) if dictionary else zstd.compress(bytes(blarc), level=19)
     if unpack(data) != blarc:
         raise ValueError(f'{name}: the merged archive does not decompress to itself')
-    target.write_bytes(data)
+    import tempfile
+    tmp_fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f'.{target.name}.tmp.')
+    os.close(tmp_fd)
+    tmp = Path(tmp_name)
+    kept_tmp = None
+    kept_bak = None
+    kept_replaced = False
+    keep_bak_on_error = False
+    try:
+        tmp.write_bytes(data)
+        if save_kept:
+            kt_fd, kt_name = tempfile.mkstemp(dir=target.parent, prefix=f'.{kept.name}.tmp.')
+            os.close(kt_fd)
+            kept_tmp = Path(kt_name)
+            kept_tmp.write_bytes(source_raw)
+            if kept.is_file():
+                kb_fd, kb_name = tempfile.mkstemp(dir=target.parent, prefix=f'.{target.name}.orig-bak.')
+                os.close(kb_fd)
+                kept_bak = Path(kb_name)
+                kept_bak.write_bytes(kept.read_bytes())
+            kept_tmp.replace(kept)
+            kept_replaced = True
+        tmp.replace(target)
+    except BaseException as err:
+        if kept_replaced:
+            if kept_bak is not None and kept_bak.is_file():
+                try:
+                    kept_bak.replace(kept)
+                except OSError as restore_err:
+                    keep_bak_on_error = True
+                    raise OSError(
+                        f'{name}: target replace failed ({err}) and restoring {kept.name} failed ({restore_err}); '
+                        f'backup kept at {kept_bak}'
+                    ) from err
+            else:
+                kept.unlink(missing_ok=True)
+        raise
+    finally:
+        tmp.unlink(missing_ok=True)
+        if kept_tmp is not None:
+            kept_tmp.unlink(missing_ok=True)
+        if kept_bak is not None and not keep_bak_on_error:
+            kept_bak.unlink(missing_ok=True)
     return True
 
 
@@ -679,7 +792,7 @@ def main():
     romfs = args.romfs
     if args.app:
         if not version:
-            parser.error('name the game version with --version (or name the mod folder v0, v121, v143, botw160 or botw190)')
+            parser.error('name the game version with --version (or name the mod folder v0, v121, v143, botw160, botw190, tk2 or bw2)')
         romfs = args.app/f'Contents/Resources/totk/extracted/{version}/romfs'
     global IMAGE_DIR
     IMAGE_DIR = args.romfs_data
@@ -693,7 +806,7 @@ def main():
     replaced = app_overlays(args.app, version) if args.app else {}
     # A file the build's own overlay replaces is merged with the build's edit rather than left out (issue #73). --check
     # writes nothing, so there it only says what it would merge, and counts the file as one the mod changes.
-    index = read_index(romfs/'runtime-index.bin')
+    index = read_index(romfs/'runtime-index.bin', image_size=image_file(romfs).stat().st_size)
     if args.check:
         merged = {}
         for name, build_sha in build_patches(romfs)[1].items():

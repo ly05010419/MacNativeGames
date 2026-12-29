@@ -45,7 +45,9 @@ def card_titles(card, keys, base_id):
         tickets = common_tickets(f, entries)
         records = nca_inventory(f, entries, keys)
         require(all(h[0x230:0x240] == bytes(16) for _, h in records),
-                'A rights-managed NCA on a card without tickets: this card cannot be split')
+                'this card image also holds an update or add-on content, but without its tickets, so it cannot be read: give the '
+                'game, the update and the add-ons as separate files. '
+                '（这个卡带文件里带了更新或追加内容，但缺少它们的票据，读不出来：请改放分开的本体、更新和追加内容文件。）')
         by_name = {name: (name, offset, size) for name, offset, size in entries}
         titles = []
         for record, header in records:

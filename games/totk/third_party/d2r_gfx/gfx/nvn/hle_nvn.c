@@ -161,6 +161,10 @@ static void replay_enter(void), replay_leave(void);   // the replay section (bel
 /* guest queue ordering (nvn_queue_order.inc) */
 static int qo_on(void); static void qo_init(void); static void qo_submit(const NVNqueue *q, int n, const uint64_t *h);
 static int qo_fence_sync(const NVNqueue *q, sync_t *s); static int qo_sync_wait(const sync_t *s, uint64_t timeout);
+static int qo_sync_wait_snapshot(const sync_t *s, uint64_t timeout, uint32_t *fenced_out, uint64_t *fence_out);
+static void qo_sync_snapshot(const sync_t *s, uint32_t *fenced_out, uint64_t *fence_out);
+static void qo_sync_publish(sync_t *s, uint32_t fenced, uint64_t fence);
+static void qo_sync_forget(sync_t *s);
 static int qo_present(const NVNqueue *q, win_t *o, int idx, double period, const int crop[4], uint64_t frame); static void qo_wait_present(int idx); static int g_qo_pdefer;
 static void qo_queue_wait_sync(const NVNqueue *q, const sync_t *s); static void qo_drain(const NVNqueue *q); static void qo_cpu_signal(volatile uint32_t *val); static void qo_queue_flush(const NVNqueue *q);
 static int async_replay(void);
@@ -311,11 +315,11 @@ NVN(nvnMemoryPoolFinalize, void, NVNmemoryPool *p) {
     mtl_pool_forget_address(o); totk_vpool_fini(o); o->magic = 0;
 }
 /* A mirrored render target has private Metal storage. Reconcile GPU writes at mapped-range cache maintenance too:
-   BotW flushes its grass masks before reading their pool bytes. The write-back helper keeps later CPU writes and
-   does nothing when the range has no pending rendering; ordinary shared-buffer CPU uploads remain coherent. */
-void mtl_pool_invalidate(const pool_t *p, uint64_t off, uint64_t n);
+   BotW flushes its grass masks before reading their pool bytes. The flush entry allows learned late-slot handoff
+   (with busy-copy synchronization) while explicit InvalidateMappedRange always awaits coherent completion. */
+void mtl_pool_flush(const pool_t *p, uint64_t off, uint64_t n);
 NVN(nvnMemoryPoolFlushMappedRange, void, const NVNmemoryPool *p, ptrdiff_t off, size_t n) {
-    if (off >= 0 && n) mtl_pool_invalidate((const pool_t *)p, (uint64_t)off, n);
+    if (off >= 0 && n) mtl_pool_flush((const pool_t *)p, (uint64_t)off, n);
 }
 NVN(nvnMemoryPoolGetFlags, NVNmemoryPoolFlags, const NVNmemoryPool *p){return (NVNmemoryPoolFlags)((const pool_t *)p)->flags;}
 NVN(nvnMemoryPoolMap, void *, const NVNmemoryPool *p){const pool_t *v=(const void *)p;
@@ -375,6 +379,7 @@ NVN(nvnMemoryPoolGetBufferAddress, NVNbufferAddress, const NVNmemoryPool *p) {
 }
 
 // Buffer objects reference their pool; they do not own the backing allocation.
+#include "nvn_buffer_storage.inc"
 typedef struct{NVNdevice *dev;pool_t *pool;int64_t off;uint64_t size;} totk_buffer_builder;
 typedef struct{uint32_t magic;pool_t *pool;int64_t off;uint64_t size;} totk_buffer;
 FITS(totk_buffer_builder,NVNbufferBuilder);FITS(totk_buffer,NVNbuffer);
@@ -382,15 +387,7 @@ NVN(nvnBufferBuilderSetDevice, void, NVNbufferBuilder *b,NVNdevice *d){((totk_bu
 NVN(nvnBufferBuilderSetDefaults, void, NVNbufferBuilder *b){NVNdevice *d=((totk_buffer_builder *)b)->dev;memset(b,0,sizeof(totk_buffer_builder));((totk_buffer_builder *)b)->dev=d;}
 NVN(nvnBufferBuilderSetStorage, void, NVNbufferBuilder *b,NVNmemoryPool *p,ptrdiff_t off,size_t size){totk_buffer_builder *v=(void *)b;v->pool=(void *)p;v->off=off;v->size=size;}
 NVN(nvnBufferInitialize, NVNboolean, NVNbuffer *b,const NVNbufferBuilder *builder){const totk_buffer_builder *v=(const void *)builder;
-#ifdef GAME_BOTW
- /* Breath of the Wild creates a 256 KiB buffer at the start of a 144 KiB pool and never checks the result: the driver does
-    not compare the two (the buffer is an address and a size), so the buffer is made as asked and only its first part is
-    backed by the pool (botw.md). Refusing it left the game's NVNbuffer uninitialized; the first GetAddress read garbage. */
- if(v->pool&&v->pool->magic==MAGIC('P','O','O','L')&&v->off>=0&&(uint64_t)v->off<=v->pool->size&&v->size>v->pool->size-(uint64_t)v->off){
-  static int n;if(n++<8){LOG("[nvn] buffer of %llu bytes at offset %lld of a %llu-byte pool %p (mem %p, flags %#x): made as asked (the driver does not check)",(unsigned long long)v->size,(long long)v->off,(unsigned long long)v->pool->size,(void *)v->pool,(void *)v->pool->mem,v->pool->flags);guest_chain("oversized buffer");}
-  totk_vpool_note_taken(v->pool);*(totk_buffer *)b=(totk_buffer){MAGIC('B','U','F',0),v->pool,v->off,v->size};return 1;}
-#endif
- if(!v->pool||v->pool->magic!=MAGIC('P','O','O','L')||v->off<0||(uint64_t)v->off>v->pool->size||v->size>v->pool->size-(uint64_t)v->off)return 0;pool_mark_addressed(v->pool);totk_vpool_note_taken(v->pool);*(totk_buffer *)b=(totk_buffer){MAGIC('B','U','F',0),v->pool,v->off,v->size};return 1;}
+ if(!buffer_storage(v->pool,v->off,v->size))return 0;pool_mark_addressed(v->pool);totk_vpool_note_taken(v->pool);*(totk_buffer *)b=(totk_buffer){MAGIC('B','U','F',0),v->pool,v->off,v->size};return 1;}
 NVN(nvnBufferFinalize, void, NVNbuffer *b){memset(b,0,sizeof(totk_buffer));}
 NVN(nvnBufferMap, void *, const NVNbuffer *b){const totk_buffer *v=(const void *)b;
 #ifdef GAME_BOTW
@@ -835,8 +832,8 @@ NVN_NOPROTO(nvnProgramSetShadersExt, NVNboolean, NVNprogram *p, int n, const tot
 
 // ---------- 同步 / 事件 ----------
 // ---------- Sync / events ----------
-NVN(nvnSyncInitialize, NVNboolean, NVNsync *s, NVNdevice *d) { (void)d; *(sync_t *)s = (sync_t){MAGIC('S', 'Y', 'N', 'C'), 0, 0}; return 1; }
-NVN(nvnSyncFinalize, void, NVNsync *s) { ((sync_t *)s)->magic = 0; }
+NVN(nvnSyncInitialize, NVNboolean, NVNsync *s, NVNdevice *d) { (void)d; sync_t *o = (sync_t *)s; qo_sync_forget(o); o->magic = MAGIC('S', 'Y', 'N', 'C'); qo_sync_publish(o, 0, 0); return 1; }
+NVN(nvnSyncFinalize, void, NVNsync *s) { sync_t *o = (sync_t *)s; qo_sync_forget(o); o->magic = 0; }
 // 围栏 = 「此前提交到队列的命令全部完成」：记下最近一次提交的栅栏值
 // Fence = "all commands previously submitted to the queue have completed": record the fence value of the most recent submit
 // TOTK: with the translation thread a fence is a submit count (bit 2 of fenced), see fence_now / fence_wait_to.
@@ -873,11 +870,17 @@ static void survey_wait_debug(const NVNsync *s) {
     }
     guest_chain("survey wait");
 }
+#ifdef GAME_TOTK2
+extern uintptr_t runtime_survey_sync_address(void);
+#endif
 static void survey_after_wait(const NVNsync *s) {
     if (__builtin_expect(atomic_load_explicit(&runtime_survey_pending, memory_order_relaxed), 0)) {
         survey_wait_debug(s);
         uintptr_t at = g_game_sys ? *(const uintptr_t *)(uintptr_t)(g_game_sys + runtime_survey_sync[0]) : 0;
         if (at && runtime_survey_sync[1] >= 0) at = *(const uintptr_t *)(at + runtime_survey_sync[1]);
+#ifdef GAME_TOTK2
+        if (!at) at = runtime_survey_sync_address();
+#endif
         if (at && (uintptr_t)s == at) runtime_survey_tick(g_frame);
     }
 }
@@ -887,7 +890,7 @@ static int sync_chain_left(int k) {
     if (lim == -2) { const char *e = getenv("TOTK_SYNC_CHAIN"); lim = e ? atoi(e) : 0; from = e && strchr(e, ':') ? strtoull(strchr(e, ':') + 1, NULL, 10) : 0; }
     return lim > 0 && g_frame >= from && atomic_fetch_add(&used[k], 1) < lim;
 }
-NVN(nvnQueueFenceSync, void, NVNqueue *q, NVNsync *s, NVNsyncCondition c, int f) { qtrace("fence", q, (long)(uintptr_t)s, 0); (void)c; (void)f; if (!async_replay() && qo_fence_sync(q, (sync_t *)s)) return; int tok; uint64_t v = fence_now(&tok); ((sync_t *)s)->fenced = tok ? 5 : 1; ((sync_t *)s)->fence = v;
+NVN(nvnQueueFenceSync, void, NVNqueue *q, NVNsync *s, NVNsyncCondition c, int f) { qtrace("fence", q, (long)(uintptr_t)s, 0); (void)c; (void)f; if (!async_replay() && qo_fence_sync(q, (sync_t *)s)) return; int tok; uint64_t v = fence_now(&tok); qo_sync_publish((sync_t *)s, tok ? 5u : 1u, v);
     if (sync_chain_left(0)) { char w[96]; snprintf(w, sizeof w, "FenceSync sync=%p fence=%llu cond=%d flags=%d", (void *)s, (unsigned long long)v, (int)c, f); guest_chain(w); } }
 // 没围栏过的同步对象按真机行为等到超时；已围栏的只在 GPU 真正完成到该栅栏值后放行
 // A sync object that was never fenced waits until timeout, as on a real device; a fenced one is released only after the GPU has actually completed up to that fence value
@@ -907,9 +910,9 @@ static _Atomic int g_sync_lag = -1;
    wait), settles for the one before under TOTK_SYNC_LAG. */
 static _Atomic uint64_t g_sub_fence_last, g_sub_fence_prev;
 void nvn_set_sync_lag(int on) { atomic_store(&g_sync_lag, on != 0); LOG("[flag] sync_lag = %d", on != 0); }
-/* Breath of the Wild has it on by default (user 2026-10-28; 1.6.0 Hebra: 8.78 -> 7.29 ms a frame with p95 unchanged, where
-   Tears of the Kingdom's p95 went up to 22 ms and stays off); TOTK_SYNC_LAG=0 turns it off. */
-#ifdef GAME_BOTW
+/* Breath of the Wild (Switch 1 and NS2 Edition) has it on by default (user 2026-10-28; 1.6.0 Hebra: 8.78 -> 7.29 ms a frame with p95 unchanged, where
+   Tears of the Kingdom's p95 went up to 22 ms and stays off); TOTK_SYNC_LAG=0 turns it off. Paired with SBUF_SNAP_DEFAULT=1 (#2346). */
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 #define SYNC_LAG_DEFAULT 1
 #else
 #define SYNC_LAG_DEFAULT 0
@@ -921,22 +924,45 @@ void nvn_set_sync_lag(int on) { atomic_store(&g_sync_lag, on != 0); LOG("[flag] 
    settles a wait that falls inside frame i for the end of frame i-1, so the CPU runs one frame ahead of the GPU. */
 static uint64_t g_pf_fence[16]; static unsigned g_pf_n; static uint64_t g_sw_frame_lagged;
 static int sync_lag_frame_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_SYNC_LAG"); v = e && atoi(e) == 2; if (v) LOG("[nvn] TOTK_SYNC_LAG=2：等上一帧渲染栅栏时放宽到再上一帧末（实验）| a wait inside frame i settles for the end of frame i-1"); } return v; }
-static int sync_lag_on(void) { int v = atomic_load(&g_sync_lag); if (v < 0) { const char *e = getenv("TOTK_SYNC_LAG"); v = e ? atoi(e) == 1 : SYNC_LAG_DEFAULT; atomic_store(&g_sync_lag, v); if (v) LOG("[nvn] TOTK_SYNC_LAG=1：游戏等最近一次提交的 GPU 完成时放宽到上一次提交 | waits for the newest submission settle for the one before it"); } return v; }
+static int sync_lag_on(void) {
+    int v = atomic_load(&g_sync_lag);
+    if (v < 0) {
+        const char *e = getenv("TOTK_SYNC_LAG");
+        if (e) {
+            v = atoi(e) == 1;
+        } else {
+            v = SYNC_LAG_DEFAULT;
+            /* Guardrail #2346: never leave default TOTK_SYNC_LAG=1 active when OOT_SBUF_SNAPSHOT=0 is explicitly set
+               (prevents 1-frame texture/glyph corruption unless the caller explicitly requests TOTK_SYNC_LAG=1). */
+            const char *sb = getenv("OOT_SBUF_SNAPSHOT");
+            if (v && sb && atoi(sb) == 0) {
+                v = 0;
+                LOG("[nvn] Guardrail #2346: OOT_SBUF_SNAPSHOT=0 disables default TOTK_SYNC_LAG=1 (set TOTK_SYNC_LAG=1 explicitly to override)");
+            }
+        }
+        atomic_store(&g_sync_lag, v);
+        if (v) LOG("[nvn] TOTK_SYNC_LAG=1：游戏等最近一次提交的 GPU 完成时放宽到上一次提交 | waits for the newest submission settle for the one before it");
+    }
+    return v;
+}
 int nvn_sync_lag_active(void) { return sync_lag_on() || sync_lag_frame_on(); }   // nvn_mtl.m: one-off GPU result reads wait (TOTK_READBACK_WAIT)
 NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     NVN_BLOCKING();
     const sync_t *o = (const sync_t *)s;
-    if (!o->fenced) {
+    uint32_t fenced = 0; uint64_t sfence = 0;
+    qo_sync_snapshot(o, &fenced, &sfence);
+    if (!fenced) {
         if (sync_chain_left(1)) { char w[96]; snprintf(w, sizeof w, "SyncWait on an unfenced sync=%p timeout=%llu", (const void *)s, (unsigned long long)timeout); guest_chain(w); }
         return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
     }
-    if (o->fenced & 8) {   // fenced on a guest queue whose work is still parked (nvn_queue_order.inc)
-        if (!qo_sync_wait(o, timeout)) return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
+    if (fenced & 8) {   // fenced on a guest queue whose work is still parked (nvn_queue_order.inc)
+        if (!qo_sync_wait_snapshot(o, timeout, &fenced, &sfence)) return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
+        if (!fenced) return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
     }
-    int k = (o->fenced & 2) != 0, lg = synclog_env();
-    if (lg) { atomic_fetch_add(&g_sw_calls[k], 1); if (o->fence == mtl_last_fence()) atomic_fetch_add(&g_sw_newest[k], 1); }
-    int tok = (o->fenced & 4) != 0;
-    uint64_t want = o->fence;   // the fence whose GPU completion is waited for (TOTK_SYNC_LAG: one submission earlier)
+    int k = (fenced & 2) != 0, lg = synclog_env();
+    if (lg) { atomic_fetch_add(&g_sw_calls[k], 1); if (sfence == mtl_last_fence()) atomic_fetch_add(&g_sw_newest[k], 1); }
+    int tok = (fenced & 4) != 0;
+    uint64_t want = sfence;   // the fence whose GPU completion is waited for (TOTK_SYNC_LAG: one submission earlier)
     if (want > 1 && sync_lag_on()) {
         int t; uint64_t last = atomic_load(&g_sub_fence_last), prev = atomic_load(&g_sub_fence_prev);
         if (tok) { if (fence_now(&t) == want) want--; }
@@ -947,16 +973,16 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
         uint64_t end_i = 0, end_prev = 0;
         for (unsigned i = 0; i < 16; i++) { uint64_t f = g_pf_fence[i]; if (f >= want && (!end_i || f < end_i)) end_i = f; }
         for (unsigned i = 0; i < 16; i++) { uint64_t f = g_pf_fence[i]; if (end_i && f < end_i && f > end_prev) end_prev = f; }
-        if (end_i && end_prev && end_prev < want) { want = end_prev; if (++g_sw_frame_lagged % 600 == 1) LOG("[nvn] 按帧放宽栅栏等待：第 %llu 次（等 %llu → %llu）", (unsigned long long)g_sw_frame_lagged, (unsigned long long)o->fence, (unsigned long long)want); }
+        if (end_i && end_prev && end_prev < want) { want = end_prev; if (++g_sw_frame_lagged % 600 == 1) LOG("[nvn] 按帧放宽栅栏等待：第 %llu 次（等 %llu → %llu）", (unsigned long long)g_sw_frame_lagged, (unsigned long long)sfence, (unsigned long long)want); }
     }
-    if (tok ? fence_wait_to(o->fence, want, 0) : mtl_wait(want, 0)) { survey_after_wait(s); mtl_wb_fence_done(); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
+    if (tok ? fence_wait_to(sfence, want, 0) : mtl_wait(want, 0)) { survey_after_wait(s); mtl_wb_fence_done(); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
     uint64_t t0 = lg ? now_ns() : 0;
-    totk_tl(TL_WAIT_IN, o->fence, o->fence == mtl_last_fence());
-    { void qo_note(uint32_t, const void *, uint64_t, uint64_t); qo_note(15, s, o->fence, want); }
-    if (sync_chain_left(1)) { char w[96]; snprintf(w, sizeof w, "SyncWait sync=%p fence=%llu newest=%d", (const void *)s, (unsigned long long)o->fence, o->fence == mtl_last_fence()); guest_chain(w); }
-    int ok = tok ? fence_wait_to(o->fence, want, timeout) : mtl_wait(want, timeout);
-    totk_tl(TL_WAIT_OUT, o->fence, ok);
-    { void qo_note(uint32_t, const void *, uint64_t, uint64_t); qo_note(16, s, o->fence, (uint64_t)ok); }
+    totk_tl(TL_WAIT_IN, sfence, sfence == mtl_last_fence());
+    { void qo_note(uint32_t, const void *, uint64_t, uint64_t); qo_note(15, s, sfence, want); }
+    if (sync_chain_left(1)) { char w[96]; snprintf(w, sizeof w, "SyncWait sync=%p fence=%llu newest=%d", (const void *)s, (unsigned long long)sfence, sfence == mtl_last_fence()); guest_chain(w); }
+    int ok = tok ? fence_wait_to(sfence, want, timeout) : mtl_wait(want, timeout);
+    totk_tl(TL_WAIT_OUT, sfence, ok);
+    { void qo_note(uint32_t, const void *, uint64_t, uint64_t); qo_note(16, s, sfence, (uint64_t)ok); }
     if (lg) { atomic_fetch_add(&g_sw_blocked[k], 1); atomic_fetch_add(&g_sw_ns[k], now_ns() - t0); }
     if (ok) { survey_after_wait(s); mtl_wb_fence_done(); }
     return ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
@@ -1249,13 +1275,223 @@ static uint8_t *flatten_recording_ops(const uint8_t *p);
    cursor inside the copy: the ranges still to be bound are those with ubo_last at or past the cursor (hle_copy_ubo_rest),
    so the replay no longer walks and sorts the rest of the stream on every resume (2 of 3 snapshots in Ocarina, tp90a:
    usnap_collect 0.54 + rng_sort 0.75 of 13.9 ms of replay). While gathered, a range is (start, end, offset). */
-typedef struct { uint64_t *ubo, *call; uint32_t *coff; uint32_t nubo, cubo, ncall, ccall; } flat_lists;
+/* TOTK_FLAT_SORT_FAST (default on; =0 libc qsort path, =2 verify both produce bit-exact lists), 2026-12-28:
+   EndRecording used to append every OP_BIND_UBO to a growing malloc'd triple array and call libc qsort with an indirect
+   flat_rng_cmp comparator on every recording (2.10% of total process CPU on M4 in TOTK NS2). Instead, deduplicate (lo, hi)
+   on the fly in per-thread scratch (linear scan up to 8 unique ranges, then a generation-stamped open-addressed hash table
+   with O(1) per-recording reset), skip sorting when unique ranges already arrived sorted, sort deduplicated ranges with an
+   inline typed insertion/introsort (no indirect calls, O(n log n) worst case), and pack (ubo pairs + ubo_last) into a
+   single exact-size allocation. */
+/* flat_sort_begin */
+static int flat_sort_fast_mode(void) {
+    static _Atomic int v = -1;
+    int cur = atomic_load_explicit(&v, memory_order_relaxed);
+    if (cur < 0) { const char *e = getenv("TOTK_FLAT_SORT_FAST"); cur = e ? atoi(e) : 1; if (cur < 0 || cur > 2) cur = 1; atomic_store_explicit(&v, cur, memory_order_relaxed); }
+    return cur;
+}
+typedef struct { uint64_t lo; uint32_t size, off; } flat_rng;
+typedef struct { uint32_t gen, idx; } flat_ht_ent;
+typedef struct { flat_rng *rng; uint32_t cap; flat_ht_ent *ht; uint32_t ht_cap, gen; int in_use; } flat_scratch;
+static pthread_key_t g_flat_key;
+static pthread_once_t g_flat_once = PTHREAD_ONCE_INIT;
+static int g_flat_tls_ok;
+static void flat_scratch_free(void *p) { flat_scratch *s = p; if (s) { free(s->rng); free(s->ht); free(s); } }
+static void flat_key_init(void) { g_flat_tls_ok = pthread_key_create(&g_flat_key, flat_scratch_free) == 0; }
+static flat_scratch *flat_scratch_acquire(int *owned) {
+    pthread_once(&g_flat_once, flat_key_init);
+    if (g_flat_tls_ok) {
+        flat_scratch *s = pthread_getspecific(g_flat_key);
+        if (!s) {
+            s = calloc(1, sizeof *s);
+            if (!s) return NULL;
+            if (pthread_setspecific(g_flat_key, s) == 0) { s->in_use = 1; *owned = 0; return s; }
+            /* pthread_setspecific failed: hand ownership to caller so flat_store/abort frees s cleanly. */
+            s->in_use = 1; *owned = 1; return s;
+        }
+        if (!s->in_use) { s->in_use = 1; *owned = 0; return s; }
+    }
+    flat_scratch *s = calloc(1, sizeof *s);
+    if (!s) return NULL;
+    s->in_use = 1; *owned = 1; return s;
+}
+static inline int flat_rng_lt(const flat_rng *a, const flat_rng *b) {
+    return a->lo < b->lo || (a->lo == b->lo && (uint64_t)(a->lo + a->size) < (uint64_t)(b->lo + b->size));
+}
+static inline uint32_t flat_rng_hash(uint64_t lo, uint32_t size) {
+    uint64_t h = lo * UINT64_C(0x9E3779B97F4A7C15) ^ (uint64_t)size * UINT64_C(0xBF58476D1CE4E5B9);
+    return (uint32_t)(h ^ (h >> 32));
+}
+static size_t flat_ht_next_cap(size_t cur_cap, size_t n) {
+    const size_t max_cap = (size_t)UINT32_MAX < SIZE_MAX / sizeof(flat_ht_ent) ? (size_t)UINT32_MAX : SIZE_MAX / sizeof(flat_ht_ent);
+    if (n > (max_cap - 16) / 2) return 0;
+    size_t need = n * 2 + 16;
+    size_t nc = cur_cap ? cur_cap : 32;
+    while (nc < need) {
+        if (nc > max_cap / 2) return 0;
+        nc *= 2;
+    }
+    return nc <= max_cap ? nc : 0;
+}
+static int flat_ht_grow(flat_scratch *s, uint32_t n) {
+    size_t nc = flat_ht_next_cap((size_t)s->ht_cap, (size_t)n);
+    if (!nc) return 0;
+    flat_ht_ent *nt = calloc(nc, sizeof *nt);
+    if (!nt) return 0;
+    free(s->ht); s->ht = nt; s->ht_cap = (uint32_t)nc; s->gen = 1;
+    uint32_t mask = (uint32_t)(nc - 1);
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t k = flat_rng_hash(s->rng[i].lo, s->rng[i].size) & mask;
+        while (nt[k].gen == 1) k = (k + 1) & mask;
+        nt[k] = (flat_ht_ent){1, i};
+    }
+    return 1;
+}
+static int flat_ht_activate(flat_scratch *s, uint32_t n) {
+    if (!s->ht || (size_t)n * 2 >= (size_t)s->ht_cap) return flat_ht_grow(s, n);
+    if (++s->gen == 0) { memset(s->ht, 0, (size_t)s->ht_cap * sizeof *s->ht); s->gen = 1; }
+    uint32_t g = s->gen, mask = s->ht_cap - 1;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t k = flat_rng_hash(s->rng[i].lo, s->rng[i].size) & mask;
+        while (s->ht[k].gen == g) k = (k + 1) & mask;
+        s->ht[k] = (flat_ht_ent){g, i};
+    }
+    return 1;
+}
+static void flat_rng_insort(flat_rng *a, uint32_t n) {
+    for (uint32_t i = 1; i < n; i++) {
+        flat_rng v = a[i]; uint32_t j = i;
+        while (j > 0 && flat_rng_lt(&v, &a[j - 1])) { a[j] = a[j - 1]; j--; }
+        a[j] = v;
+    }
+}
+static void flat_rng_sift(flat_rng *a, uint32_t root, uint32_t n) {
+    flat_rng v = a[root];
+    for (;;) {
+        uint32_t c = root * 2 + 1;
+        if (c >= n) break;
+        if (c + 1 < n && flat_rng_lt(&a[c], &a[c + 1])) c++;
+        if (!flat_rng_lt(&v, &a[c])) break;
+        a[root] = a[c]; root = c;
+    }
+    a[root] = v;
+}
+static void flat_rng_heapsort(flat_rng *a, uint32_t n) {
+    for (uint32_t i = n / 2; i > 0; i--) flat_rng_sift(a, i - 1, n);
+    for (uint32_t i = n - 1; i > 0; i--) { flat_rng t = a[0]; a[0] = a[i]; a[i] = t; flat_rng_sift(a, 0, i); }
+}
+static void flat_rng_introsort(flat_rng *a, uint32_t n, int depth) {
+    while (n > 24) {
+        if (depth <= 0) { flat_rng_heapsort(a, n); return; }
+        depth--;
+        uint32_t mid = n >> 1, last = n - 1;
+        if (flat_rng_lt(&a[mid], &a[0])) { flat_rng t = a[0]; a[0] = a[mid]; a[mid] = t; }
+        if (flat_rng_lt(&a[last], &a[mid])) {
+            flat_rng t = a[mid]; a[mid] = a[last]; a[last] = t;
+            if (flat_rng_lt(&a[mid], &a[0])) { flat_rng t2 = a[0]; a[0] = a[mid]; a[mid] = t2; }
+        }
+        flat_rng pivot = a[mid];
+        uint32_t i = 0, j = last;
+        for (;;) {
+            while (flat_rng_lt(&a[i], &pivot)) i++;
+            while (flat_rng_lt(&pivot, &a[j])) j--;
+            if (i >= j) break;
+            flat_rng t = a[i]; a[i] = a[j]; a[j] = t;
+            i++; j--;
+        }
+        uint32_t left = j + 1, right = n - left;
+        if (left < right) { flat_rng_introsort(a, left, depth); a += left; n = right; }
+        else { flat_rng_introsort(a + left, right, depth); n = left; }
+    }
+    if (n > 1) flat_rng_insort(a, n);
+}
+static void flat_rng_sort(flat_rng *a, uint32_t n) {
+    if (n <= 24) { if (n > 1) flat_rng_insort(a, n); return; }
+    int depth = 2 * (31 - __builtin_clz(n));
+    flat_rng_introsort(a, n, depth);
+}
+typedef struct {
+    uint64_t *ubo, *call; uint32_t *coff; uint32_t nubo, cubo, ncall, ccall;
+    flat_scratch *sc; int sc_owned, ht_active, unsorted;
+    uint64_t *ref_ubo; uint32_t ref_nubo, ref_cubo;
+} flat_lists;
+static void flat_lists_abort(flat_lists *l) {
+    if (l->sc) { if (l->sc_owned) flat_scratch_free(l->sc); else l->sc->in_use = 0; l->sc = NULL; }
+    free(l->ubo); free(l->ref_ubo); free(l->call); free(l->coff);
+    l->ubo = l->ref_ubo = l->call = NULL; l->coff = NULL;
+}
+static inline size_t flat_rng_next_cap(size_t cur_cap) {
+    const size_t max_cap = (size_t)UINT32_MAX < SIZE_MAX / sizeof(flat_rng) ? (size_t)UINT32_MAX : SIZE_MAX / sizeof(flat_rng);
+    if (!cur_cap) return 32;
+    if (cur_cap > max_cap / 2) return 0;
+    return cur_cap * 2;
+}
+static inline void flat_rng_push(flat_scratch *s, flat_lists *l, flat_rng r) {
+    if (l->nubo == s->cap) {
+        size_t nc = flat_rng_next_cap((size_t)s->cap);
+        if (!nc) die("uniform range list capacity overflow");
+        flat_rng *nr = realloc(s->rng, nc * sizeof *s->rng);
+        if (!nr) die("uniform range list");
+        s->rng = nr; s->cap = (uint32_t)nc;
+    }
+    s->rng[l->nubo++] = r;
+}
+static void flat_note_ubo_fast(flat_lists *l, uint64_t lo, uint32_t size, uint32_t off) {
+    if (!l->sc) { l->sc = flat_scratch_acquire(&l->sc_owned); if (!l->sc) die("uniform range scratch"); }
+    flat_scratch *s = l->sc;
+    flat_rng r = {lo, size, off};
+    if (!l->unsorted) {
+        if (!l->nubo) { flat_rng_push(s, l, r); return; }
+        flat_rng *prev = &s->rng[l->nubo - 1];
+        if (prev->lo == lo && prev->size == size) { if (off > prev->off) prev->off = off; return; }
+        if (flat_rng_lt(prev, &r)) { flat_rng_push(s, l, r); return; }
+        l->unsorted = 1;
+        if (l->nubo > 8) { if (!flat_ht_activate(s, l->nubo)) die("uniform range hash"); l->ht_active = 1; }
+    }
+    if (!l->ht_active) {
+        for (uint32_t i = 0; i < l->nubo; i++) {
+            if (s->rng[i].lo == lo && s->rng[i].size == size) {
+                if (off > s->rng[i].off) s->rng[i].off = off;
+                return;
+            }
+        }
+        if (l->nubo == 8) { if (!flat_ht_activate(s, l->nubo)) die("uniform range hash"); l->ht_active = 1; }
+    }
+    if (l->ht_active) {
+        if ((size_t)l->nubo * 2 >= (size_t)s->ht_cap) { if (!flat_ht_grow(s, l->nubo)) die("uniform range hash"); }
+        uint32_t g = s->gen, mask = s->ht_cap - 1;
+        uint32_t k = flat_rng_hash(lo, size) & mask;
+        for (;;) {
+            if (s->ht[k].gen != g) {
+                uint32_t idx = l->nubo;
+                flat_rng_push(s, l, r);
+                s->ht[k] = (flat_ht_ent){g, idx};
+                return;
+            }
+            uint32_t idx = s->ht[k].idx;
+            if (s->rng[idx].lo == lo && s->rng[idx].size == size) {
+                if (off > s->rng[idx].off) s->rng[idx].off = off;
+                return;
+            }
+            k = (k + 1) & mask;
+        }
+    }
+    flat_rng_push(s, l, r);
+}
 static void flat_note(flat_lists *l, const op_hdr *h, const uint8_t *q, size_t off) {
     if (h->op == OP_BIND_UBO) {
         p_bind_buf b; memcpy(&b, q + 8, sizeof b);
         if (!b.addr || !b.size || b.size > 65536) return;
-        if (l->nubo == l->cubo) { l->cubo = l->cubo ? l->cubo * 2 : 16; l->ubo = realloc(l->ubo, (size_t)l->cubo * 3 * sizeof *l->ubo); if (!l->ubo) die("uniform range list"); }
-        l->ubo[3 * l->nubo] = b.addr; l->ubo[3 * l->nubo + 1] = b.addr + b.size; l->ubo[3 * l->nubo + 2] = off; l->nubo++;
+        int mode = flat_sort_fast_mode();
+        if (mode) {
+            flat_note_ubo_fast(l, b.addr, (uint32_t)b.size, (uint32_t)off);
+            if (mode == 2) {
+                if (l->ref_nubo == l->ref_cubo) { l->ref_cubo = l->ref_cubo ? l->ref_cubo * 2 : 16; l->ref_ubo = realloc(l->ref_ubo, (size_t)l->ref_cubo * 3 * sizeof *l->ref_ubo); if (!l->ref_ubo) die("uniform range ref list"); }
+                l->ref_ubo[3 * l->ref_nubo] = b.addr; l->ref_ubo[3 * l->ref_nubo + 1] = b.addr + b.size; l->ref_ubo[3 * l->ref_nubo + 2] = off; l->ref_nubo++;
+            }
+        } else {
+            if (l->nubo == l->cubo) { l->cubo = l->cubo ? l->cubo * 2 : 16; l->ubo = realloc(l->ubo, (size_t)l->cubo * 3 * sizeof *l->ubo); if (!l->ubo) die("uniform range list"); }
+            l->ubo[3 * l->nubo] = b.addr; l->ubo[3 * l->nubo + 1] = b.addr + b.size; l->ubo[3 * l->nubo + 2] = off; l->nubo++;
+        }
     } else if (h->op == OP_CALL) {
         uint64_t t; memcpy(&t, q + 8, 8);
         if (l->ncall == l->ccall) { l->ccall = l->ccall ? l->ccall * 2 : 4; l->call = realloc(l->call, (size_t)l->ccall * sizeof *l->call); l->coff = realloc(l->coff, (size_t)l->ccall * sizeof *l->coff); if (!l->call || !l->coff) die("call list"); }
@@ -1263,23 +1499,56 @@ static void flat_note(flat_lists *l, const op_hdr *h, const uint8_t *q, size_t o
     }
 }
 static int flat_rng_cmp(const void *a, const void *b) { const uint64_t *x = a, *y = b; return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] < y[1] ? -1 : x[1] > y[1]; }
-static void flat_store(copy_prefix *c, flat_lists *l, size_t len) {
-    uint32_t *last = NULL;
-    if (l->nubo) {
-        if (l->nubo > 1) qsort(l->ubo, l->nubo, 3 * sizeof *l->ubo, flat_rng_cmp);
-        last = malloc((size_t)l->nubo * sizeof *last); if (!last) die("uniform range offsets");
-        uint32_t m = 0;   // deduplicated in place, (start, end, offset) triples packed down to (start, end) pairs; the offset kept is the largest
-        for (uint32_t i = 0; i < l->nubo; i++) {
-            uint64_t lo = l->ubo[3 * i], hi = l->ubo[3 * i + 1]; uint32_t off = (uint32_t)l->ubo[3 * i + 2];
-            if (m && l->ubo[2 * m - 2] == lo && l->ubo[2 * m - 1] == hi) { if (off > last[m - 1]) last[m - 1] = off; continue; }
-            l->ubo[2 * m] = lo; l->ubo[2 * m + 1] = hi; last[m++] = off;
-        }
-        l->nubo = m;
+static uint32_t flat_store_ref(uint64_t *ubo, uint32_t nubo, uint32_t **out_last) {
+    if (nubo > 1) qsort(ubo, nubo, 3 * sizeof *ubo, flat_rng_cmp);
+    uint32_t *last = malloc((size_t)nubo * sizeof *last); if (!last) die("uniform range offsets");
+    uint32_t m = 0;   // deduplicated in place, (start, end, offset) triples packed down to (start, end) pairs; the offset kept is the largest
+    for (uint32_t i = 0; i < nubo; i++) {
+        uint64_t lo = ubo[3 * i], hi = ubo[3 * i + 1]; uint32_t off = (uint32_t)ubo[3 * i + 2];
+        if (m && ubo[2 * m - 2] == lo && ubo[2 * m - 1] == hi) { if (off > last[m - 1]) last[m - 1] = off; continue; }
+        ubo[2 * m] = lo; ubo[2 * m + 1] = hi; last[m++] = off;
     }
+    *out_last = last;
+    return m;
+}
+static void flat_store(copy_prefix *c, flat_lists *l, size_t len) {
+    int mode = flat_sort_fast_mode();
+    uint32_t *last = NULL;
+    if (mode && l->nubo) {
+        flat_scratch *s = l->sc;
+        uint32_t m = l->nubo;
+        if (m > 1 && l->unsorted) flat_rng_sort(s->rng, m);
+        uint64_t *dst = malloc((size_t)m * (2 * sizeof(uint64_t) + sizeof(uint32_t)));
+        if (!dst) die("uniform range list");
+        last = (uint32_t *)(dst + 2 * (size_t)m);
+        for (uint32_t i = 0; i < m; i++) {
+            dst[2 * i] = s->rng[i].lo; dst[2 * i + 1] = s->rng[i].lo + s->rng[i].size; last[i] = s->rng[i].off;
+        }
+        l->ubo = dst;
+        if (mode == 2) {
+            uint32_t *ref_last = NULL;
+            uint32_t ref_m = flat_store_ref(l->ref_ubo, l->ref_nubo, &ref_last);
+            if (ref_m != m || memcmp(dst, l->ref_ubo, (size_t)m * 2 * sizeof(uint64_t)) || memcmp(last, ref_last, (size_t)m * sizeof(uint32_t)))
+                die("TOTK_FLAT_SORT_FAST=2: uniform range list differs (m=%u ref=%u)", m, ref_m);
+            free(ref_last);
+        }
+    } else if (!mode && l->nubo) {
+        l->nubo = flat_store_ref(l->ubo, l->nubo, &last);
+    }
+    if (l->sc) { if (l->sc_owned) flat_scratch_free(l->sc); else l->sc->in_use = 0; l->sc = NULL; }
+    free(l->ref_ubo); l->ref_ubo = NULL;
     c->ubo = l->ubo; c->nubo = l->nubo; c->call = l->call; c->ncall = l->ncall; c->ubo_last = last; c->call_off = l->coff;
     c->len = len <= UINT32_MAX ? (uint32_t)len : 0; c->pad2_ = 0; c->pad3_ = 0;
 }
-static void copy_lists_free(copy_prefix *c) { free(c->ubo); free(c->call); free(c->ubo_last); free(c->call_off); c->ubo = c->call = NULL; c->ubo_last = c->call_off = NULL; c->nubo = c->ncall = 0; }
+/* flat_sort_end */
+/* When TOTK_FLAT_SORT_FAST=1, ubo_last is packed right after the 2*nubo uint64_t pairs in c->ubo's single allocation.
+   When TOTK_FLAT_SORT_FAST=0, c->ubo has capacity >= 3*nubo uint64_t so c->ubo + 2*nubo lies strictly inside c->ubo and
+   can never alias a separately malloc'd c->ubo_last. */
+static void copy_lists_free(copy_prefix *c) {
+    if (c->ubo_last && (!c->ubo || c->ubo_last != (uint32_t *)(c->ubo + 2 * (size_t)c->nubo))) free(c->ubo_last);
+    free(c->ubo); free(c->call); free(c->call_off);
+    c->ubo = c->call = NULL; c->ubo_last = c->call_off = NULL; c->nubo = c->ncall = 0;
+}
 /* The lists of copy h for a replay that goes on at cur inside it (the ranges with last[i] >= *off and the calls with
    coff[i] >= *off are still to come), or -1 when h is not a copy, has no length or cur lies outside it. */
 int hle_copy_ubo_rest(uint64_t h, const uint8_t *cur, const uint64_t **ubo, const uint32_t **last, int *nubo, const uint64_t **call, const uint32_t **coff, int *ncall, uint32_t *off) {
@@ -1308,7 +1577,7 @@ static uint8_t *flatten_recording(const uint8_t *p) {
     for (;;) {
         op_hdr h; memcpy(&h, q, sizeof h);
         if (h.size < 8 || (h.size & 7)) die("corrupt recording at %p (op %u size %u)", (const void *)q, h.op, h.size);
-        if (h.op == OP_JUMP) { free(fl.ubo); free(fl.call); free(fl.coff); return flatten_recording_ops(p); }
+        if (h.op == OP_JUMP) { flat_lists_abort(&fl); return flatten_recording_ops(p); }
         uint32_t step = h.size; const uint8_t *record = q; uint8_t expanded[48];
         if (record_draw_expand(q,expanded)) { compact = 1; record = expanded; memcpy(&h,record,8); }
         flat_note(&fl, &h, record, len);
@@ -2960,13 +3229,13 @@ static void fence_syncs(const uint8_t *p, int depth, uint64_t fence, int tok) {
         if (h.op == OP_END) return;
         if (h.op == OP_JUMP) { memcpy(&p, p + 8, 8); continue; }
         if (h.op == OP_CALL) { uint64_t t; memcpy(&t, p + 8, 8); if (depth >= 16) die("fence sync scan: call depth over 16"); fence_syncs((const uint8_t *)(uintptr_t)t, depth + 1, fence, tok); }
-        else if (h.op == OP_FENCE_SYNC) { sync_t *s = ((const p_fence_sync *)(p + 8))->sync; s->fence = fence; s->fenced = tok ? 5 : 1; }
+        else if (h.op == OP_FENCE_SYNC) { sync_t *s = ((const p_fence_sync *)(p + 8))->sync; qo_sync_publish(s, tok ? 5u : 1u, fence); }
         p += h.size;
     }
 }
 static _Atomic int g_fence_sync_used;
 NVN(nvnCommandBufferFenceSync, void, NVNcommandBuffer *c, NVNsync *s, NVNsyncCondition cond, int flags) {
-    (void)cond; (void)flags; ((sync_t *)s)->fenced = 0;
+    (void)cond; (void)flags; qo_sync_publish((sync_t *)s, 0, 0);
     REC(c, OP_FENCE_SYNC, p_fence_sync)->sync = s; atomic_store(&g_fence_sync_used, 1);
     if (sync_chain_left(0)) { char w[96]; snprintf(w, sizeof w, "CommandBufferFenceSync cb=%p sync=%p", (void *)c, (void *)s); guest_chain(w); }
 }
@@ -3158,6 +3427,10 @@ static void find_game_sys(void) {
     }
 }
 static void game_work_tick(uint64_t frame) {
+#ifdef GAME_NS2
+    (void)frame;
+    return;
+#else
     if (!g_game_sys) return;
     static double win[300]; static int n; static uint64_t over33;
     int64_t t = *(volatile int64_t *)(uintptr_t)(g_game_sys + 0x118); double ms = t / 19200.0;
@@ -3172,6 +3445,7 @@ static void game_work_tick(uint64_t frame) {
       LOG("[nvn] 帧结束方式 至帧 %llu：+0x222=%#x +0x223=%u（1 每帧等上一帧 GPU 做完）+0x224=%u +0x225=%#x +0xa6=%u +0x50=%d +0x88=%u", (unsigned long long)frame,
           b[0x222], b[0x223], b[0x224], b[0x225], b[0xa6], *(const int32_t *)(b + 0x50), *(const uint32_t *)(b + 0x88)); }
     n = 0;
+#endif
 }
 /* TOTK diagnostic "flag framewait 0|1": the game's frame-end mode request (system object +0x224: 2 = no per-frame wait for the
    GPU, 1 = wait), applied by the game at the start of its next frame (main+0x8f69e0). Measurement only. */
@@ -3267,7 +3541,25 @@ static int uncapped_now(void) { int m = mfx_enabled(); return g_uncapped && !gam
 /* 40+40 on an 80 Hz link (mtl_link_hz) too, although 80 divides: a frame that misses its refresh starts at the next one and the
    lost time is never made up, so the GPU looks idle and macOS keeps it slow. Ocarina of Time at 2K in Low Power Mode (M4 Max,
    2026-12-26): 26-33 fps by the refreshes, 36-40 by our clock, where 50+50 (our clock) held. */
-static int mfx_own_clock(void) { int r = game_hold_fps(); return r && (g_paced_hz <= 0 || g_paced_hz % r || (r == 40 && g_paced_hz == 80)); }
+/* 60 a second (the 60 lock, 60+60) on a ProMotion display too: by the refreshes, macOS showed every second picture 4 ms
+   late for tens of seconds (12.5 + 20.8 ms) with the GPU half idle, and 60+60 lost real pictures. Ocarina of
+   Time, M4 Max, Low Power Mode, 2026-12-27: pictures as long as the one before 7-84 % by the refreshes, 58-98 % by our clock;
+   60+60 showed 51 of 60 real pictures a second, 58-59 by our clock. 30+30 got worse (22 % uneven against none) and stays on
+   the refreshes. Default on in Ocarina of Time only, the one game measured; TOTK_OWN_CLOCK=0 / 1, flag own_clock. */
+#ifdef GAME_OOT
+enum { OWN_CLOCK_DEFAULT = 1 };
+#else
+enum { OWN_CLOCK_DEFAULT = 0 };
+#endif
+int mtl_display_holds_any(void);   // nvn_mtl.m
+static _Atomic int g_own_clock = -1;
+static int own_clock_on(void) {
+    int v = atomic_load(&g_own_clock);
+    if (v < 0) { const char *e = getenv("TOTK_OWN_CLOCK"); v = e && *e ? strcmp(e, "0") != 0 : OWN_CLOCK_DEFAULT; atomic_store(&g_own_clock, v); }
+    return v;
+}
+void nvn_own_clock_set(int on) { atomic_store(&g_own_clock, on != 0); LOG("[flag] own_clock = %d", on != 0); }
+static int mfx_own_clock(void) { int r = game_hold_fps(); return r && (g_paced_hz <= 0 || g_paced_hz % r || (r == 40 && g_paced_hz == 80) || (r == 60 && g_paced_hz == 120 && own_clock_on() && mtl_display_holds_any())); }
 /* Opt-in until live scene/clock validation (Breath of the Wild: on by default, UNCAPPED_INTERVAL_FROM_ENV in nvn_obj.h).
    Only applies to the existing Mac real-time uncapped path; original timing, MetalFX and deterministic tests
    retain the guest interval. GPU/texture lifetime waits are unchanged. */
@@ -3337,7 +3629,7 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
        frames never overlapped and the GPU idled between frames. Bit 1 of fenced marks acquire syncs for TOTK_SYNC_LOG. */
     if (s) { static int old_sync = -1; if (old_sync < 0) { const char *e = getenv("TOTK_ACQ_SYNC"); old_sync = e && !strcmp(e, "old"); }
              int tok = 0; uint64_t v = old_sync ? fence_now(&tok) : 0;
-             ((sync_t *)s)->fenced = tok ? 7 : 3; ((sync_t *)s)->fence = v; }
+             qo_sync_publish((sync_t *)s, tok ? 7u : 3u, v); }
     totk_tl(TL_ACQ_OUT, (uint64_t)*idx, 0); qtrace("acquire", w, *idx, (long)(uintptr_t)s);
     return NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS;
 }

@@ -75,6 +75,30 @@ static void xbox_masks(PromptBindings b) {
     assert(!p[32][32] && p[32][48] > 200 && p[24][16] > 200 && p[32][16] < 128);  /* dash and right */
 }
 
+static void playstation_masks(PromptBindings b) {
+    uint8_t pixels[64 * 72]; memset(pixels, 0x5a, sizeof pixels);
+    assert(runtime_prompt_draw(&b, 0xe041, pixels, 64, 64, 72));
+    assert(pixels[32 * 72 + 32] < 128); /* Cross is cut out, not printed as a text X. */
+    assert(pixels[32 * 72 + 7] > 200);
+    for (int y = 0; y < 64; y++)
+        for (int x = 64; x < 72; x++) assert(pixels[y * 72 + x] == 0x5a);
+    unsigned cross = mask_hash(&b, 0xe041);
+    assert(mask_hash(&b, 0xe040) != cross); /* Circle, square and triangle are distinct. */
+    assert(mask_hash(&b, 0xe042) != cross && mask_hash(&b, 0xe043) != cross);
+    unsigned shoulder = mask_hash(&b, 0xe044);
+    assert(shoulder != mask_hash(&b, 0xe046)); /* Shoulder vs trigger. */
+    assert(mask_hash(&b, 0xe056) != mask_hash(&b, 0xe05e)); /* Click vs movement. */
+    assert(runtime_prompt_draw(&b, 0xe049, pixels, 64, 64, 72));
+    assert(pixels[32 * 72 + 32] > 200); /* Four directions share one D-pad cross. */
+    assert(pixels[32 * 72 + 12] < 128 && pixels[12 * 72 + 32] < 128);
+    b.controller[0] = 1u << KEYMAP_A;
+    b.controller[1] = 1u << KEYMAP_B;
+    assert(mask_hash(&b, 0xe040) == cross); /* The icon follows the physical rebind. */
+    b.controller[0] = 0;
+    b.controller[6] = 1u << KEYMAP_A;
+    assert(mask_hash(&b, 0xe040) == shoulder);
+}
+
 int main(void) {
     PromptBindings b;
     uint64_t first = runtime_prompt_snapshot(&b);
@@ -85,6 +109,7 @@ int main(void) {
     runtime_prompt_note_input(PROMPT_PLAYSTATION);
     assert(runtime_prompt_snapshot(&b) > first && b.device == PROMPT_PLAYSTATION);
     unsigned ps = mask_hash(&b, 0xe040); assert(ps != keyboard);
+    playstation_masks(b);
     runtime_prompt_note_input(PROMPT_XBOX); runtime_prompt_snapshot(&b);
     xbox_masks(b);
     unsigned xbox = mask_hash(&b, 0xe040); assert(xbox != ps && xbox != keyboard);

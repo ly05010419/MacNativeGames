@@ -46,13 +46,14 @@ int main(void) {
 #if defined(GAME_OOT)
     expect("guest queue ordering on by default for Ocarina of Time", QO_DEFAULT, 1);
     expect("queued replay on the queue-order thread by default for Ocarina of Time on the Mac", QO_ASYNC_DEFAULT, 1);
-#elif defined(GAME_TOTK2)
+#elif defined(GAME_TOTK2) || defined(GAME_BOTW2)
     /* Tears of the Kingdom NS2 fills its camera block after the submit and then signals the event its frame waits on:
-       without queue ordering the camera went back in 30.5 % of the frames while walking (2026-12-11). */
-    expect("guest queue ordering on by default for Tears of the Kingdom NS2", QO_DEFAULT, 1);
-    expect("queued replay on the queue-order thread by default for Tears of the Kingdom NS2", QO_ASYNC_DEFAULT, 1);
+       without queue ordering the camera went back in 30.5 % of the frames while walking (2026-12-11).
+       Breath of the Wild NS2 (GAME_BOTW2) runs async queue-order replay off the main thread with parked=0 (-23.6% p99 at 1440p, -32.8% p99 at 4K). */
+    expect("guest queue ordering on by default for NS2 Zelda", QO_DEFAULT, 1);
+    expect("queued replay on the queue-order thread by default for NS2 Zelda", QO_ASYNC_DEFAULT, 1);
 #else
-    expect("guest queue ordering off by default outside Ocarina of Time and Tears of the Kingdom NS2", QO_DEFAULT, 0);
+    expect("guest queue ordering off by default outside Ocarina of Time and NS2 Zelda", QO_DEFAULT, 0);
     expect("queued replay on the guest thread by default", QO_ASYNC_DEFAULT, 0);
 #endif
     setenv("OOT_QUEUE_ORDER", "1", 1);   /* the recording-lifetime check below needs it in every configuration */

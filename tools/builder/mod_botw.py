@@ -29,11 +29,12 @@ import math
 from pathlib import Path
 import re
 import shutil
+import struct
 import sys
 
 from tools.builder import botw_formats as F, botw_layouts, botw_lists, mod_botw_logs
 
-BOTW = re.compile(r'^botw\d{3}$')
+BOTW = re.compile(r'^(botw\d{3}|bw2)$')
 GAME_TITLE, DLC_TITLE = '01007EF00011E000', '01007EF00011F001'
 SOURCE, CHOSEN, APPLY = 'source', 'options.json', '.botw-apply'
 MERGED_BY = '.botw-merged-by'       # <library>/<mod>/.botw-merged-by: rules_sha256 of the code that made its romfs/
@@ -42,6 +43,103 @@ RSTB_PATH = 'System/Resource/ResourceSizeTable.product.srsizetable'
 MERGED_LOGS = {'packs.json', 'rstb.json', 'deepmerge.aamp', 'aslist.aamp'} | mod_botw_logs.HANDLED
 KEEP_SIZE = ('.bas', '.baslist')
 MAX_DEPTH = 3
+# Breath of the Wild NS2 (bw2) Upgrade Pack (aocup:, AOC index 3) files that Switch 1 mods must never replace:
+# Pack/Bootup_Graphics.pack holds all 10 NVN2 shader archives (.sbfsha) and 3 Nin_Ounce_NVN2 system archives.
+PROTECTED_NS2_SEGMENTS = frozenset({'.nrr', '.nro'})
+PROTECTED_NS2_PATHS = frozenset({'pack/bootup_graphics.pack', 'system/aocupgradeversion.txt', 'system/version.txt'})
+PROTECTED_NS2_SUFFIXES = ('.nro', '.snro', '.nrr', '.snrr', '.sharcb', '.sbfsha', '.bfsha', '.bnsh', '.sharc')
+SARC_SUFFIXES = ('.pack', '.sarc', '.ssarc', '.blarc', '.sblarc', '.bactorpack', '.sbactorpack', '.beventpack', '.sbeventpack', '.sbmapopen')
+YAZ0_SUFFIXES = ('.szs', '.sbfres', '.sbitemico')
+ZSTD_MAGIC = b'\x28\xb5\x2f\xfd'
+MAX_NS2_NODES = 65536
+MAX_NS2_DECOMPRESSED = 512 << 20
+
+
+def is_protected_ns2(path):
+    norm = path.replace('\\', '/').lower()
+    if not norm or norm in PROTECTED_NS2_PATHS or 'nin_ounce_nvn2' in norm:
+        return True
+    if any(seg in PROTECTED_NS2_SEGMENTS for seg in norm.split('/')):
+        return True
+    return norm.endswith(PROTECTED_NS2_SUFFIXES)
+
+
+def _unpack_ns2_payload(path, data, budget):
+    """Unpack Yaz0/SARC payloads on bw2 with cumulative budget enforcement and fail-closed archive validation."""
+    low = path.lower()
+    need_sarc = low.endswith(SARC_SUFFIXES)
+    need_yaz0 = low.endswith(YAZ0_SUFFIXES)
+    raw = data
+    if F.is_yaz0(data):
+        try:
+            unpacked_size = F.yaz0_size(data)
+            if unpacked_size > MAX_NS2_DECOMPRESSED or budget[1] + unpacked_size > MAX_NS2_DECOMPRESSED:
+                raise MergeFailed(f'{path}: archive exceeds decompression budget')
+            budget[1] += unpacked_size
+            raw = F.yaz0_decompress(data)
+        except F.FormatError as e:
+            raise MergeFailed(f'{path}: unreadable Yaz0 archive ({e})') from None
+    elif need_yaz0 and not F.is_sarc(data):
+        if low.endswith('.sbfres') and len(data) >= 8 and data[:4] == ZSTD_MAGIC:
+            return None
+        raise MergeFailed(f'{path}: corrupt or unrecognized archive asset')
+    if F.is_sarc(raw) or need_sarc:
+        try:
+            rem_nodes = max(0, MAX_NS2_NODES - budget[0])
+            rem_bytes = max(0, MAX_NS2_DECOMPRESSED - budget[1])
+            return F.sarc_read(raw, max_nodes=rem_nodes, max_bytes=rem_bytes)
+        except F.FormatError as e:
+            raise MergeFailed(f'{path}: unreadable SARC archive ({e})') from None
+    return None
+
+
+def _check_ns2_archive(path, data, depth=0, budget=None):
+    """Recursively inspect Yaz0/SARC mod payloads on bw2, failing closed on corrupt archives, protected members, or budget exhaustion."""
+    if depth > 8:
+        raise MergeFailed(f'{path}: archive nested too deeply')
+    if budget is None:
+        budget = [0, 0]
+    sarc = _unpack_ns2_payload(path, data, budget)
+    if sarc is None:
+        return
+    for member, mdata in sarc.files.items():
+        budget[0] += 1
+        if budget[0] > MAX_NS2_NODES:
+            raise MergeFailed(f'{path}: archive exceeds inspection node budget')
+        if is_protected_ns2(member):
+            raise MergeFailed(f'{path}: archive contains protected NS2 file {member}')
+        _check_ns2_archive(f'{path}//{member}', mdata, depth + 1, budget)
+
+
+def _check_ns2_diff(path, new_data, old_data, depth=0, budget=None):
+    """Recursively verify every added or modified file/SARC member on bw2 after all merges and log edits,
+    rejecting any protected NS2 path while preserving unmodified original pack members."""
+    if old_data is not None and new_data == old_data:
+        return
+    if depth > 8:
+        raise MergeFailed(f'{path}: archive nested too deeply')
+    if depth == 0 and is_protected_ns2(path):
+        raise MergeFailed(f'{path}: protected NS2 file cannot be added or modified')
+    if budget is None:
+        budget = [0, 0]
+    new_sarc = _unpack_ns2_payload(path, new_data, budget)
+    if new_sarc is None:
+        return
+    if old_data is not None and _sarc_pair(old_data, new_data):
+        old_sarc = _unpack_ns2_payload(path, old_data, budget)
+        old_files = old_sarc.files if old_sarc is not None else {}
+    else:
+        old_files = {}
+    for member, mdata in new_sarc.files.items():
+        budget[0] += 1
+        if budget[0] > MAX_NS2_NODES:
+            raise MergeFailed(f'{path}: archive exceeds inspection node budget')
+        prev = old_files.get(member)
+        if prev is not None and mdata == prev:
+            continue
+        if is_protected_ns2(member):
+            raise MergeFailed(f'{path}: archive adds or modifies protected NS2 file {member}')
+        _check_ns2_diff(f'{path}//{member}', mdata, prev, depth + 1, budget)
 
 
 class MergeFailed(RuntimeError):
@@ -133,7 +231,7 @@ def parts(source):
 # --- the game's files ------------------------------------------------------------------------------------------------
 
 class Game:
-    """The app's RomFS (its own replacements first), read in place."""
+    """The app's RomFS (its own replacements first, then bw2's aocup: Upgrade Pack over conorig:), read in place."""
     def __init__(self, repo, app, version):
         from tools.builder import mod_tkmm, mod_tools
         try:
@@ -141,19 +239,49 @@ class Game:
         except mod_tkmm.MergeFailed as e:
             raise MergeFailed(str(e)) from None
         manifest_tool = mod_tools.tools(repo, version)[0]
-        self.index = manifest_tool.read_index(folder / 'runtime-index.bin')
+        self.version = version
+        try:
+            self.index = manifest_tool.read_index(folder / 'runtime-index.bin', image_size=image.stat().st_size)
+        except (OSError, ValueError, struct.error) as e:
+            raise MergeFailed(f'the app RomFS index cannot be read ({e})') from None
         self.replaced = manifest_tool.app_overlays(Path(app), version)
         self.image = image
+        self.aocup_index, self.aocup_image = {}, None
+        if version == 'bw2':
+            try:
+                verified = mod_tools.verify_aocup(manifest_tool, app, version, required=True)
+            except (OSError, ValueError, struct.error) as e:
+                raise MergeFailed(str(e)) from None
+            self.aocup_index, self.aocup_image = verified
+            if RSTB_PATH not in self.aocup_index:
+                raise MergeFailed('the Upgrade Pack (aoc/3) has no resource size table')
+            rstb_off, rstb_sz = self.aocup_index[RSTB_PATH]
+            try:
+                F.rstb_read(self._read_slice(self.aocup_image, rstb_off, rstb_sz, RSTB_PATH))
+            except F.FormatError as e:
+                raise MergeFailed(f'the Upgrade Pack (aoc/3) resource size table is corrupt ({e})') from None
+
+    def _read_slice(self, image_path, offset, size, path):
+        try:
+            with open(image_path, 'rb') as f:
+                f.seek(offset)
+                data = f.read(size)
+        except OSError as e:
+            raise MergeFailed(f'{path}: image read failed ({e})') from None
+        if len(data) != size:
+            raise MergeFailed(f'{path}: truncated image read ({len(data)} of {size} bytes)')
+        return data
 
     def read(self, path):
         if path in self.replaced:
             return Path(self.replaced[path]).read_bytes()
+        if path in self.aocup_index:
+            offset, size = self.aocup_index[path]
+            return self._read_slice(self.aocup_image, offset, size, path)
         if path not in self.index:
             return None
         offset, size = self.index[path]
-        with open(self.image, 'rb') as f:
-            f.seek(offset)
-            return f.read(size)
+        return self._read_slice(self.image, offset, size, path)
 
 
 def _sarc_pair(old, new):
@@ -235,12 +363,17 @@ class Merge:
     def add_romfs(self, romfs):
         for file in sorted(p for p in Path(romfs).rglob('*') if p.is_file() and not p.is_symlink()):
             path, data = file.relative_to(romfs).as_posix(), file.read_bytes()
+            if self.game.version == 'bw2' and is_protected_ns2(path):
+                print(f'botw2: skipping protected NS2 file {path}', file=sys.stderr)
+                continue
             if path == RSTB_PATH:                           # a mod's own table: its sizes, never the table
                 try:
                     self.tables.append(F.rstb_read(data))
                 except F.FormatError:
                     pass                                    # a Wii U table some Switch packages carry: no Switch sizes
                 continue
+            if self.game.version == 'bw2':
+                _check_ns2_archive(path, data)
             self.files[path] = merge_file(self.current(path), data)
 
     def add_logs(self, logs):
@@ -270,8 +403,13 @@ class Merge:
                 self.dlc = True
                 continue
             chain = inner.split('//')
+            if self.game.version == 'bw2' and any(is_protected_ns2(part) for part in chain):
+                raise MergeFailed(f'{inner}: parameter edit targets protected NS2 file')
             edits.setdefault(chain[0], []).append((chain[1:], diff))
         for top, sub in edits.items():
+            if self.game.version == 'bw2' and is_protected_ns2(top):
+                print(f'botw2: skipping protected NS2 file {top}', file=sys.stderr)
+                continue
             data = self.current(top)
             if data is None:
                 self.missing += len(sub)
@@ -321,6 +459,9 @@ class Merge:
         """The logs every mod brought, merged into the files (once, after all the mods' files)."""
         self.missing += self.logs.apply(self)
         self.dlc |= self.logs.dlc
+        if self.game.version == 'bw2':
+            for path, data in self.files.items():
+                _check_ns2_diff(path, data, self.game.read(path))
 
     def write(self, out):
         out = Path(out)
@@ -355,7 +496,7 @@ def merge(repo, app, version, sources, out):
                     job.add_logs(logs)
         job.finish()
         summary = job.write(out)
-    except F.FormatError as e:
+    except (F.FormatError, struct.error, UnicodeDecodeError) as e:
         shutil.rmtree(out, ignore_errors=True)
         raise MergeFailed(str(e)) from None
     except BaseException:
@@ -397,6 +538,8 @@ def refresh(repo, app, version, library, enabled):
         try:
             merge(repo, app, version, [folder / SOURCE], scratch)
         except MergeFailed as e:
+            if version == 'bw2':
+                raise
             print(f'botw: {mod_id} kept as it was merged before: {e}', file=sys.stderr)
             continue
         old = folder / 'romfs.old'
@@ -440,6 +583,8 @@ def import_plain(repo, app, version, mod_folder, scratch):
     except MergeFailed as e:
         (source / 'romfs').rename(romfs)
         source.rmdir()
+        if version == 'bw2':
+            raise
         print(f'botw: {mod_folder.name} used as it came: {e}', file=sys.stderr)
         return 'botw_not_imported'
     _take(scratch, mod_folder)
@@ -458,8 +603,17 @@ def _take(scratch, mod_folder):
 def romfs_sources(repo, app, version, library, enabled):
     """The romfs/ folders Apply composes, in order: each enabled mod's own, except that two or more mods with a source/
     are merged together once, into <library>/.botw-apply, which stands where the last of them is. A mod other rules
-    merged is merged again first (refresh)."""
+    merged is merged again first (refresh). On bw2, always merge enabled mods against the current Upgrade Pack (aoc/3)
+    so single-source or pre-existing mods never bypass AOC3 RSTB/SARC checks."""
     refresh(repo, app, version, library, enabled)
+    if version == 'bw2':
+        sources = [library.path(m) / SOURCE if (library.path(m) / SOURCE).is_dir() else library.path(m)
+                   for m in enabled]
+        together = library.root / APPLY
+        merge(repo, app, version, sources, together)
+        if not (together / 'romfs').is_dir():
+            (together / 'romfs').mkdir(parents=True)
+        return [together / 'romfs']
     merged = [m for m in enabled if (library.path(m) / SOURCE).is_dir()]
     if len(merged) < 2:
         return [library.path(m) / 'romfs' for m in enabled]

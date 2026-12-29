@@ -2,6 +2,9 @@
 after main, so the pane's custom scene (TOTK_RENDER_RES, user 2026-11-17) takes effect without new code on the device,
 which cannot write code. The patched load must read the slot the start writes, and no other patch may own that slot."""
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -83,17 +86,84 @@ class ComposeUpscale(unittest.TestCase):
         draw = re.search(r'static int mfxup_draw\(NvProg \*pr\) \{.*?\n}', text, re.S).group(0)
         guard = re.search(r'\n    if \((.*?)\) return 0;[^\n]*\n    int tid = \(int\)\(S\.tex\[1\]\[0\]', draw).group(1)
         self.assertTrue(guard.startswith('!MFXUP_COMPOSE(fs)'), guard)
-        # BotW on iOS and TotK everywhere take the compose. BotW on Mac, Splatoon Raiders
+        # BotW on iOS and TotK (Switch 1 + NS2) take the compose. BotW (1.9.0 and NS2) on Mac, Splatoon Raiders
         # and Ocarina of Time (it upscales later, oot_net_bypass.inc) do not.
-        macro = re.search(r'#if \(defined\(GAME_BOTW\) && !TARGET_OS_IPHONE\) \|\| defined\(GAME_SPLR\) \|\| defined\(GAME_OOT\)[^\n]*\n'
+        macro = re.search(r'#if \(\(defined\(GAME_BOTW\) \|\| defined\(GAME_BOTW2\)\) && !TARGET_OS_IPHONE\) \|\| defined\(GAME_SPLR\) \|\| defined\(GAME_OOT\)[^\n]*\n'
                           r'#define MFXUP_COMPOSE\(fs\) (.*)\n#else\n#define MFXUP_COMPOSE\(fs\) (.*)\n#endif', text)
         self.assertIsNotNone(macro)
         self.assertEqual(macro.groups(), ('0', 'TAA_COMPOSE(fs)'))
-        header = (nvn / 'nvn_obj.h').read_text()
-        composes = re.findall(r'^#define TAA_COMPOSE\(fs\) (.*)$', header, re.M)
-        self.assertEqual(len(composes), 5, 'BotW 1.9.0, BotW 1.6.0, Splatoon Raiders, Ocarina of Time, TotK')
-        self.assertEqual(composes[-2], '!strncmp(fs->key, "99d1ecbf2947464b", 16)', 'Ocarina of Time: the draw edge smoothing needs')
-        self.assertEqual(composes[-1], '!strncmp(fs->key, "0ac9a54938974396", 16)', 'Tears of the Kingdom keeps its compose key')
+        compiler = ['xcrun', 'clang'] if shutil.which('xcrun') else ([c] if (c := shutil.which('clang') or shutil.which('cc')) else None)
+        if not compiler:
+            self.skipTest('no C compiler available')
+        # Compile and run real preprocessor/C evaluation of TAA_COMPOSE and MFXUP_COMPOSE from nvn_obj.h + nvn_mtl.m.
+        cases = (
+            # (label, defines, expected_taa_matches, expect_mfxup_compose)
+            ('botw190_mac', ['-DGAME_BOTW=1', '-DGAME_BOTW190=1', '-UTARGET_OS_IPHONE', '-DTARGET_OS_IPHONE=0'],
+             {'f7ee6fe10b925543e905dfc9437ce67dc21a118d465b03bb3c9eccafdf2e33c4-0'}, False),
+            ('botw190_ios', ['-DGAME_BOTW=1', '-DGAME_BOTW190=1', '-UTARGET_OS_IPHONE', '-DTARGET_OS_IPHONE=1'],
+             {'f7ee6fe10b925543e905dfc9437ce67dc21a118d465b03bb3c9eccafdf2e33c4-0'}, True),
+            ('botw160_ios', ['-DGAME_BOTW=1', '-DGAME_BOTW160=1', '-UTARGET_OS_IPHONE', '-DTARGET_OS_IPHONE=1'],
+             {'d14b1c38f70d2ed8355a18183099d088e798b831f919c8be4d1f797a3cdc2689-0'}, True),
+            ('botw2_mac', ['-DGAME_BOTW2=1', '-DGAME_NS2=1', '-UTARGET_OS_IPHONE', '-DTARGET_OS_IPHONE=0'],
+             {'8df2e4b9effddb1f1a874a09914c37bac8e348df06315925efb3cecc1bddd15c-0',
+              'e10312019a4e8c0ea507142e5e0bc42ae8cd3131c180d5cf769a6e890b4ca9c0-0'}, False),
+            ('botw2_ios', ['-DGAME_BOTW2=1', '-DGAME_NS2=1', '-UTARGET_OS_IPHONE', '-DTARGET_OS_IPHONE=1'],
+             {'8df2e4b9effddb1f1a874a09914c37bac8e348df06315925efb3cecc1bddd15c-0',
+              'e10312019a4e8c0ea507142e5e0bc42ae8cd3131c180d5cf769a6e890b4ca9c0-0'}, True),
+            ('splr', ['-DGAME_SPLR=1', '-UTARGET_OS_IPHONE', '-DTARGET_OS_IPHONE=0'],
+             {'497030cc168cca360ac7728b0fb1ca59ae18a4970dce2046b4065fbbac141c01-0'}, False),
+            ('oot', ['-DGAME_OOT=1', '-UTARGET_OS_IPHONE', '-DTARGET_OS_IPHONE=0'],
+             {'99d1ecbf2947464b-0'}, False),
+            ('tk2', ['-DGAME_TOTK2=1', '-DGAME_NS2=1', '-UTARGET_OS_IPHONE', '-DTARGET_OS_IPHONE=0'],
+             {'6b1084b28602c5776ef1485251edf6a2cb695cfb6050fcf02bf4f30b5d0bc6fb-0',
+              '69a7a9f20650d9c34b716e26d79fb94da8109ed7a5b29fb83857c6fb213c3390-0'}, True),
+            ('totk143', ['-DTOTK_GAME_V143=1', '-UTARGET_OS_IPHONE', '-DTARGET_OS_IPHONE=0'],
+             {'0ac9a54938974396-0'}, True),
+        )
+        all_keys = [
+            'f7ee6fe10b925543e905dfc9437ce67dc21a118d465b03bb3c9eccafdf2e33c4-0',
+            'd14b1c38f70d2ed8355a18183099d088e798b831f919c8be4d1f797a3cdc2689-0',
+            '8df2e4b9effddb1f1a874a09914c37bac8e348df06315925efb3cecc1bddd15c-0',
+            'e10312019a4e8c0ea507142e5e0bc42ae8cd3131c180d5cf769a6e890b4ca9c0-0',
+            '497030cc168cca360ac7728b0fb1ca59ae18a4970dce2046b4065fbbac141c01-0',
+            '99d1ecbf2947464b-0',
+            '6b1084b28602c5776ef1485251edf6a2cb695cfb6050fcf02bf4f30b5d0bc6fb-0',
+            '69a7a9f20650d9c34b716e26d79fb94da8109ed7a5b29fb83857c6fb213c3390-0',
+            '6b1084b28602c5776ef1485251edf6a2cb695cfb6050fcf02bf4f30b5d0bc6fb',    # missing trailing '-'
+            '0ac9a54938974396-0',
+            '8dd53daeb6d472b328a0fc0ebc3aaf21b9655bbf5063b3808ad7d14be22b4d81-0',   # TK2 FXAA
+            '0000000000000000000000000000000000000000000000000000000000000000-0',
+        ]
+        probe_c = (
+            '#include <stdio.h>\n'
+            '#include "nvn_obj.h"\n'
+            f'{macro.group(0)}\n'
+            'typedef struct { const char *key; } FakeFs;\n'
+            'int main(void) {\n'
+            '    const char *keys[] = {\n' +
+            ''.join(f'        "{k}",\n' for k in all_keys) +
+            '    };\n'
+            '    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {\n'
+            '        FakeFs s = { keys[i] }, *fs = &s;\n'
+            '        printf("%s %d %d\\n", keys[i], TAA_COMPOSE(fs) ? 1 : 0, MFXUP_COMPOSE(fs) ? 1 : 0);\n'
+            '    }\n'
+            '    return 0;\n'
+            '}\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            src_path = Path(tmp) / 'probe.c'
+            exe_path = Path(tmp) / 'probe'
+            src_path.write_text(probe_c)
+            for label, defines, expected_taa, expect_mfx in cases:
+                cmd = [*compiler, '-std=c11', '-Wall', '-Wextra', '-Werror',
+                       *defines, f'-I{nvn}', f'-I{nvn / "include"}', str(src_path), '-o', str(exe_path)]
+                res = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, f'{label}: compile failed:\n{res.stderr}')
+                out = subprocess.check_output([str(exe_path)], text=True).strip().splitlines()
+                got_taa = {k for line in out for k, t, _ in [line.split()] if t == '1'}
+                got_mfx = {k for line in out for k, _, m in [line.split()] if m == '1'}
+                self.assertEqual(got_taa, expected_taa, f'{label}: TAA_COMPOSE mismatch')
+                self.assertEqual(got_mfx, expected_taa if expect_mfx else set(), f'{label}: MFXUP_COMPOSE mismatch')
 
 
 def body_fn(text, name):

@@ -49,7 +49,7 @@ class CompilerDeath(unittest.TestCase):
         self.assertIn('g_par4_period = nil;', died)   # later captures go to a new period
 
     def test_every_compile_failure_reports_the_death(self):
-        make = body(BUILD, 'static id par4_make(int kind, id desc4, NSString *key)')
+        make = body(BUILD, 'static id par4_make(int kind, id desc4, NSString *key, int *out_hit)')
         self.assertIn('int died = par4_err_died(ce);\n        if (died) par4_compiler_died(ce); else par4_refused(p);', make)
         self.assertIn('else if (!ps) par4_compiler_died(ce);', make)          # a plain compile
         self.assertIn('if (!ps && ce && p) par4_compiler_died(ce);', make)   # the retry without capture
@@ -78,7 +78,7 @@ class RecaptureAfterDeath(unittest.TestCase):
         self.assertIn('par4_capture_chunk_n(keys, descs, tries);', recapture)
 
     def test_the_pipeline_that_met_the_death_is_captured_again(self):
-        make = body(BUILD, 'static id par4_make(int kind, id desc4, NSString *key)')
+        make = body(BUILD, 'static id par4_make(int kind, id desc4, NSString *key, int *out_hit)')
         retry = make[make.index('if (!ps && p) {'):]
         self.assertIn('int reclaimed = died && fn4_claim(fid);', retry)
         self.assertIn('Par4Period *q = reclaimed ? par4_enter(g_dev) : nil;', retry)   # a new period, after the death

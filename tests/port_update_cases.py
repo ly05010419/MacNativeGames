@@ -300,7 +300,7 @@ class ScriptCases(UpdateCases):
         if Path(words[0]).name in ('codesign', 'ps', 'cp'):
             return subprocess.run(cmd, *args, **options)
         elif words[1:3] == ['-m', 'venv']:
-            self.program(Path(words[-1]) / 'bin/python')
+            self.environment(Path(words[-1]))
         return subprocess.CompletedProcess(words, 0, '', '')
 
     @staticmethod
@@ -319,6 +319,11 @@ class ScriptCases(UpdateCases):
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile('/usr/bin/true', path)
         path.chmod(0o755)
+
+    def environment(self, venv):
+        """What `python -m venv` leaves: a Python and its pip. One without pip is made again (tools/work_env.py)."""
+        self.program(venv / 'bin/python')
+        self.write(venv / 'lib/python3.14/site-packages/pip/__main__.py', b'')
 
     def write_fonts(self, folder):
         rows = []

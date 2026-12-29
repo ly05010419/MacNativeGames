@@ -67,7 +67,13 @@ def add(runner, repo, app, version, library, source, name=None, cancel=None, pic
             mod_library.revalidate(repo, app, version, library, made)
             mod_library.save(library)
             return tuple(made)
-        tops, title_id = mod_tools.top_folders(repo, app, version), mod_library.TITLE_IDS.get(version, '')
+        try:
+            tops = mod_tools.top_folders(repo, app, version)
+        except (OSError, ValueError) as e:
+            if botw:
+                raise mod_find.Refused('bnp_failed', str(e)) from None
+            raise
+        title_id = mod_library.TITLE_IDS.get(version, '')
         try:
             if source.is_file():
                 raise mod_find.Refused('tkmm_package', source.name)
@@ -96,13 +102,22 @@ def add(runner, repo, app, version, library, source, name=None, cancel=None, pic
             for part, folder in (('romfs', candidate.romfs), ('exefs', candidate.exefs)):
                 if folder:
                     mod_library.clone(runner, folder, library.path(mod_id) / part)
-            if candidate.romfs and mod_tools.spelling_fixed(version) and \
-                    mod_tools.game_spelling(repo, app, version, library.path(mod_id) / 'romfs'):
-                library.state['notes'][mod_id].append('case_fixed')   # as the console's SD card reads it
+            if candidate.romfs and mod_tools.spelling_fixed(version):
+                try:
+                    fixed = mod_tools.game_spelling(repo, app, version, library.path(mod_id) / 'romfs')
+                except (OSError, ValueError) as e:
+                    if botw:
+                        raise mod_find.Refused('bnp_failed', str(e)) from None
+                    raise
+                if fixed:
+                    library.state['notes'][mod_id].append('case_fixed')   # as the console's SD card reads it
             if candidate.romfs and botw:                       # merged with the player's files, as a package is
                 shutil.rmtree(merged, ignore_errors=True)
-                library.state['notes'][mod_id].append(mod_botw.import_plain(repo, app, version, library.path(mod_id),
-                                                                             merged))
+                try:
+                    note = mod_botw.import_plain(repo, app, version, library.path(mod_id), merged)
+                except mod_botw.MergeFailed as e:
+                    raise mod_find.Refused('bnp_failed', str(e)) from None
+                library.state['notes'][mod_id].append(note)
             if candidate.romfs and mod_tkmm.supported(version) and not packages:      # read as TKMM imports it
                 shutil.rmtree(merged, ignore_errors=True)
                 note = mod_tkmm.import_plain(repo, app, version, library.path(mod_id), merged, library.root / mod_tkmm.CACHE)
