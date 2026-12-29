@@ -112,7 +112,7 @@ static uint8_t user_exception_context[0x1000] __attribute__((aligned(0x1000)));
 #else
 #define APP_POOL_DEFAULT (dram_8gb()?0x1b3400000ULL:0xcd500000ULL)
 #endif
-#ifdef TOTK_GAME_V143   /* mods: the constant the game keeps for its resources grows, and the pool with it */
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)   /* mods: the constant the game keeps for its resources grows, and the pool with it */
 #include "resource_memory.h"
 #define RESOURCE_EXTRA resource_memory_extra()
 #else

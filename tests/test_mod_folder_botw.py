@@ -17,8 +17,8 @@ class ModsFolder(unittest.TestCase):
     def test_each_game_has_its_own_folder(self):
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home):
             data = Path(home)/'Library/Application Support/MacNativeGames'
-            for version, game in (('botw160', 'BotW'), ('botw190', 'BotW'), ('v0', 'TOTK'), ('v121', 'TOTK'),
-                                  ('v143', 'TOTK')):
+            for version, game in (('botw160', 'BotW'), ('botw190', 'BotW'), ('bw2', 'BotW2'), ('tk2', 'TOTK2'),
+                                  ('v0', 'TOTK'), ('v121', 'TOTK'), ('v143', 'TOTK')):
                 with self.subTest(version=version):
                     self.assertEqual(mod_folder.mods_folder(version), data/game/'mods'/version)
 
@@ -26,7 +26,7 @@ class ModsFolder(unittest.TestCase):
         launcher = (ROOT/'games/totk/app/launcher.m').read_text()
         self.assertIn('@"Library/Application Support/MacNativeGames/" GAME_FOLDER', launcher)
         versions = (ROOT/'games/totk/runtime/game_version.h').read_text()
-        for folder in ('"TOTK"', '"BotW"'):
+        for folder in ('"TOTK"', '"BotW"', '"TOTK2"', '"BotW2"'):
             self.assertIn(folder, versions)
 
 

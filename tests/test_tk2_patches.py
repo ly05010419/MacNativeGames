@@ -48,7 +48,8 @@ TOTK = ROOT / 'games/totk'
 SWITCHES = ('TOTK_REALTIME', 'TOTK_HIGHFPS_FIX', 'TOTK_FADE_FIX', 'TOTK_EXCL_ACQUIRE', 'TOTK_OUTPUT_RES',
             'TOTK_ROMFS_PATCHES_OUT', 'TOTK_ASPECT', 'TOTK_ASPECT_VERT', 'TOTK_LOD_SCALE', 'TOTK_FAR_SCALE',
             'TOTK_FOV_SCALE', 'TOTK_SHADOW_SCALE', 'TOTK_EXPORT_IOS', 'TOTK_VR_HEADLOOK', 'TOTK_VR_CONTROL',
-            'TOTK_CAMERA_SETTINGS', 'TOTK_FIXED_RES', 'TOTK_RENDER_RES')
+            'TOTK_CAMERA_SETTINGS', 'TOTK_FIXED_RES', 'TOTK_RENDER_RES', 'TOTK_RESOURCE_EXTRA_MB', 'TOTK_ROMFS_MODS',
+            'TOTK_APP_POOL')
 ASPECT_LINE = ('Tears of the Kingdom NS2 aspect ratio: the settings panel picks 16:9 / 16:10 / 21:9 / 32:9, starts at %s; '
                '4 site(s), vertical view kept below 16:9')
 OVERLAY_SCRIPT = TOTK / 'scripts/make_output_res_overlay.py'
@@ -179,7 +180,7 @@ class Tk2Patches(unittest.TestCase):
         harness's sites mode, every patch on): scripts/patch_sites.py refuses a code mod that edits one of them
         (mod_exefs.py), so a patch added to the runtime cannot be left out of it. TK2_SITES_WRITE=1 writes it again."""
         result = self.run_mode('sites', TOTK_RENDER_RES='1920x1080', TOTK_ROMFS_PATCHES_OUT=self.overlay(
-            (('3840x2160', TK2_4K_EXTRA_KIB), ('5120x2880', TK2_5K_EXTRA_KIB))))
+            (('3840x2160', TK2_4K_EXTRA_KIB), ('5120x2880', TK2_5K_EXTRA_KIB))), TOTK_RESOURCE_EXTRA_MB='1024')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         found = [line for line in result.stdout.splitlines() if line.startswith('0x')]
         self.assertGreater(len(found), 50)   # 87 on 2026-12-13
@@ -187,6 +188,7 @@ class Tk2Patches(unittest.TestCase):
         self.assertIn('0x6b8b8c', found)   # fixed resolution (TOTK_FIXED_RES)
         self.assertIn('0x6bb420', found)   # manual render resolution (TOTK_RENDER_RES)
         self.assertIn('0x6b7178', found)   # render resolution canvas-sync veneer site
+        self.assertIn('0xca7140', found)   # the resource-memory constant, written when mods / TOTK_RESOURCE_EXTRA_MB are on
         table = TOTK / 'scripts/tk2_runtime_sites.txt'
         text = ('# The words of the Nintendo Switch 2 Edition main\'s text that the runtime\'s patches check or write\n'
                 '# (tests/test_tk2_patches.py writes it with TK2_SITES_WRITE=1; scripts/patch_sites.py reads it)\n'
@@ -275,6 +277,18 @@ class Tk2Patches(unittest.TestCase):
         self.assert_passes('realtime-only', TOTK_HIGHFPS_FIX='0')
         self.assert_passes('no-fade', TOTK_FADE_FIX='0')
         self.assert_passes('no-canvas', TOTK_OUTPUT_RES='0')
+
+    def test_resource_memory_patch_and_refusal(self):
+        """With TOTK_RESOURCE_EXTRA_MB (or a mod manifest), main+0xca7140 grows from 0x43400000; any mismatch at the
+        load or its callee's mov x19, x4 stops the start before writing."""
+        result = self.assert_passes('resource', TOTK_RESOURCE_EXTRA_MB='1024')
+        self.assertIn('Tears of the Kingdom NS2 resource memory: +1024 MiB for the player\'s mods (TOTK_RESOURCE_EXTRA_MB)',
+                      result.stderr)
+        for mode in ('mismatch-resource', 'mismatch-resource-callee'):
+            with self.subTest(mode):
+                refused = self.run_mode(mode, TOTK_RESOURCE_EXTRA_MB='1024')
+                self.assertEqual(refused.returncode, 3, refused.stdout + refused.stderr)
+                self.assertIn('resource-memory code differs from verified 1.4.3', refused.stdout)
 
     def test_code_that_differs_is_refused(self):
         """One word differs at a site of each patch, or the veneer space holds a byte: the game stops before anything

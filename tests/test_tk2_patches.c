@@ -67,6 +67,8 @@ static const struct { uint64_t off; uint32_t original; } SITES[] = {
     {0x6bb430, 0xbd0e1a60}, {0x6bb434, 0x1e220120}, {0x6bb438, 0xbd0e1260},
     {0x6b7178, 0x3977c268}, {0x6b717c, 0x37180348}, {0x6b71e4, 0x1e270000}, {0x6b71e8, 0xbd4e1661},
     {0x6b71ec, 0x1e200820}, {0x6b71f0, 0xbd4e1261}, {0x6b71f8, 0x1e211800}, {0x6b71fc, 0xbd0e1e60},
+    /* resource memory (patch_resource_memory): mov w4, #0x43400000; bl 0xca7218; callee's mov x19, x4 */
+    {0xca7140, 0x52a86804}, {0xca714c, 0x94000033}, {0xca724c, 0xaa0403f3},
 };
 enum { STEP_SITES = 12, BOUNCE_SITES = 3, FADE_SITES = 8, CANVAS_SITES = 11, CANVAS_BRANCHES = 3, ASPECT_SITES = 8,
        ASPECT_BRANCHES = 4, FADE_VENEER = BLOCK + 32, CANVAS_OWN = BLOCK + 112, CANVAS_CHECK = BLOCK + 144,
@@ -76,6 +78,7 @@ enum { CANVAS_FROM = STEP_SITES + BOUNCE_SITES + FADE_SITES, ASPECT_FROM = CANVA
        SWAP_FROM = ASPECT_FROM + ASPECT_SITES, SWAP_SITES = 3, PHYSICS_FROM = SWAP_FROM + SWAP_SITES, PHYSICS_SITES = 10,
        FIXED_RES_FROM = PHYSICS_FROM + PHYSICS_SITES, FIXED_RES_SITES = 3,
        RENDER_RES_FROM = FIXED_RES_FROM + FIXED_RES_SITES, RENDER_RES_SITES = 15,
+       RESOURCE_FROM = RENDER_RES_FROM + RENDER_RES_SITES, RESOURCE_SITES = 3,
        PHYSICS_VENEER = BLOCK + 1424, RENDER_RES_VENEER = BLOCK + 1440, VENEERS_END = BLOCK + 1504 };
 
 /* The graphics layer's MetalFX flags (nvn_mtl.m), which the resolution modes set. */
@@ -822,6 +825,8 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "render-res-tail-in-use")) m.base[RENDER_RES_VENEER + 12] = 1;
     if (!strcmp(mode, "mismatch-headlook")) memcpy(m.base + CAM_SITE, &odd, 4);
     if (!strcmp(mode, "headlook-tail-in-use")) m.base[HEADLOOK_V2 + 4] = 1;
+    if (!strcmp(mode, "mismatch-resource")) memcpy(m.base + 0xca7140, &odd, 4);
+    if (!strcmp(mode, "mismatch-resource-callee")) memcpy(m.base + 0xca724c, &odd, 4);
     /* sites: every word of main's text the patches check (the verified words this harness places, which every patch
        compares before it writes) or write, one "0x<offset>" a line: games/totk/scripts/tk2_runtime_sites.txt, the sites
        a code mod may not change (scripts/patch_sites.py). The caller names the 5K heap overlay, so every patch is in. */
@@ -932,11 +937,16 @@ int main(int argc, char **argv) {
         check_aspect(21.0f / 9);
         CHECK(near(runtime_aspect_start(), 21.0 / 9) && near(runtime_aspect_ratio(), 21.0 / 9) && runtime_aspect_now() == 21.0f / 9,
               "TOTK_ASPECT=21:9: start %g, ratio %g, now %g", runtime_aspect_start(), runtime_aspect_ratio(), runtime_aspect_now());
+    } else if (!strcmp(mode, "resource")) {
+        /* TOTK_RESOURCE_EXTRA_MB=1024: 0x43400000 + 1024 MiB = 0x83400000 -> mov w4, #0x83400000 (0x52b06804) */
+        CHECK(word_at(0xca7140) == 0x52b06804u, "resource memory word: %#x", word_at(0xca7140));
+        CHECK(word_at(0xca714c) == 0x94000033u && word_at(0xca724c) == 0xaa0403f3u, "resource memory guard words changed");
     } else {
         check_frame_step();
         check_bounce();
         check_fade();
         check_physics_steps();
+        check_unchanged(RESOURCE_FROM, RESOURCE_FROM + RESOURCE_SITES, "resource memory without mods");
         check_canvas();
         check_fixed_res();
         check_no_render_res(mode);
