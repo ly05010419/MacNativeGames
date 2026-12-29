@@ -142,8 +142,8 @@ static void draw_label(CGContextRef ctx, CGRect box, NSString *label) {
     draw_label_color(ctx, box, label, CGColorGetConstantColor(kCGColorBlack));
 }
 
+#include "playstation_prompt_style.h"
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
-#include "oot_prompt_style.h"
 #include "oot_controller_diagram.h"
 
 /* Standalone face-button labels: the game already supplies the button background. */
@@ -264,7 +264,7 @@ static void draw_xbox_stick(CGContextRef ctx, NSString *label, unsigned directio
 
 /* Use a square design space even for a non-square font slot. All marks are
    cut out of a single-channel mask, so they inherit the game's text color. */
-static void draw_xbox(CGContextRef ctx, CGRect cell, int input, unsigned directions, unsigned stick) {
+static void draw_xbox(CGContextRef ctx, CGRect cell, PromptDevice device, int input, unsigned directions, unsigned stick) {
     CGFloat size = fmin(cell.size.width, cell.size.height);
     if (size <= 0) return;
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
@@ -286,7 +286,7 @@ static void draw_xbox(CGContextRef ctx, CGRect cell, int input, unsigned directi
     } else if (input >= XBOX_LB && input <= XBOX_RT) {
         draw_xbox_shoulder(ctx, input);
     } else if (input == XBOX_LS || input == XBOX_RS) {
-        draw_xbox_stick(ctx, pad_label(PROMPT_XBOX, input), stick);
+        draw_xbox_stick(ctx, pad_label(device, input), stick);
     } else {
         CGContextFillEllipseInRect(ctx, CGRectMake(0, 0, 100, 100));
         CGContextSetGrayFillColor(ctx, 0, 1);
@@ -334,7 +334,8 @@ int runtime_prompt_draw(const PromptBindings *b, unsigned cp, uint8_t *pixels,
         }
 #endif
         CGRect box = CGRectInset(CGRectMake(0, 0, width, height), margin, margin);
-        unsigned directions = icon.device == PROMPT_XBOX ? xbox_directions(icon.input, icon.count) : 0;
+        unsigned directions = (icon.device == PROMPT_XBOX || icon.device == PROMPT_PLAYSTATION) ?
+            xbox_directions(icon.input, icon.count) : 0;
         unsigned count = directions ? 1 : icon.count;
         for (unsigned i = 0; i < count; i++) {
             CGRect cell = box;
@@ -346,15 +347,17 @@ int runtime_prompt_draw(const PromptBindings *b, unsigned cp, uint8_t *pixels,
             }
             if (icon.device == PROMPT_XBOX) {
                 unsigned arrows = count == 1 ? directions : xbox_directions(&icon.input[i], 1);
-                draw_xbox(ctx, cell, icon.input[i], arrows, icon.stick_directions);
+                draw_xbox(ctx, cell, icon.device, icon.input[i], arrows, icon.stick_directions);
                 continue;
             }
-#if defined(GAME_OOT) && !TARGET_OS_IPHONE
             if (icon.device == PROMPT_PLAYSTATION) {
-                oot_playstation_key(ctx, cell, icon.input[i]);
+                unsigned arrows = count == 1 ? directions : xbox_directions(&icon.input[i], 1);
+                if (arrows || icon.input[i] == XBOX_LS || icon.input[i] == XBOX_RS)
+                    draw_xbox(ctx, cell, icon.device, icon.input[i], arrows, icon.stick_directions);
+                else
+                    draw_playstation_key(ctx, cell, icon.input[i]);
                 continue;
             }
-#endif
             BOOL keyboard = icon.device == PROMPT_KEYBOARD;
             CGContextSetGrayFillColor(ctx, 1, 1);
             fill_rounded(ctx, cell, cell.size.height * (keyboard ? .13 : .5));
