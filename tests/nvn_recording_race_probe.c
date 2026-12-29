@@ -2009,12 +2009,14 @@ static void test_sharded_live_index_and_lock_independence(void) {
                "copy leak or live index mismatch after 8-thread 64-shard stress");
 }
 
-/* --- Test 12 (W6-2): GAME_BOTW2 boot-handle / unused-recording lifetime across AddControlMemory --- */
+/* --- Test 12 (W6-2 / M4 v3): GAME_BOTW2 boot-handle (made_at==0, !used) vs post-boot (made_at>0) lifetime --- */
 static void test_bw2_unused_boot_handle_lifetime(void) {
-    /* Reproduces the 1/16 Mac mini M4 W5-12 startup crash:
-       handle made at submit 0, AddControlMemory re-added overlapping range at submit 0 while handle is unused
-       (last use 0), then first called/submitted 2600+ submits later. Must survive until used, then retire cleanly
-       once used, while genuinely overwritten unused recordings are still reclaimed promptly. */
+    /* Reproduces the 1/16 Mac mini M4 W5-12 startup crash and validates the M4-verified v3 boot-handle rule:
+       (a) submit-0 (made_at == 0, !used) boot handles survive BOTH AddControlMemory AND same-slot EndRecording
+           mark overwrite (which clears ec->token = 0) AND subsequent pin_scan sweeps until first call at submit
+           2600+, then retire immediately once used == 1;
+       (b) post-boot (made_at > 0) unused copies retire immediately on AddControlMemory AND on EndRecording overlap
+           (marked, page-straddling, unmarked 48-byte !token, and mixed) so live copy count stays strictly bounded. */
     size_t pg = 4096;
     uint8_t *buf = NULL;
     if (posix_memalign((void **)&buf, pg, pg * 2) != 0 || !buf) abort();
@@ -2028,12 +2030,16 @@ static void test_bw2_unused_boot_handle_lifetime(void) {
     uint64_t bytes0 = atomic_load(&g_copy_bytes);
     uint64_t sub0 = submits_now();
 
-    NVNcommandBuffer cb, cb_small, cb_dummy;
+    NVNcommandBuffer cb, cb2, cb_small, cb_small2, cb_dummy;
     h_nvnCommandBufferInitialize(&cb, NULL);
+    h_nvnCommandBufferInitialize(&cb2, NULL);
     h_nvnCommandBufferInitialize(&cb_small, NULL);
+    h_nvnCommandBufferInitialize(&cb_small2, NULL);
     h_nvnCommandBufferInitialize(&cb_dummy, NULL);
     h_nvnCommandBufferAddCommandMemory(&cb, (NVNmemoryPool *)&pool, 0, sizeof cmds);
+    h_nvnCommandBufferAddCommandMemory(&cb2, (NVNmemoryPool *)&pool, 0, sizeof cmds);
     h_nvnCommandBufferAddCommandMemory(&cb_small, (NVNmemoryPool *)&pool, 0, sizeof cmds);
+    h_nvnCommandBufferAddCommandMemory(&cb_small2, (NVNmemoryPool *)&pool, 0, sizeof cmds);
     h_nvnCommandBufferAddCommandMemory(&cb_dummy, (NVNmemoryPool *)&pool, 0, sizeof cmds);
 
     /* Place boot recording at 8-byte-aligned offset buf + 0x1d8 (matching 0x...6d8 alignment from crash log). */
@@ -2042,7 +2048,7 @@ static void test_bw2_unused_boot_handle_lifetime(void) {
     h_nvnCommandBufferSetScissor(&cb, 77, 88, 99, 111);
     NVNcommandHandle h_boot = h_nvnCommandBufferEndRecording(&cb);
 
-    /* Also test an unused < 64-byte (token == 0) boot handle recorded at submit 0. */
+    /* Also test an unused < 64-byte (!token) boot handle recorded at submit 0. */
     h_nvnCommandBufferAddControlMemory(&cb_small, small_ctl, sizeof small_ctl);
     h_nvnCommandBufferBeginRecording(&cb_small);
     h_nvnCommandBufferSetScissor(&cb_small, 12, 34, 56, 78);
@@ -2068,6 +2074,32 @@ static void test_bw2_unused_boot_handle_lifetime(void) {
                          !live_copy_has((const uint8_t *)(uintptr_t)h_early0) &&
                          !live_copy_has((const uint8_t *)(uintptr_t)h_early1);
 
+    /* Same-slot EndRecording mark overwrite on submit-0 unused h_boot AND same-slot !token EndRecording on h_small:
+       EndRecording MUST clear h_boot's ec->token = 0 (not drop h_boot) so subsequent pin_scan sweeps do not kill it! */
+    h_nvnCommandBufferAddControlMemory(&cb, buf + 0x1d8, pg - 0x1d8);
+    h_nvnCommandBufferBeginRecording(&cb);
+    h_nvnCommandBufferSetScissor(&cb, 21, 22, 23, 24);
+    NVNcommandHandle h_boot_slot_ow = h_nvnCommandBufferEndRecording(&cb);
+
+    h_nvnCommandBufferAddControlMemory(&cb_small, small_ctl, sizeof small_ctl);
+    h_nvnCommandBufferBeginRecording(&cb_small);
+    h_nvnCommandBufferSetScissor(&cb_small, 25, 26, 27, 28);
+    NVNcommandHandle h_small_slot_ow = h_nvnCommandBufferEndRecording(&cb_small);
+
+    uint64_t tok_drops_before_boot_sweep = g_copy_drop_token;
+    pin_sweep(submits_now(), 1);
+    int survived_same_slot_ow = live_copy_has((const uint8_t *)(uintptr_t)h_boot) &&
+                                live_copy_has((const uint8_t *)(uintptr_t)h_boot_slot_ow) &&
+                                live_copy_has((const uint8_t *)(uintptr_t)h_small) &&
+                                live_copy_has((const uint8_t *)(uintptr_t)h_small_slot_ow) &&
+                                g_copy_drop_token == tok_drops_before_boot_sweep;
+
+    /* Touch and retire the overwriting submit-0 handles; unused h_boot and h_small MUST stay alive. */
+    copy_touch(h_boot_slot_ow, submits_now());
+    copy_touch(h_small_slot_ow, submits_now());
+    h_nvnCommandBufferAddControlMemory(&cb, buf, pg);
+    h_nvnCommandBufferAddControlMemory(&cb_small, small_ctl, sizeof small_ctl);
+
     /* Advance past 2600 submits (exceeding submit 2598 + 4 pin_sweep windows!). */
     h_nvnCommandBufferAddControlMemory(&cb_dummy, dummy_ctl, sizeof dummy_ctl);
     h_nvnCommandBufferBeginRecording(&cb_dummy);
@@ -2077,7 +2109,18 @@ static void test_bw2_unused_boot_handle_lifetime(void) {
     memset(&q, 0, sizeof q);
     ((queue_t *)&q)->magic = MAGIC('Q', 'U', 'E', 'U');
     for (int i = 0; i < 2600; i++) h_nvnQueueSubmitCommands(&q, 1, &h_dummy);
+
+    /* Post-boot same-slot EndRecording overwrite at buf + 0x1d8 + guest mark clobber + pin_sweep:
+       h_boot (made_at == 0, !used, ec->token == 0) MUST still survive while post-boot h_post_ow is reclaimed! */
+    h_nvnCommandBufferAddControlMemory(&cb, buf + 0x1d8, pg - 0x1d8);
+    h_nvnCommandBufferBeginRecording(&cb);
+    h_nvnCommandBufferSetScissor(&cb, 31, 32, 33, 34);
+    NVNcommandHandle h_post_ow = h_nvnCommandBufferEndRecording(&cb);
+    memset(buf + 0x1d8, 0x55, 16);
     pin_sweep(submits_now(), 1);
+    int survived_post_boot_sweeps = live_copy_has((const uint8_t *)(uintptr_t)h_boot) &&
+                                    live_copy_has((const uint8_t *)(uintptr_t)h_small) &&
+                                    !live_copy_has((const uint8_t *)(uintptr_t)h_post_ow);
 
     /* Now use h_boot and h_small for the very first time at submit >= 2600! */
     uint64_t ops0 = atomic_load_explicit(&g_exec_ops_read, memory_order_relaxed);
@@ -2093,11 +2136,37 @@ static void test_bw2_unused_boot_handle_lifetime(void) {
                             !live_copy_has((const uint8_t *)(uintptr_t)h_small) &&
                             g_ncopies == copies0 && atomic_load(&g_copy_bytes) == bytes0;
 
-    check_cond("GAME_BOTW2 unused boot handle survives submit-0 AddControlMemory to submit 2600+ and retires after use",
-               sub0 == 0 && survived_readd && ops1 > ops0 && retired_after_use,
+    check_cond("GAME_BOTW2 submit-0 unused boot handle survives AddControlMemory, same-slot EndRecording mark overwrite, and pin_scan sweeps to submit 2600+ then retires after use",
+               sub0 == 0 && survived_readd && survived_same_slot_ow && survived_post_boot_sweeps &&
+               ops1 > ops0 && retired_after_use,
                "boot handle prematurely freed or leaked after use");
 
-    /* Memory-bound check 1: unused recording overwritten at same/overlapping slot by new EndRecording is reclaimed immediately. */
+    /* Post-boot check 1 (made_at > 0): AddControlMemory MUST immediately retire unused post-boot copies
+       (both marked token==1 and 48-byte !token) without waiting for use or overwrite! */
+    h_nvnCommandBufferAddControlMemory(&cb, buf, pg);
+    h_nvnCommandBufferBeginRecording(&cb);
+    h_nvnCommandBufferSetScissor(&cb, 41, 42, 43, 44);
+    NVNcommandHandle h_pb_marked = h_nvnCommandBufferEndRecording(&cb);
+
+    h_nvnCommandBufferAddControlMemory(&cb_small, small_ctl, sizeof small_ctl);
+    h_nvnCommandBufferBeginRecording(&cb_small);
+    h_nvnCommandBufferSetScissor(&cb_small, 45, 46, 47, 48);
+    NVNcommandHandle h_pb_small = h_nvnCommandBufferEndRecording(&cb_small);
+
+    int pb_made_after_boot = copy_of(h_pb_marked)->made_at > 0 && copy_of(h_pb_small)->made_at > 0 &&
+                             !atomic_load_explicit(&copy_of(h_pb_marked)->used, memory_order_relaxed) &&
+                             !atomic_load_explicit(&copy_of(h_pb_small)->used, memory_order_relaxed);
+    h_nvnCommandBufferAddControlMemory(&cb, buf, pg);
+    h_nvnCommandBufferAddControlMemory(&cb_small, small_ctl, sizeof small_ctl);
+    int pb_retired_on_readd = !live_copy_has((const uint8_t *)(uintptr_t)h_pb_marked) &&
+                              !live_copy_has((const uint8_t *)(uintptr_t)h_pb_small) &&
+                              g_ncopies == copies0 && atomic_load(&g_copy_bytes) == bytes0;
+    check_cond("GAME_BOTW2 post-boot (made_at > 0) unused copies (marked and 48-byte !token) retire immediately on AddControlMemory",
+               pb_made_after_boot && pb_retired_on_readd,
+               "post-boot unused copy survived AddControlMemory");
+
+    /* Post-boot check 2: 200x repeated record/re-add stays bounded to 1 live copy (marked and 48-byte !token)
+       and pin_scan mark check reclaims guest-overwritten unused copy. */
     uint64_t bytes_before_ow = atomic_load(&g_copy_bytes);
     for (int i = 0; i < 200; i++) {
         h_nvnCommandBufferAddControlMemory(&cb, buf, pg);
@@ -2105,39 +2174,175 @@ static void test_bw2_unused_boot_handle_lifetime(void) {
         h_nvnCommandBufferSetScissor(&cb, i, i + 1, 16, 16);
         (void)h_nvnCommandBufferEndRecording(&cb);
     }
-    /* Only the single most recent unused copy at buf+0 may remain live (199 overwritten ones reclaimed immediately). */
     size_t after_ow_copies = g_ncopies - copies0;
-    /* Overwrite its mark via guest memory write + pin_sweep (memory-bound check 2). */
     uint64_t tok_drops0 = g_copy_drop_token;
     memset(buf, 0xaa, 16);
     pin_sweep(submits_now(), 1);
     int tok_reclaimed = (g_copy_drop_token == tok_drops0 + 1) && g_ncopies == copies0 &&
                         atomic_load(&g_copy_bytes) == bytes_before_ow;
 
-    /* Page-straddling unused mark overwritten by next-page EndRecording is also reclaimed immediately. */
+    for (int i = 0; i < 200; i++) {
+        h_nvnCommandBufferAddControlMemory(&cb_small, small_ctl, sizeof small_ctl);
+        h_nvnCommandBufferBeginRecording(&cb_small);
+        h_nvnCommandBufferSetScissor(&cb_small, i, i + 1, 8, 8);
+        (void)h_nvnCommandBufferEndRecording(&cb_small);
+    }
+    size_t after_small_ow = g_ncopies - copies0;
+    h_nvnCommandBufferAddControlMemory(&cb_small, small_ctl, sizeof small_ctl);
+
+    /* Post-boot check 3 (R1 #4): EndRecording overlap drops post-boot unused copies WITHOUT intervening AddControlMemory:
+       (i) page-straddling mark overlap, (ii) marked overwriting unmarked 48-byte copy, (iii) same-slot 48-byte !token. */
+    h_nvnCommandBufferAddControlMemory(&cb2, buf + pg, 256);
     h_nvnCommandBufferAddControlMemory(&cb, buf + pg - 8, 256);
     h_nvnCommandBufferBeginRecording(&cb);
     h_nvnCommandBufferSetScissor(&cb, 3, 4, 5, 6);
     NVNcommandHandle h_strad = h_nvnCommandBufferEndRecording(&cb);
-    h_nvnCommandBufferAddControlMemory(&cb, buf + pg, 256);
-    int strad_preserved_before_ow = live_copy_has((const uint8_t *)(uintptr_t)h_strad);
-    h_nvnCommandBufferBeginRecording(&cb);
-    h_nvnCommandBufferSetScissor(&cb, 7, 8, 9, 10);
-    NVNcommandHandle h_nextpg = h_nvnCommandBufferEndRecording(&cb);
+    int strad_live_before_ow = live_copy_has((const uint8_t *)(uintptr_t)h_strad);
+    h_nvnCommandBufferBeginRecording(&cb2);
+    h_nvnCommandBufferSetScissor(&cb2, 7, 8, 9, 10);
+    NVNcommandHandle h_nextpg = h_nvnCommandBufferEndRecording(&cb2);
     int strad_dropped_on_ow = !live_copy_has((const uint8_t *)(uintptr_t)h_strad) &&
                               live_copy_has((const uint8_t *)(uintptr_t)h_nextpg);
-    copy_touch(h_nextpg, submits_now());
-    h_nvnCommandBufferAddControlMemory(&cb, buf + pg, 256);
+    h_nvnCommandBufferAddControlMemory(&cb2, buf + pg, 256);
+
+    /* Mixed: unmarked (!token) 48-byte recording at buf + 8, then marked (token==1) recording at buf + 0
+       spanning [buf, buf + 16) without AddControlMemory in between -> MUST retire the unmarked copy at buf + 8! */
+    h_nvnCommandBufferAddControlMemory(&cb2, buf, 256);
+    h_nvnCommandBufferAddControlMemory(&cb_small, buf + 8, 48);
+    h_nvnCommandBufferBeginRecording(&cb_small);
+    h_nvnCommandBufferSetScissor(&cb_small, 2, 3, 4, 5);
+    NVNcommandHandle h_unmarked = h_nvnCommandBufferEndRecording(&cb_small);
+    int unmarked_live_before_ow = live_copy_has((const uint8_t *)(uintptr_t)h_unmarked);
+    h_nvnCommandBufferBeginRecording(&cb2);
+    h_nvnCommandBufferSetScissor(&cb2, 6, 7, 8, 9);
+    NVNcommandHandle h_marked_over = h_nvnCommandBufferEndRecording(&cb2);
+    int unmarked_retired_by_marked = !live_copy_has((const uint8_t *)(uintptr_t)h_unmarked) &&
+                                     live_copy_has((const uint8_t *)(uintptr_t)h_marked_over);
+    h_nvnCommandBufferAddControlMemory(&cb2, buf, 256);
+
+    /* Same-slot 48-byte (!token && in_ctl) EndRecording without AddControlMemory in between -> retires prior copy! */
+    h_nvnCommandBufferAddControlMemory(&cb_small, small_ctl, sizeof small_ctl);
+    h_nvnCommandBufferAddControlMemory(&cb_small2, small_ctl, sizeof small_ctl);
+    h_nvnCommandBufferBeginRecording(&cb_small);
+    h_nvnCommandBufferSetScissor(&cb_small, 11, 12, 13, 14);
+    NVNcommandHandle h_s0 = h_nvnCommandBufferEndRecording(&cb_small);
+    int s0_live_before_ow = live_copy_has((const uint8_t *)(uintptr_t)h_s0);
+    h_nvnCommandBufferBeginRecording(&cb_small2);
+    h_nvnCommandBufferSetScissor(&cb_small2, 15, 16, 17, 18);
+    NVNcommandHandle h_s1 = h_nvnCommandBufferEndRecording(&cb_small2);
+    int s0_retired_by_notoken = !live_copy_has((const uint8_t *)(uintptr_t)h_s0) &&
+                                live_copy_has((const uint8_t *)(uintptr_t)h_s1);
+    h_nvnCommandBufferAddControlMemory(&cb_small2, small_ctl, sizeof small_ctl);
 
     h_nvnCommandBufferFinalize(&cb);
+    h_nvnCommandBufferFinalize(&cb2);
     h_nvnCommandBufferFinalize(&cb_small);
+    h_nvnCommandBufferFinalize(&cb_small2);
     h_nvnCommandBufferFinalize(&cb_dummy);
     free(buf);
 
-    check_cond("unused recordings stay memory-bounded via EndRecording overlap drop and pin_scan mark check",
-               after_ow_copies == 1 && tok_reclaimed && strad_preserved_before_ow && strad_dropped_on_ow &&
+    check_cond("post-boot unused recordings stay strictly bounded via AddControlMemory, EndRecording overlap (!token and token), and pin_scan mark check",
+               after_ow_copies == 1 && tok_reclaimed && after_small_ow == 1 &&
+               strad_live_before_ow && strad_dropped_on_ow &&
+               unmarked_live_before_ow && unmarked_retired_by_marked &&
+               s0_live_before_ow && s0_retired_by_notoken &&
                g_ncopies == copies0 && live_copy_count() == copies0 && atomic_load(&g_copy_bytes) == bytes0,
-               "overwritten unused recordings accumulated or failed to reclaim");
+               "overwritten post-boot unused recordings accumulated or failed to reclaim");
+}
+
+/* --- Test 13 (R1 #4 / M4 v3): GAME_BOTW2 TOTK_COPY_TOKEN=0 boot-handle preservation & post-boot same-slot retirement --- */
+static void test_bw2_notoken_same_slot_retirement(void) {
+    static uint8_t ctl[512], dummy_ctl[256], cmds[4096];
+    memset(ctl, 0, sizeof ctl);
+    memset(dummy_ctl, 0, sizeof dummy_ctl);
+    pool_t pool = {.mem = cmds};
+    size_t copies0 = g_ncopies;
+    uint64_t bytes0 = atomic_load(&g_copy_bytes);
+    uint64_t sub0 = submits_now();
+
+    NVNcommandBuffer cb, cb2, cb_dummy;
+    h_nvnCommandBufferInitialize(&cb, NULL);
+    h_nvnCommandBufferInitialize(&cb2, NULL);
+    h_nvnCommandBufferInitialize(&cb_dummy, NULL);
+    h_nvnCommandBufferAddCommandMemory(&cb, (NVNmemoryPool *)&pool, 0, sizeof cmds);
+    h_nvnCommandBufferAddCommandMemory(&cb2, (NVNmemoryPool *)&pool, 0, sizeof cmds);
+    h_nvnCommandBufferAddCommandMemory(&cb_dummy, (NVNmemoryPool *)&pool, 0, sizeof cmds);
+
+    NVNqueue q;
+    memset(&q, 0, sizeof q);
+    ((queue_t *)&q)->magic = MAGIC('Q', 'U', 'E', 'U');
+
+    /* Part A: submit-0 unused boot handle under TOTK_COPY_TOKEN=0 survives AddControlMemory and same-slot EndRecording. */
+    h_nvnCommandBufferAddControlMemory(&cb, ctl, sizeof ctl);
+    h_nvnCommandBufferBeginRecording(&cb);
+    h_nvnCommandBufferSetScissor(&cb, 7, 8, 9, 10);
+    NVNcommandHandle h_boot_nt = h_nvnCommandBufferEndRecording(&cb);
+    h_nvnCommandBufferAddControlMemory(&cb, ctl, sizeof ctl);
+    int boot_survived_readd = live_copy_has((const uint8_t *)(uintptr_t)h_boot_nt);
+
+    /* Advance submit count >= 1 so subsequent recordings are post-boot (made_at > 0). */
+    h_nvnCommandBufferAddControlMemory(&cb_dummy, dummy_ctl, sizeof dummy_ctl);
+    h_nvnCommandBufferBeginRecording(&cb_dummy);
+    h_nvnCommandBufferSetScissor(&cb_dummy, 1, 1, 4, 4);
+    NVNcommandHandle h_dummy = h_nvnCommandBufferEndRecording(&cb_dummy);
+    h_nvnQueueSubmitCommands(&q, 1, &h_dummy);
+    h_nvnCommandBufferAddControlMemory(&cb_dummy, dummy_ctl, sizeof dummy_ctl);
+
+    /* Same-slot post-boot !token EndRecording at ctl+0 MUST preserve unused submit-0 h_boot_nt! */
+    h_nvnCommandBufferBeginRecording(&cb);
+    h_nvnCommandBufferSetScissor(&cb, 11, 12, 13, 14);
+    NVNcommandHandle h_post_ow_nt = h_nvnCommandBufferEndRecording(&cb);
+    int boot_survived_same_slot = live_copy_has((const uint8_t *)(uintptr_t)h_boot_nt) &&
+                                  live_copy_has((const uint8_t *)(uintptr_t)h_post_ow_nt);
+    /* Use h_boot_nt then re-add ctl: retires BOTH used h_boot_nt and post-boot unused h_post_ow_nt! */
+    h_nvnQueueSubmitCommands(&q, 1, &h_boot_nt);
+    h_nvnCommandBufferAddControlMemory(&cb, ctl, sizeof ctl);
+    int boot_retired_cleanly = !live_copy_has((const uint8_t *)(uintptr_t)h_boot_nt) &&
+                               !live_copy_has((const uint8_t *)(uintptr_t)h_post_ow_nt) &&
+                               g_ncopies == copies0;
+
+    /* Part B: Post-boot (made_at > 0) 200x unused copies at ctl+0 with TOTK_COPY_TOKEN=0: only 1 remains live. */
+    for (int i = 0; i < 200; i++) {
+        h_nvnCommandBufferAddControlMemory(&cb, ctl, sizeof ctl);
+        h_nvnCommandBufferBeginRecording(&cb);
+        h_nvnCommandBufferSetScissor(&cb, i, i + 1, 16, 16);
+        (void)h_nvnCommandBufferEndRecording(&cb);
+    }
+    size_t after_200 = g_ncopies - copies0;
+    h_nvnCommandBufferAddControlMemory(&cb, ctl, sizeof ctl);
+    int readd_retired_200 = (g_ncopies == copies0);
+
+    /* Part C: Same-slot EndRecording retirement WITHOUT intervening AddControlMemory (cb and cb2 share ctl):
+       cb records ctl+0 and ctl+64; cb2 records ctl+0 -> retires prior ctl+0 while preserving distinct ctl+64! */
+    h_nvnCommandBufferAddControlMemory(&cb2, ctl, sizeof ctl);
+    h_nvnCommandBufferBeginRecording(&cb);
+    h_nvnCommandBufferSetScissor(&cb, 21, 22, 16, 16);
+    NVNcommandHandle h_slot0 = h_nvnCommandBufferEndRecording(&cb);
+    h_nvnCommandBufferBeginRecording(&cb);
+    h_nvnCommandBufferSetScissor(&cb, 99, 100, 16, 16);
+    NVNcommandHandle h_slot1 = h_nvnCommandBufferEndRecording(&cb);
+    size_t after_two = g_ncopies - copies0;
+
+    h_nvnCommandBufferBeginRecording(&cb2);
+    h_nvnCommandBufferSetScissor(&cb2, 1, 2, 16, 16);
+    NVNcommandHandle h_slot0_new = h_nvnCommandBufferEndRecording(&cb2);
+    int slot1_preserved = !live_copy_has((const uint8_t *)(uintptr_t)h_slot0) &&
+                          live_copy_has((const uint8_t *)(uintptr_t)h_slot1) &&
+                          live_copy_has((const uint8_t *)(uintptr_t)h_slot0_new) &&
+                          (g_ncopies - copies0) == 2;
+
+    /* Re-adding ctl immediately retires both unused post-boot copies without needing copy_touch. */
+    h_nvnCommandBufferAddControlMemory(&cb, ctl, sizeof ctl);
+    h_nvnCommandBufferFinalize(&cb);
+    h_nvnCommandBufferFinalize(&cb2);
+    h_nvnCommandBufferFinalize(&cb_dummy);
+
+    check_cond("GAME_BOTW2 TOTK_COPY_TOKEN=0 preserves submit-0 boot handle and retires post-boot same-slot !token copies without unbounded growth",
+               !copy_token_on() && sub0 == 0 && boot_survived_readd && boot_survived_same_slot &&
+               boot_retired_cleanly && after_200 == 1 && readd_retired_200 && after_two == 2 &&
+               slot1_preserved && g_ncopies == copies0 && live_copy_count() == copies0 &&
+               atomic_load(&g_copy_bytes) == bytes0,
+               "TOTK_COPY_TOKEN=0 boot preservation or post-boot same-slot retirement failed");
 }
 
 int main(int argc, char **argv) {
@@ -2158,6 +2363,11 @@ int main(int argc, char **argv) {
         test_qo_async_submit_no_post_unlock_uaf(1);
     } else if (!strcmp(mode, "qo_async_imm")) {
         test_qo_async_submit_no_post_unlock_uaf(0);
+    } else if (!strcmp(mode, "notoken")) {
+        setenv("OOT_QUEUE_ORDER", "0", 1);
+        setenv("TOTK_ASYNC_REPLAY", "0", 1);
+        setenv("TOTK_COPY_TOKEN", "0", 1);
+        test_bw2_notoken_same_slot_retirement();
     } else {
         setenv("OOT_QUEUE_ORDER", "0", 1);
         setenv("TOTK_ASYNC_REPLAY", "0", 1);

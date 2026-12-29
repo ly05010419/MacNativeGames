@@ -2125,13 +2125,18 @@ static void release_bucket_range_locked(copy_bucket *b, uintptr_t lo, uintptr_t 
     for (uint32_t i = 0; i < b->n;) {
         cmd_copy *c = &b->v[i];
         if (!(c->ctl_lo < hi && lo < c->ctl_hi)) { i++; continue; }
-#if defined(GAME_BOTW) || defined(GAME_BOTW2)
-        /* Breath of the Wild (NVN 53 and Switch 2 Edition NVN2): a recording the game has not used yet stays when
-           control memory is re-added (boot37 / boot38, and bw2 boot handles recorded at submit 0 before first use at
-           world entry). Once used (called or submitted), re-adding control memory retires it immediately; unused
-           recordings whose control memory is actually overwritten or unmapped are reclaimed by EndRecording overlap
-           drop and pin_scan (copy_token_intact). */
+#ifdef GAME_BOTW
+        /* Breath of the Wild (NVN 53): a recording the game has not used yet stays when control memory is re-added
+           (boot37 / boot38). Once used (called or submitted), re-adding control memory retires it immediately. */
         if (!atomic_load_explicit(&((const copy_prefix *)(c->copy - sizeof(copy_prefix)))->used, memory_order_relaxed)) { i++; continue; }
+#elif defined(GAME_BOTW2)
+        /* Breath of the Wild Switch 2 Edition (NVN2): preserve ONLY boot-time (made_at == 0) unused copies across
+           AddControlMemory so submit-0 boot handles survive until first call at world entry, while post-boot
+           (made_at > 0) and already-used copies retire immediately so live copy count stays strictly bounded. */
+        {
+            const copy_prefix *pf_ = (const copy_prefix *)(c->copy - sizeof(copy_prefix));
+            if (pf_->made_at == 0 && !atomic_load_explicit(&pf_->used, memory_order_relaxed)) { i++; continue; }
+        }
 #endif
         copy_drop(b, i, 0);
     }
@@ -2278,7 +2283,8 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
 #else
     ctl_ensure(c, o);
     has_room = o->ctl != NULL && o->ctl_used <= o->ctl_size && o->ctl_size - o->ctl_used >= 64;
-    size_t ctl_off = o->ctl_used < o->ctl_size ? o->ctl_used : 0;
+    int in_ctl = o->ctl != NULL && o->ctl_used < o->ctl_size;
+    size_t ctl_off = in_ctl ? o->ctl_used : 0;
     uintptr_t lo = o->ctl && (uintptr_t)o->ctl <= UINTPTR_MAX - ctl_off ? (uintptr_t)o->ctl + ctl_off : 0;
     int token = has_room && lo != 0 && lo <= UINTPTR_MAX - 16 && copy_token_on();   /* only inside the control memory the game gave */
     /* Track the full 16-byte mark span [lo, lo+16) so adjacent 8-byte-aligned AddControlMemory cleanly retires it. */
@@ -2293,21 +2299,54 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
         copy_destroy_now(copy_of((NVNcommandHandle)(uintptr_t)copy));
         die("control memory %#lx is not writable while writing recording mark", (unsigned long)lo);
     }
-#ifdef GAME_BOTW2
-    /* copy_token_write_guarded just overwrote [lo, hi): immediately retire any prior marked copy whose 16-byte mark
-       span overlaps [lo, hi) (including page-straddling marks) so preserved unused copies whose slot is genuinely
-       overwritten do not wait for pin_scan or accumulate across repeated record/re-add cycles. */
-    if (token && g_cbk_cap) {
-        uintptr_t pg0 = lo >> COPY_PAGE_SHIFT;
-        if (pg0 > 0 && (lo & ((1u << COPY_PAGE_SHIFT) - 1)) < 16) pg0--;
-        uintptr_t pg1 = (hi - 1) >> COPY_PAGE_SHIFT;
-        for (uintptr_t pg = pg0; pg <= pg1; pg++) {
-            copy_bucket *ob = cbk_get(pg, 0);
-            if (!ob) continue;
-            for (uint32_t i = 0; i < ob->n;) {
-                cmd_copy *ec = &ob->v[i];
-                if (ec->token && ec->ctl_lo < hi && lo < ec->ctl_hi) copy_drop(ob, i, 0);
-                else i++;
+#if defined(GAME_BOTW2) && !defined(GAME_BOTW)
+    /* Retire any prior copy whose slot is overwritten by this recording, EXCEPT unused submit-0 boot handles
+       (made_at == 0 && !used):
+       - when token is set, copy_token_write_guarded just overwrote [lo, hi): for any overlapping [ctl_lo, ctl_hi)
+         copy (including page-straddling marks) regardless of ec->token, if epf_->made_at == 0 && !used clear
+         ec->token = 0 (so pin_scan does not drop it for the overwritten mark before its first call at world entry)
+         and preserve it, otherwise copy_drop(ob, i, 0);
+       - when !token && in_ctl, for any prior copy at the same slot ob->v[i].ctl_lo == lo, preserve if
+         epf_->made_at == 0 && !used, otherwise copy_drop(ob, i, 0). */
+    if (lo && g_cbk_cap) {
+        if (token) {
+            uintptr_t pg0 = lo >> COPY_PAGE_SHIFT;
+            if (pg0 > 0 && (lo & ((1u << COPY_PAGE_SHIFT) - 1)) < 16) pg0--;
+            uintptr_t pg1 = (hi - 1) >> COPY_PAGE_SHIFT;
+            for (uintptr_t pg = pg0; pg <= pg1; pg++) {
+                copy_bucket *ob = cbk_get(pg, 0);
+                if (!ob) continue;
+                for (uint32_t i = 0; i < ob->n;) {
+                    cmd_copy *ec = &ob->v[i];
+                    if (ec->ctl_lo < hi && lo < ec->ctl_hi) {
+                        const copy_prefix *epf_ = (const copy_prefix *)(ec->copy - sizeof(copy_prefix));
+                        if (epf_->made_at == 0 && !atomic_load_explicit(&epf_->used, memory_order_relaxed)) {
+                            ec->token = 0;
+                            i++;
+                        } else {
+                            copy_drop(ob, i, 0);
+                        }
+                    } else {
+                        i++;
+                    }
+                }
+            }
+        } else if (in_ctl) {
+            copy_bucket *ob = cbk_get(lo >> COPY_PAGE_SHIFT, 0);
+            if (ob) {
+                for (uint32_t i = 0; i < ob->n;) {
+                    cmd_copy *ec = &ob->v[i];
+                    if (ec->ctl_lo == lo) {
+                        const copy_prefix *epf_ = (const copy_prefix *)(ec->copy - sizeof(copy_prefix));
+                        if (epf_->made_at == 0 && !atomic_load_explicit(&epf_->used, memory_order_relaxed)) {
+                            i++;
+                        } else {
+                            copy_drop(ob, i, 0);
+                        }
+                    } else {
+                        i++;
+                    }
+                }
             }
         }
     }
