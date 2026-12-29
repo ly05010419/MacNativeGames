@@ -1,7 +1,8 @@
 /* Sharp UI art from a high-res texture pack, for every game built with MNG_UI_PACK (UI_PACK_* in nvn_obj.h; included at
-   the end of nvn_mtl.m; the guard is on for a Mac build of a Switch 1 game and off for Switch 2 games and iOS;
-   -DMNG_UI_PACK=0 turns it off). The pack is per game (key lists exist for Breath of the Wild 1.9.0 and 1.6.0 and for
-   Tears of the Kingdom 1.4.3); a game with no pack folder pays one directory scan.
+   the end of nvn_mtl.m; the guard is on for a Mac build of a Switch 1 game or Tears of the Kingdom NS2 and off for other
+   Switch 2 games and iOS; -DMNG_UI_PACK=0 turns it off). The pack is per game (key lists exist for Breath of the Wild
+   1.9.0 and 1.6.0, Tears of the Kingdom 1.4.3 and Tears of the Kingdom NS2); a game with no pack folder pays one
+   directory scan.
 
    The UI's small textures (48x48 and 72x72 masks, colour icons) are magnified about 2x at 3456x1944 with linear
    filtering, which blurs their one-texel anti-aliased edges. The pack holds larger copies (the game's masks traced into
