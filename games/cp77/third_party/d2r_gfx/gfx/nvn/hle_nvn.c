@@ -425,6 +425,7 @@ static void pool_mark_addressed(const pool_t *p) {
         atomic_store_explicit(&((pool_t*)p)->address_issued,1,memory_order_release);
     if(stats)atomic_fetch_add_explicit(&g_pool_issue_marks,1,memory_order_relaxed);
 }
+void nvn_pool_mark_addressed(const pool_t *p) { pool_mark_addressed(p); }   /* games/totk's totk_nvn_ext.c calls it (PR #2725) */
 /* A shader-code pool's own address (NVN_MEMORY_POOL_FLAGS_SHADER_CODE without VIRTUAL) is asked for to place programs:
    nvnProgramSetShaders takes code addresses. The GPU never reads that code (the shaders run translated, their constants
    are copied into host buffers), so it stays out of the raw pool table, which would make the pool resident and, on iOS,
