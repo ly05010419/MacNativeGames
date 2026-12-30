@@ -124,7 +124,7 @@ void totk_vpool_track(const pool_t *v) {
     pthread_mutex_lock(&g_map_mu);
     vtrack *t = vt_find(v);
     if (!t && g_nvt < (int)(sizeof g_vt / sizeof *g_vt)) t = &g_vt[g_nvt++];
-    if (t) { *t = (vtrack){.pool = v}; atomic_fetch_add(&g_vt_open, 1); }
+    if (t) { *t = (vtrack){.pool = v}; atomic_fetch_add_explicit(&g_vt_open, 1, memory_order_release); }
     else LOG("【红】vpool: more than %d virtual pools tracked; %p maps by remap only", (int)(sizeof g_vt / sizeof *g_vt), (const void *)v);
     pthread_mutex_unlock(&g_map_mu);
 }
@@ -138,7 +138,7 @@ void totk_vpool_note_taken(const pool_t *v) {
 static void vt_forget(const pool_t *v) {
     pthread_mutex_lock(&g_map_mu);
     vtrack *t = vt_find(v);
-    if (t) { if (!t->decided) atomic_fetch_sub(&g_vt_open, 1); *t = g_vt[--g_nvt]; }
+    if (t) { if (!t->decided) atomic_fetch_sub_explicit(&g_vt_open, 1, memory_order_release); *t = g_vt[--g_nvt]; }
     pthread_mutex_unlock(&g_map_mu);
 }
 #endif
@@ -451,27 +451,37 @@ static int check_remap(const pool_t *v, const totk_mapping_request *r, int i) {
 }
 // The first mapping of a tracked pool decides; a pointed pool then takes requests of the same base only. g_map_mu held.
 // Returns -1 when the remap path applies, else the result.
+#ifdef TOTK_VPOOL_POINT_AT_HOOK
+extern void TOTK_VPOOL_POINT_AT_HOOK(void);
+#else
+#define TOTK_VPOOL_POINT_AT_HOOK() ((void)0)
+#endif
 static int point_at(pool_t *v, int count, const totk_mapping_request *r) {
     vtrack *t = vt_find(v);
     if (!t) return -1;
     if (!t->decided && count > 0) {
-        t->decided = 1; atomic_fetch_sub(&g_vt_open, 1);
         const pool_t *p = (const pool_t *)(const void *)r[0].physical_pool;
         const int whole = p && r[0].virtual_offset == 0 && r[0].size == v->size;
         int same = whole;
         for (int i = 1; same && i < count; i++) same = r[i].physical_pool == r[0].physical_pool && r[i].physical_offset - r[i].virtual_offset == r[0].physical_offset;
         if (same && !t->taken) {
             uint8_t *base = p->mem + r[0].physical_offset;
+            TOTK_VPOOL_POINT_AT_HOOK();
             nvn_dirty_remove_range(v->mem); mtl_pool_del(v->mem);
             if (v->host) { mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)(uintptr_t)v->host, v->span); v->host = NULL; v->span = 0; }
             v->mem = base;
             mtl_pool_add(v->mem, v->size); nvn_dirty_add_range(v->mem, v->size);
             vmap_note((uintptr_t)v->mem, v->size, (uintptr_t)v->mem, p->flags);
             t->pointed = 1; t->phys = p; t->delta = r[0].physical_offset;
+            t->decided = 1;
+            /* Release g_vt_open ONLY after v->mem relocation and pool registration complete under g_map_mu. */
+            atomic_fetch_sub_explicit(&g_vt_open, 1, memory_order_release);
             LOG("vpool: virtual pool storage %p (%#llx bytes) is physical pool %p + %#llx: mapped whole at one base, nothing given out before (no remap)",
                 (void *)v->mem, (unsigned long long)v->size, (const void *)p->mem, (unsigned long long)r[0].physical_offset);
             return 1;
         }
+        t->decided = 1;
+        atomic_fetch_sub_explicit(&g_vt_open, 1, memory_order_release);
         if (same) LOG("vpool: virtual pool %p gave out addresses of its own storage before its first (whole) mapping: remapped, not shared", (void *)v->mem);
     }
     if (!t->pointed) return -1;

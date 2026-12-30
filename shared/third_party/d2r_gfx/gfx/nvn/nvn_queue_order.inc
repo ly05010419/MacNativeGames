@@ -55,12 +55,20 @@ static qo_item *g_qo_running;
 /* Diagnostics: the last 512 queue events, printed when the process aborts (runtime_abort_hook). */
 typedef struct { uint64_t t, q, a, b, c; uint32_t kind, frame; } qo_ev;
 static qo_ev g_qo_ring[512]; static _Atomic uint32_t g_qo_ring_n;
+static pthread_mutex_t g_qo_ring_mu = PTHREAD_MUTEX_INITIALIZER;
 enum { QE_SUB, QE_FLUSH, QE_RUN, QE_END, QE_PRES_Q, QE_PRES_X, QE_FENCE, QE_PSYNC, QE_SYNCW_IN, QE_SYNCW_OUT, QE_ACQ, QE_CPUSIG, QE_CBSYNC, QE_DRAIN_IN, QE_DRAIN_OUT, QE_GPUW_IN, QE_GPUW_OUT, QE_ACQ_OUT };
 static void qo_ev_add(uint32_t kind, const void *q, uint64_t a, uint64_t b, uint64_t c) {
-    uint32_t i = atomic_fetch_add(&g_qo_ring_n, 1) & 511;
-    g_qo_ring[i] = (qo_ev){now_ns(), (uint64_t)(uintptr_t)q, a, b, c, kind, (uint32_t)g_frame_pub};
+    uint64_t ts = now_ns();
+    uint64_t frame = __atomic_load_n(&g_frame_pub, __ATOMIC_RELAXED);
+    int dump = 0;
+    pthread_mutex_lock(&g_qo_ring_mu);
+    uint32_t n = atomic_load_explicit(&g_qo_ring_n, memory_order_relaxed);
+    g_qo_ring[n & 511] = (qo_ev){ts, (uint64_t)(uintptr_t)q, a, b, c, kind, (uint32_t)frame};
+    atomic_store_explicit(&g_qo_ring_n, n + 1, memory_order_release);
     static int at = -1; if (at < 0) { const char *e = getenv("OOT_QO_RING_AT"); at = e ? atoi(e) : 0; }   // diagnostics: print the ring once at this frame
-    if (at > 0 && g_frame_pub >= (uint64_t)at + 3) { at = 0; void qo_ring_dump(void); qo_ring_dump(); }
+    if (at > 0 && frame >= (uint64_t)at + 3) { at = 0; dump = 1; }
+    pthread_mutex_unlock(&g_qo_ring_mu);
+    if (dump) { void qo_ring_dump(void); qo_ring_dump(); }
 }
 void qo_note(uint32_t kind, const void *q, uint64_t a, uint64_t b) { qo_ev_add(kind, q, a, b, 0); }
 void qo_ring_dump(void) {
@@ -203,13 +211,25 @@ static int qo_signal_releases(volatile uint32_t *val) {
     pthread_mutex_unlock(&g_qo_mu);
     return r;
 }
-static void qo_finish_item(qo_item *it) {
+static void qo_finish_item_locked(qo_item *it) {   /* g_qo_mu held */
     /* Syncs it fences were registered when it was queued (qo_mark_cb_syncs) and resolve in qo_psync_resolve: a sync the
        next frame queued again must stay pending, which a rewrite here would undo. */
     atomic_store(&g_sub_fence_prev, atomic_load(&g_sub_fence_last)); atomic_store(&g_sub_fence_last, mtl_last_fence());
     it->Q->seq_done = it->qseq;
+}
+#ifndef NVN_QO_HOOK_AFTER_SUBMIT_UNLOCK
+#define NVN_QO_HOOK_AFTER_SUBMIT_UNLOCK() ((void)0)
+#endif
+#ifndef NVN_QO_HOOK_AFTER_ITEM_DESTROY
+#define NVN_QO_HOOK_AFTER_ITEM_DESTROY() ((void)0)
+#endif
+static void qo_destroy_item(qo_item *it) {   /* g_qo_mu NOT held: safe to acquire g_copy_mu in copy_release_batch */
     if (it->ucap) mtl_ucap_free(it->ucap);
+#ifdef COPY_REFCOUNT_AVAILABLE
+    if (it->h && it->n > 0) copy_release_batch((const NVNcommandHandle *)it->h, it->n);
+#endif
     free(it->state); free(it->h); free(it);
+    NVN_QO_HOOK_AFTER_ITEM_DESTROY();
 }
 /* After a releasing signal: is nothing left but the ends of the lists (each cursor level at OP_END, no handle to start)?
    Ocarina of Time ends a producer's submission with the signal its consumers wait for. Parking that empty rest let the
@@ -368,10 +388,12 @@ static int qo_pump_n(int one_item) {
         qo_ev_add(QE_END, best->Q->q, best->seq, (uint64_t)stopped, 0);   // the item stays its queue's head while it runs: syncs fenced on that queue stay pending
         runs++;
         if (!stopped && g_qo_test_before_resolve) g_qo_test_before_resolve();
+        qo_item *done_it = NULL;
         pthread_mutex_lock(&g_qo_mu);
-        if (!stopped) { qo_q *Q = best->Q; Q->head = best->next; if (!Q->head) Q->tail = NULL; qo_finish_item(best); qo_psync_resolve(); }
+        if (!stopped) { qo_q *Q = best->Q; Q->head = best->next; if (!Q->head) Q->tail = NULL; qo_finish_item_locked(best); qo_psync_resolve(); done_it = best; }
         else pthread_cond_broadcast(&g_qo_cv);
         pthread_mutex_unlock(&g_qo_mu);
+        if (done_it) qo_destroy_item(done_it);
         if (one_item) break;
     }
     static uint64_t last; uint64_t f = g_frame_pub;
@@ -398,8 +420,8 @@ static uint64_t qo_replayed_locked(void) {
     return m;
 }
 static int qo_replay_async(void) { return qo_on() && qo_async() && !async_replay(); }
-static uint64_t qo_pushed(void) { pthread_mutex_lock(&g_qo_mu); uint64_t v = g_qo_seq; pthread_mutex_unlock(&g_qo_mu); return v; }
-static uint64_t qo_replayed(void) { pthread_mutex_lock(&g_qo_mu); uint64_t v = qo_replayed_locked(); pthread_mutex_unlock(&g_qo_mu); return v; }
+__attribute__((unused)) static uint64_t qo_pushed(void) { pthread_mutex_lock(&g_qo_mu); uint64_t v = g_qo_seq; pthread_mutex_unlock(&g_qo_mu); return v; }
+__attribute__((unused)) static uint64_t qo_replayed(void) { pthread_mutex_lock(&g_qo_mu); uint64_t v = qo_replayed_locked(); pthread_mutex_unlock(&g_qo_mu); return v; }
 int qo_texrel_defer(const tex_t *o) {
     if (!qo_replay_async()) return 0;
     pthread_mutex_lock(&g_qo_mu);
@@ -684,9 +706,11 @@ static void qo_submit(const NVNqueue *q, int n, const uint64_t *h) {
     if (Q->head) { Q->tail->next = it; Q->tail = it; } else Q->head = Q->tail = it;
     if (atomic_load(&g_fence_sync_used)) for (int i = 0; i < n; i++) qo_mark_cb_syncs((const uint8_t *)h[i], 0, Q, it->qseq);
     qo_ev_add(QE_SUB, q, it->seq, n ? h[0] : 0, (uint64_t)n);
+    int replay_sync = it->flushed && !qo_async();
     if (it->flushed && qo_async()) qo_kick_locked();
     pthread_mutex_unlock(&g_qo_mu);
-    if (it->flushed && !qo_async()) { qo_replay_now(); }   // OOT_REPLAY_AT_FLUSH=0 / OOT_QO_ASYNC=0: inside the call
+    NVN_QO_HOOK_AFTER_SUBMIT_UNLOCK();
+    if (replay_sync) { qo_replay_now(); }   // OOT_REPLAY_AT_FLUSH=0 / OOT_QO_ASYNC=0: inside the call
 }
 /* nvnQueueFlush (and what implies it): everything submitted on q so far may run. g_qo_mu held. */
 static void qo_flush_queue(const NVNqueue *q) {
