@@ -12,6 +12,150 @@
      gamepad_mapping_reset()  forget taps and toggles: the layout changed, or the settings panel took the controller
      attach_gamepad(c), detach_gamepad(c)   GameController offers or takes a controller (main queue)
    and runtime_gamepad_clear(). */
+#ifndef GAMEPAD_SWITCH_BUTTONS_H
+#define GAMEPAD_SWITCH_BUTTONS_H
+#include <stdint.h>
+#include "gamepad_layout.h"
+
+/* Switch Pro Controller 0x30 HID button fallback (shared across gamepad_feedback.m, gamepad.m and tests).
+   Declared here rather than in any single game's runtime.h so every game symlinking shared/runtime/gamepad_feedback.m
+   and gamepad_core.h builds cleanly on macOS and iOS without implicit declarations. */
+void runtime_gamepad_switch_buttons(void *controller, uint16_t raw_buttons);
+
+/* Canonical raw Switch Pro button bitmask carried from gamepad_feedback.m to gamepad.m:
+   bits 0..3 hold Switch A/B/X/Y before face_by_position() layout mapping; bits 4..15 match
+   controller_map.h physical positions directly (L3, R3, L, R, ZL, ZR, Plus, Minus, D-pad L/U/R/D). */
+enum {
+    SWITCH_BTN_A      = 1u << 0,
+    SWITCH_BTN_B      = 1u << 1,
+    SWITCH_BTN_X      = 1u << 2,
+    SWITCH_BTN_Y      = 1u << 3,
+    SWITCH_BTN_L3     = 1u << 4,
+    SWITCH_BTN_R3     = 1u << 5,
+    SWITCH_BTN_L      = 1u << 6,
+    SWITCH_BTN_R      = 1u << 7,
+    SWITCH_BTN_ZL     = 1u << 8,
+    SWITCH_BTN_ZR     = 1u << 9,
+    SWITCH_BTN_PLUS   = 1u << 10,
+    SWITCH_BTN_MINUS  = 1u << 11,
+    SWITCH_BTN_DLEFT  = 1u << 12,
+    SWITCH_BTN_DUP    = 1u << 13,
+    SWITCH_BTN_DRIGHT = 1u << 14,
+    SWITCH_BTN_DDOWN  = 1u << 15,
+};
+
+enum {
+    SWITCH_BUTTONS_STALE_NS       = 250000000ULL,
+    SWITCH_BUTTONS_DISCREPANCY_NS = 400000000ULL,
+};
+
+/* Decode Switch Pro standard input report 0x30 bytes 3..5 (Linux hid-nintendo layout) into raw SWITCH_BTN_* bits.
+   Home (byte 4 bit 4) and Capture (byte 4 bit 5, handled by runtime_gamepad_switch_capture) are excluded. */
+static inline uint16_t switch_pro_hid_buttons_decode(const uint8_t p[6]) {
+    uint32_t r = p[3], m = p[4], l = p[5];
+    uint16_t b = 0;
+    if (r & 0x08u) b |= SWITCH_BTN_A;
+    if (r & 0x04u) b |= SWITCH_BTN_B;
+    if (r & 0x02u) b |= SWITCH_BTN_X;
+    if (r & 0x01u) b |= SWITCH_BTN_Y;
+    if (m & 0x08u) b |= SWITCH_BTN_L3;
+    if (m & 0x04u) b |= SWITCH_BTN_R3;
+    if (l & 0x40u) b |= SWITCH_BTN_L;
+    if (r & 0x40u) b |= SWITCH_BTN_R;
+    if (l & 0x80u) b |= SWITCH_BTN_ZL;
+    if (r & 0x80u) b |= SWITCH_BTN_ZR;
+    if (m & 0x02u) b |= SWITCH_BTN_PLUS;
+    if (m & 0x01u) b |= SWITCH_BTN_MINUS;
+    if (l & 0x08u) b |= SWITCH_BTN_DLEFT;
+    if (l & 0x02u) b |= SWITCH_BTN_DUP;
+    if (l & 0x04u) b |= SWITCH_BTN_DRIGHT;
+    if (l & 0x01u) b |= SWITCH_BTN_DDOWN;
+    return b;
+}
+
+/* Map raw Switch Pro button bits to controller_map.h physical bits using the controller's face_by_position() rule,
+   matching gamepad_buttons(pad, face_by_position(controller)) on the native GameController path. */
+static inline uint64_t switch_pro_hid_buttons_physical(uint16_t raw, int by_position) {
+    uint64_t face = gamepad_face_positions(
+        (raw & SWITCH_BTN_A) != 0,
+        (raw & SWITCH_BTN_B) != 0,
+        (raw & SWITCH_BTN_X) != 0,
+        (raw & SWITCH_BTN_Y) != 0,
+        by_position);
+    return face | (uint64_t)(raw & ~0x0fu);
+}
+
+/* Sustained-discrepancy state machine modeled on switch_left_get (switch_left_fallback.h):
+   idle time (raw == 0 && native == 0) never accrues toward takeover; only sustained
+   (raw != 0 && native == 0) for >= 400 ms engages fallback, and any native non-zero button
+   or stale (>250 ms) HID stream immediately hands control back to GameController. */
+typedef struct {
+    uint16_t raw;
+    int valid, active;
+    uint64_t at, zeroSince;
+} SwitchButtonsFallback;
+
+static inline void switch_buttons_feed(SwitchButtonsFallback *s, uint16_t raw, uint64_t now) {
+    if (!s->valid || now < s->at || now - s->at > SWITCH_BUTTONS_STALE_NS) {
+        s->active = 0;
+        s->zeroSince = 0;
+    }
+    s->valid = 1;
+    s->raw = raw;
+    s->at = now;
+}
+
+static inline void switch_buttons_reset(SwitchButtonsFallback *s) {
+    *s = (SwitchButtonsFallback){0};
+}
+
+static inline int switch_buttons_get(SwitchButtonsFallback *s, uint64_t native_buttons,
+                                     int by_position, uint64_t now, uint64_t *out) {
+    if (!s->valid || now < s->at || now - s->at > SWITCH_BUTTONS_STALE_NS) {
+        s->active = 0; s->zeroSince = 0; return 0;
+    }
+    if ((native_buttons & 0xffffULL) != 0) {
+        s->active = 0; s->zeroSince = 0; return 0;
+    }
+    if (s->raw != 0) {
+        if (!s->zeroSince) s->zeroSince = now;
+        if (now - s->zeroSince >= SWITCH_BUTTONS_DISCREPANCY_NS) s->active = 1;
+    } else {
+        s->zeroSince = 0;
+    }
+    if (!s->active) return 0;
+    if (out) *out = switch_pro_hid_buttons_physical(s->raw, by_position);
+    return 1;
+}
+
+/* Ownership rule shared by hid_open() in gamepad_feedback.m: an already-open Switch HID device may only be shared
+   by the same GCController for the same Switch product ID, and never when another controller or a hid_imu_start
+   profile owns it. */
+typedef struct {
+    int has_device;
+    int product;
+    int has_imu_profile;
+    int rumble_active;
+    const void *rumble_owner;
+    const void *rumble_pad;
+    int motion_active;
+    const void *motion_pad;
+    int buttons_active;
+    const void *buttons_pad;
+} SwitchHidOwnership;
+
+static inline int switch_hid_can_share(SwitchHidOwnership s, const void *controller, int product) {
+    if (!s.has_device) return 1;
+    if (!controller || s.has_imu_profile) return 0;
+    if (s.product && product && s.product != product) return 0;
+    if (s.rumble_active && s.rumble_owner != controller && s.rumble_pad != controller) return 0;
+    if (s.motion_active && s.motion_pad != controller) return 0;
+    if (s.buttons_active && s.buttons_pad != controller) return 0;
+    return 1;
+}
+#endif
+
+#ifndef GAMEPAD_CORE_DECLS_ONLY
 #ifndef GAMEPAD_CORE_H
 #define GAMEPAD_CORE_H
 #if TARGET_OS_OSX
@@ -75,8 +219,9 @@ static uint64_t settings_trigger(void) {
 }
 static uint16_t controllerMap[CONTROLLER_BUTTONS];
 static uint8_t controllerModes[CONTROLLER_BUTTONS];
-static __weak GCController *rawLeftController, *rawRightController;
+static __weak GCController *rawLeftController, *rawRightController, *rawButtonsController;
 static SwitchLeftFallback rawLeft, rawRight;
+static SwitchButtonsFallback rawButtons;
 /* The HID stick fallback's reach (gamepad_layout.h gamepad_hid_reach), X and Y of each stick, as the HID path scales a Switch
    Pro Controller's: its sticks stop at about 0.68-0.83 of the 12-bit range, so without it the fallback gave 64-79 % of a
    full push and Link walked where he should run (#2417). Reset with the fallback. */
@@ -127,10 +272,26 @@ void runtime_gamepad_switch_right(void *source, int x, int y) {
     switch_left_feed(&rawRight, x, y, runtime_now_ns());
     refresh_gamepads();
 }
-/* A controller that goes away takes its HID stick fallback with it (games/odyssey). */
+/* Switch Pro 0x30 raw button bits (fed by gamepad_feedback.m): fallback activates only after a sustained discrepancy
+   (HID non-zero while GameController stays zero) and drops back as soon as native buttons answer again. */
+void runtime_gamepad_switch_buttons(void *source, uint16_t raw) {
+    GCController *controller = (__bridge GCController *)source;
+    if (!controller) {
+        rawButtonsController = nil;
+        switch_buttons_reset(&rawButtons);
+        refresh_gamepads();
+        return;
+    }
+    if (rawButtonsController != controller) switch_buttons_reset(&rawButtons);
+    rawButtonsController = controller;
+    switch_buttons_feed(&rawButtons, raw, runtime_now_ns());
+    refresh_gamepads();
+}
+/* A controller that goes away takes its HID stick and button fallbacks with it (games/odyssey). */
 static void gamepad_forget_raw(GCController *controller) {
     if (rawLeftController == controller) { rawLeftController = nil; rawLeft = (SwitchLeftFallback){0}; memset(rawLeftReach, 0, sizeof rawLeftReach); }
     if (rawRightController == controller) { rawRightController = nil; rawRight = (SwitchLeftFallback){0}; memset(rawRightReach, 0, sizeof rawRightReach); }
+    if (rawButtonsController == controller) { rawButtonsController = nil; switch_buttons_reset(&rawButtons); }
 }
 
 static int32_t stick_axis(float value) {
@@ -684,4 +845,5 @@ int runtime_gamepad_settings_requested(void) {
     return requested;
 }
 int runtime_gamepad_game_input(void) { return !atomic_load(&textCapture); }   /* the bow thread (games/totk feedback_game.h) */
+#endif
 #endif

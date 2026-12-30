@@ -2136,9 +2136,18 @@ static PadSample combined_sample(const PadSample pads[3]) {
 
 static PadSample sample_controller(GCController *controller) {
     GCExtendedGamepad *pad = controller.extendedGamepad;
+    int byPos = face_by_position(controller);
+    uint64_t padPhysical = gamepad_buttons(pad, byPos);
+    int btnWasActive = rawButtons.active;
+    uint64_t rawBtnPhysical = 0;
+    if (controller == rawButtonsController &&
+        switch_buttons_get(&rawButtons, padPhysical, byPos, runtime_now_ns(), &rawBtnPhysical)) {
+        padPhysical |= rawBtnPhysical;
+        if (!btnWasActive) fprintf(stderr, "[totk-input] Switch buttons: native button events stopped; using live HID input\n");
+    }
     float lx = pad.leftThumbstick.xAxis.value, ly = pad.leftThumbstick.yAxis.value;
     float rx = pad.rightThumbstick.xAxis.value, ry = pad.rightThumbstick.yAxis.value;
-    PadSample s = {.native = {.connected = 1, .buttons = gamepad_buttons(pad, face_by_position(controller)),
+    PadSample s = {.native = {.connected = 1, .buttons = padPhysical,
         .lx = reach_axis(0, lx), .ly = reach_axis(1, ly), .rx = reach_axis(2, rx), .ry = reach_axis(3, ry)}};
     int wasActive = rawLeft.active;
     if (controller == rawLeftController && switch_left_get(&rawLeft, lx, ly, runtime_now_ns(), &lx, &ly)) {
@@ -4522,9 +4531,18 @@ static PadSample combined_sample(const PadSample pads[3]) {
 
 static PadSample sample_controller(GCController *controller) {
     GCExtendedGamepad *pad = controller.extendedGamepad;
+    int byPos = face_by_position(controller);
+    uint64_t padPhysical = gamepad_buttons(pad, byPos);
+    int btnWasActive = rawButtons.active;
+    uint64_t rawBtnPhysical = 0;
+    if (controller == rawButtonsController &&
+        switch_buttons_get(&rawButtons, padPhysical, byPos, runtime_now_ns(), &rawBtnPhysical)) {
+        padPhysical |= rawBtnPhysical;
+        if (!btnWasActive) fprintf(stderr, "[totk-input] Switch buttons: native button events stopped; using live HID input\n");
+    }
     float lx = pad.leftThumbstick.xAxis.value, ly = pad.leftThumbstick.yAxis.value;
     float rx = pad.rightThumbstick.xAxis.value, ry = pad.rightThumbstick.yAxis.value;
-    PadSample s = {.native = {.connected = 1, .buttons = gamepad_buttons(pad, face_by_position(controller)),
+    PadSample s = {.native = {.connected = 1, .buttons = padPhysical,
         .lx = reach_axis(0, lx), .ly = reach_axis(1, ly), .rx = reach_axis(2, rx), .ry = reach_axis(3, ry)}};
     int wasActive = rawLeft.active;
     if (controller == rawLeftController && switch_left_get(&rawLeft, lx, ly, runtime_now_ns(), &lx, &ly)) {
@@ -4563,7 +4581,15 @@ static void refresh_gamepads(void) {
     for (GCController *controller in GCController.controllers) {
         GCExtendedGamepad *pad = controller.extendedGamepad;
         if (!pad) continue;
-        uint64_t padPhysical = gamepad_buttons(pad, face_by_position(controller));
+        int byPos = face_by_position(controller);
+        uint64_t padPhysical = gamepad_buttons(pad, byPos);
+        int btnWasActive = rawButtons.active;
+        uint64_t rawBtnPhysical = 0;
+        if (controller == rawButtonsController &&
+            switch_buttons_get(&rawButtons, padPhysical, byPos, runtime_now_ns(), &rawBtnPhysical)) {
+            padPhysical |= rawBtnPhysical;
+            if (!btnWasActive) fprintf(stderr, "[totk-input] Switch buttons: native button events stopped; using live HID input\n");
+        }
         float lx = pad.leftThumbstick.xAxis.value, ly = pad.leftThumbstick.yAxis.value;
         float rx = pad.rightThumbstick.xAxis.value, ry = pad.rightThumbstick.yAxis.value;
         const float axes[] = {lx, ly, rx, ry};
