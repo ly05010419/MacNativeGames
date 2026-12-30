@@ -758,7 +758,8 @@ class TheNintendoSwitch2EditionsCheats(unittest.TestCase):
         self.assertLess(header.index('#elif defined(GAME_BOTW190)'), header.index('#define MNG_CHEATS_BID "CD57B23FA4BBAD65"'))
         self.assertLess(header.index('#elif defined(GAME_BOTW2)'), header.index('#define MNG_CHEATS_BID "417ADA05F4C747CD"'))
         for build, expected in (('botw190', [0x7b09e4, 0x7b09f8]), ('bw2', [0x428b84, 0x428b98])):
-            words = self.text(build).split(']')[-1].split()
+            body = next(s.split(']', 1)[1] for s in self.text(build).split('[')[1:] if s.startswith('MNG: Equipment Never Wears Out]'))
+            words = body.split()
             checks = [int(words[i + 1], 16) for i, w in enumerate(words) if w == '14050000']
             stores = [int(words[i + 1], 16) for i, w in enumerate(words) if w == '04000000']
             ends = [i for i, w in enumerate(words) if w == '20000000']
@@ -770,6 +771,53 @@ class TheNintendoSwitch2EditionsCheats(unittest.TestCase):
             self.assertLess(last_check, first_store, f'{build}: checks must all precede stores')
             self.assertEqual(len(ends), len(expected), build)
             self.assertTrue(all(e > first_store for e in ends), f'{build}: ends must close after all stores')
+
+    def test_breath_of_the_wild_ns2_lists_its_four_own_cheats(self):
+        """Breath of the Wild NS2 Edition's own set: equipment never wears out, then invincible including ice water,
+        infinite stamina and infinite arrows. Each write is behind its retail-word check, stays in bw2 main's text,
+        uses no code cave, and avoids every runtime patch site in bw2_runtime_sites.txt."""
+        text = self.text('bw2')
+        self.assertEqual(re.findall(r'^\[(.*)\]$', text, re.M), [
+            'MacNativeGames',
+            'MNG: Equipment Never Wears Out',
+            'MNG: Invincible (Including Ice Water)',
+            'MNG: Infinite Stamina',
+            'MNG: Infinite Arrows',
+        ])
+        want = {
+            'MNG: Invincible (Including Ice Water)': [
+                (0x96183c, 0xb9000013, 0xd503201f),
+                (0x95f3e8, 0xb90002b9, 0xd503201f),
+                (0x95f3c8, 0x97fb236b, 0xd503201f),
+            ],
+            'MNG: Infinite Stamina': [(0x961b20, 0xbd00a668, 0xd503201f)],
+            'MNG: Infinite Arrows': [(0xa3c544, 0x4b160128, 0x51000128)],
+        }
+        rt_sites = {int(l.strip(), 16) for l in (ROOT/'games/totk/scripts/bw2_runtime_sites.txt').read_text().splitlines()
+                    if l.strip() and not l.startswith('#')}
+        sections = {s.split(']', 1)[0]: s.split(']', 1)[1].split() for s in text.split('[')[1:]}
+        code_end = 0x16627f0   # bw2 main.elf .text end
+        for name, sites in want.items():
+            words = sections[name]
+            got = []
+            for i, w in enumerate(words):
+                if w != '04000000':
+                    continue
+                off, new, retail = int(words[i + 1], 16), int(words[i + 2], 16), int(words[i - 1], 16)
+                self.assertEqual(words[i - 3:i], ['14050000', words[i + 1], f'{retail:08X}'], name)
+                self.assertEqual(off % 4, 0, name)
+                self.assertLess(off + 4, code_end, f'{name}: write at {off:#x} outside main\'s code')
+                self.assertNotIn(off, rt_sites, f'{name}: write at {off:#x} collides with bw2_runtime_sites.txt')
+                self.assertNotEqual(new & 0x7c000000, 0x14000000, f'{name}: branch into a cave')
+                got.append((off, retail, new))
+            self.assertEqual(got, sites, name)
+            self.assertNotIn('08000000', words, name)
+        header = (ROOT/'games/totk/runtime/cheats_mng.h').read_text()
+        zh_table = header[header.index('mng_cheat_names_zh[] = {'):]
+        bw2_zh_start = zh_table.index('defined(GAME_BOTW2)')
+        bw2_zh = zh_table[bw2_zh_start:zh_table.index('#else', bw2_zh_start)]
+        for chinese in ('武器、弓和盾的耐久不减', '生命不减（含冰水）', '无限耐力', '箭矢不减'):
+            self.assertIn(chinese, bw2_zh)
 
     def test_the_runtime_page_and_record(self):
         make = (ROOT/'games/totk/Makefile').read_text()
