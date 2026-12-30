@@ -303,6 +303,19 @@ int main(int argc, char **argv) { @autoreleasepool {
     front_hdr_auto(4.0, "probe XDR"); front_hdr_draw_for(4.0, 2.5, "probe XDR");
     assert(front_hdr_choice() == HDR_CHOICE_ON && front_hdr_enabled() && front_hdr_native_enabled());
     assert(vi_hdr(&on, &fmt, &peak, NULL) == 0 && on == 1 && fmt == 1 && peak == 812 && ns2_hdr_output_active());
+
+    /* Mid-session toggle off or to BT.2446 without a new VI query: ns2_hdr_output_active() stays 1 (the game still
+       outputs 10-bit PQ), while front_hdr_enabled() / front_hdr_headroom() follow the new output setting. */
+    front_hdr_apply(HDR_CHOICE_OFF);
+    front_hdr_auto(4.0, "probe XDR"); front_hdr_draw_for(4.0, 2.5, "probe XDR");
+    assert(ns2_hdr_output_active() == 1);
+    assert(!front_hdr_enabled() && !front_hdr_native_enabled() && fabsf(front_hdr_headroom() - 1.0f) < 0.01f);
+    front_hdr_apply(HDR_CHOICE_AUTO);
+    front_hdr_auto(4.0, "probe XDR"); front_hdr_draw_for(4.0, 2.5, "probe XDR");
+    assert(ns2_hdr_output_active() == 1);
+    assert(front_hdr_enabled() && !front_hdr_native_enabled() && fabsf(front_hdr_headroom() - 2.5f) < 0.01f);
+    front_hdr_apply(HDR_CHOICE_ON);
+
     front_hdr_auto(1.0, "probe SDR"); front_hdr_draw_for(1.0, 1.0, "probe SDR");
     assert(!front_hdr_enabled() && !front_hdr_native_enabled());
     assert(vi_hdr(&on, &fmt, &peak, NULL) == 0 && on == 0 && fmt == 0 && peak == 0 && !ns2_hdr_output_active());

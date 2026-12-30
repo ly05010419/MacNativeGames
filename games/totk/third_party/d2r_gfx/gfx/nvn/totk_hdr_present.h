@@ -83,11 +83,29 @@ static NSString *totk_hdr_present_source(MTLPixelFormat format, BOOL hdrAvailabl
     source=[source stringByAppendingFormat:@"\nstruct HDRCrop{float4 rect;float4 edge;float headroom;float uiWhite;float highlightBoost;};\nfragment float4 fshdr(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant HDRCrop& c [[buffer(0)]]) {float3 v=present_fetch(t,s,in.uv*c.rect.zw+c.rect.xy,c.edge,0).rgb; float3 rgb=hdr_display_bound(v*c.uiWhite,c.headroom);return float4(%@,1);}",edr?@"rgb":@"hdr_encode(rgb)"];
 #if defined(GAME_TOTK2) && TARGET_OS_OSX
     source=[source stringByAppendingString:@"\nfragment float4 fssdrlinear(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant HDRCrop& c [[buffer(0)]]) { return float4(present_fetch(t,s,in.uv*c.rect.zw+c.rect.xy,c.edge,2).rgb,1); }\n"];
-    /* Nintendo Switch 2's native HDR swapchain is PQ BT.2020 RGB10A2. Decode it to the Mac EDR layer's extended-linear
-       sRGB, using the paper white the VI handler reports (203 nits), then constrain it to the display's live headroom. */
-    source=[source stringByAppendingString:@"\n"
+    /* Nintendo Switch 2's native HDR swapchain is PQ BT.2020 RGB10A2. Decode per tap into linear light before averaging
+       when downscaling, convert to the Mac EDR layer's extended-linear sRGB using the paper white VI reports (203 nits),
+       then constrain to the display's live headroom (or sRGB-encode for an SDR BGRA8 target). */
+    source=[source stringByAppendingFormat:@"\n"
       "float3 hdr_pq_decode(float3 u) { const float m1=0.1593017578125, m2=78.84375, c1=0.8359375, c2=18.8515625, c3=18.6875; float3 p=pow(max(u,0.0),float3(1.0/m2)); return pow(max(p-c1,0.0)/max(c2-c3*p,1e-6),float3(1.0/m1)); }\n"
-      "fragment float4 fspq(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant HDRCrop& c [[buffer(0)]]) { float3 pq=present_fetch(t,s,in.uv*c.rect.zw+c.rect.xy,c.edge,0).rgb; float3 nits=hdr_pq_decode(pq)*10000.0; float3 bt709=float3(dot(nits,float3(1.660491,-0.587642,-0.072850)),dot(nits,float3(-0.124550,1.132900,-0.008349)),dot(nits,float3(-0.018151,-0.100579,1.118730)))/203.0*max(c.uiWhite,0.25); float y=dot(bt709,float3(0.2126,0.7152,0.0722)); if(y>1.0) { float boosted=1.0+(y-1.0)*max(c.highlightBoost,0.5); bt709*=boosted/y; } return float4(hdr_display_bound(bt709,c.headroom),1); }\n"];
+      "float3 present_fetch_pq(texture2d<float> t, sampler s, float2 uv, float4 edge) {\n"
+      "    float2 size = float2(t.get_width(), t.get_height());\n"
+      "    float2 f = float2(abs(dfdx(uv.x)), abs(dfdy(uv.y))) * size;\n"
+      "    if (!PRESENT_BOX || (f.x <= 1.01 && f.y <= 1.01)) return hdr_pq_decode(t.sample(s, clamp(uv, edge.xy, edge.zw)).rgb);\n"
+      "    f = clamp(f, 1.0, 4.0);\n"
+      "    float2 p = uv * size, lo = max(p - f * 0.5, edge.xy * size - 0.5), hi = min(p + f * 0.5, edge.zw * size + 0.5);\n"
+      "    int2 i0 = int2(floor(lo)), i1 = int2(ceil(hi)) - 1;\n"
+      "    float3 sum = 0; float wsum = 0;\n"
+      "    for (int y = i0.y; y <= i1.y && y < i0.y + 6; y++) {\n"
+      "        float wy = min(hi.y, float(y + 1)) - max(lo.y, float(y));\n"
+      "        for (int x = i0.x; x <= i1.x && x < i0.x + 6; x++) {\n"
+      "            float w = (min(hi.x, float(x + 1)) - max(lo.x, float(x))) * wy;\n"
+      "            sum += hdr_pq_decode(t.read(uint2(x, y)).rgb) * w; wsum += w;\n"
+      "        }\n"
+      "    }\n"
+      "    return sum / max(wsum, 1e-6);\n"
+      "}\n"
+      "fragment float4 fspq(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant HDRCrop& c [[buffer(0)]]) { float3 nits=present_fetch_pq(t,s,in.uv*c.rect.zw+c.rect.xy,c.edge)*10000.0; float3 bt709=float3(dot(nits,float3(1.660491,-0.587642,-0.072850)),dot(nits,float3(-0.124550,1.132900,-0.008349)),dot(nits,float3(-0.018151,-0.100579,1.118730)))/203.0*max(c.uiWhite,0.25); float y=dot(bt709,float3(0.2126,0.7152,0.0722)); if(y>1.0) { float boosted=1.0+(y-1.0)*max(c.highlightBoost,0.5); bt709*=boosted/y; } float3 rgb=hdr_display_bound(bt709,c.headroom); return float4(%@,1); }\n", edr?@"rgb":@"hdr_encode(rgb)"];
     /* Native PQ is only used for a 10-bit RGB10A2 window queued after the game received an HDR VI answer. If the game
        keeps an 8-bit window, the presenter takes the BT.2446-A route (nxnative's fs_hdr_itm). */
     source=[source stringByAppendingString:@"\n"

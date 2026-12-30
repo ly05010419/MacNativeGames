@@ -24030,6 +24030,8 @@ static void hdr_capture_display_bound(float r, float g, float b, float headroom,
     out[1] = -0.042056955f * p[0] + 1.042056955f * p[1];
     out[2] = -0.019637555f * p[0] - 0.078636046f * p[1] + 1.098273601f * p[2];
 }
+static int present_vi_hdr_now(void);
+static int present_pq_source(MTLPixelFormat f, int vi_hdr);
 /* The window picture re-rendered offscreen by the legacy encoder: only for presents that draw no drawable
    (TOTK_PRESENT_SKIP measurement runs); a real present copies its drawable (present_now). */
 static void grab_present(void (^cb)(CGImageRef), id<MTLTexture> src, const int crop[4], CGSize sz) {
@@ -24039,7 +24041,7 @@ static void grab_present(void (^cb)(CGImageRef), id<MTLTexture> src, const int c
     d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead; d.storageMode = MTLStorageModePrivate;
     id<MTLTexture> out = w && h ? [g_dev newTextureWithDescriptor:d] : nil; id<MTLBuffer> buf = out ? [g_dev newBufferWithLength:row * h options:MTLResourceStorageModeShared] : nil;
     id<MTLCommandBuffer> cb2 = buf ? q_cb() : nil;
-    if (!cb2 || !present_encode(cb2, src, out, crop, 1, 0, 0)) { MLOG("【红】整窗截图：游戏画面离屏编码失败（%zux%zu）", w, h); cb(NULL); return; }
+    if (!cb2 || !present_encode(cb2, src, out, crop, 1, present_vi_hdr_now(), 0)) { MLOG("【红】整窗截图：游戏画面离屏编码失败（%zux%zu）", w, h); cb(NULL); return; }
     id<MTLBlitCommandEncoder> b = [cb2 blitCommandEncoder];
     [b copyFromTexture:out sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1) toBuffer:buf destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row * h];
     [b endEncoding];
@@ -24194,15 +24196,15 @@ static void shot_body(id<MTLTexture> src, const char *path, int screen, const in
         id<MTLTexture> out = [g_dev newTextureWithDescriptor:d];
         if (!out) { MLOG("【红】截图输出贴图建不出 %dx%d", out_w, out_h); return; }
         id<MTLCommandBuffer> cb = q_cb();
-        if (!present_encode(cb, src, out, crop, 0, 0, 0)) return;
+        if (!present_encode(cb, src, out, crop, 0, present_vi_hdr_now(), 0)) return;
         cb_commit(cb); cb_wait(cb);
         read = out;
     }
-    if (read.pixelFormat == MTLPixelFormatRG11B10Float || read.pixelFormat == MTLPixelFormatRGBA16Float) {   // HDR targets: drawn into BGRA8 as they are (no tone mapping)
+    if (read.pixelFormat == MTLPixelFormatRG11B10Float || read.pixelFormat == MTLPixelFormatRGBA16Float || present_pq_source(read.pixelFormat, present_vi_hdr_now())) {   // HDR targets: drawn into BGRA8 as SDR
         MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:read.width height:read.height mipmapped:NO];
         d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead; d.storageMode = MTLStorageModePrivate;
         id<MTLTexture> out = [g_dev newTextureWithDescriptor:d]; id<MTLCommandBuffer> cb = out ? q_cb() : nil;
-        if (!out || !present_encode(cb, read, out, NULL, 0, 0, 0)) { MLOG("【红】截图：HDR 目标转换失败"); return; }
+        if (!out || !present_encode(cb, read, out, NULL, 0, present_vi_hdr_now(), 0)) { MLOG("【红】截图：HDR 目标转换失败"); return; }
         cb_commit(cb); cb_wait(cb); read = out;
     }
     if (read.pixelFormat != MTLPixelFormatRGBA8Unorm && read.pixelFormat != MTLPixelFormatRGBA8Unorm_sRGB &&
@@ -24577,7 +24579,7 @@ static float present_pq_highlight_boost(void) {
     if (front_hdr_parameters) { front_hdr_parameters(p); return fmaxf(p[TOTK_HDR_PQ_HIGHLIGHTS], 0.5f); }
     return 1.0f;
 }
-static int present_vi_hdr_now(void) { return ns2_hdr_output_active() && front_hdr_native_enabled && front_hdr_native_enabled(); }
+static int present_vi_hdr_now(void) { return ns2_hdr_output_active(); }
 static int present_edr_now(void) { return front_hdr_enabled && front_hdr_enabled(); }
 static int present_pq_source(MTLPixelFormat f, int vi_hdr) {
     int pq=f==MTLPixelFormatRGB10A2Unorm || f==MTLPixelFormatBGR10A2Unorm;
@@ -24809,10 +24811,10 @@ static int present_encode(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTex
     if (memcmp(meta, last_crop, sizeof meta)) { memcpy(last_crop, meta, sizeof meta);
         MLOG("出图裁切：原纹理 %lux%lu，有效 %lu,%lu %lux%lu → 目标 %lux%lu", (unsigned long)src.width, (unsigned long)src.height,
              (unsigned long)cx, (unsigned long)cy, (unsigned long)cw, (unsigned long)ch, (unsigned long)dst.width, (unsigned long)dst.height); }
-    BOOL pqSource=present_pq_source(src.pixelFormat,frame_vi_hdr) && dst.pixelFormat==MTLPixelFormatRGBA16Float;
+    BOOL pqSource=present_pq_source(src.pixelFormat,frame_vi_hdr);
     BOOL itmSource=present_itm_source(src.pixelFormat,frame_edr) && dst.pixelFormat==MTLPixelFormatRGBA16Float;
     BOOL sdrLinear=present_sdr8_source(src.pixelFormat) && !frame_edr && dst.pixelFormat==MTLPixelFormatRGBA16Float;
-    present_pipeline(dst.pixelFormat,dst.pixelFormat==MTLPixelFormatRGBA16Float && (src.pixelFormat==MTLPixelFormatRGBA16Float || pqSource || itmSource || sdrLinear));
+    present_pipeline(dst.pixelFormat,src.pixelFormat==MTLPixelFormatRGBA16Float || pqSource || itmSource || sdrLinear);
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     // 保持游戏画面宽高比居中，余下留黑边（屏幕比例与游戏不同时不拉伸，如 iPhone 约 19.5:9 对游戏 16:9）；
     // 比例差 < 1%（全屏口径下游戏宽度取 8 的倍数带来的零头，如 1952x900 对 2868x1320 差 0.17%）直接铺满，不留几像素的边
@@ -24837,8 +24839,17 @@ static int present_encode(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTex
     uv[8]=1;uv[9]=1;uv[10]=1;uv[11]=0;
 #if TARGET_OS_OSX
     if(dst.pixelFormat==MTLPixelFormatRGBA16Float && front_hdr_headroom)uv[8]=front_hdr_headroom();
-    if(pqSource||itmSource)uv[9]=present_pq_game_white();else{uv[8]=fminf(uv[8],t_hdr_present_peak);uv[9]=t_hdr_present_white;}
-    uv[10]=pqSource?present_pq_highlight_boost():1.0f;
+    if(pqSource){
+        BOOL pqEdr=frame_edr && dst.pixelFormat==MTLPixelFormatRGBA16Float;
+        uv[8]=pqEdr?uv[8]:1.0f;
+        uv[9]=pqEdr?present_pq_game_white():1.0f;
+        uv[10]=pqEdr?present_pq_highlight_boost():1.0f;
+    }else if(itmSource){
+        uv[9]=present_pq_game_white();
+    }else{
+        uv[8]=fminf(uv[8],t_hdr_present_peak);
+        uv[9]=t_hdr_present_white;
+    }
 #endif
     [en setFragmentBytes:uv length:sizeof uv atIndex:0];
     [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -24869,10 +24880,10 @@ static int present_encode_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MT
         cx = crop[0]; cy = crop[1]; cw = crop[2]; ch = crop[3];
     }
     if (crop) { atomic_store(&g_pic_big, cw >= 5120 && ch >= 2880 ? 3 : cw >= 3840 && ch >= 2160 ? 2 : cw > 1920 || ch > 1080); atomic_store(&g_out_w, (uint32_t)cw); atomic_store(&g_out_h, (uint32_t)ch); }   // a game frame (interpolated frames come without the crop)
-    BOOL pqSource=present_pq_source(src.pixelFormat,frame_vi_hdr) && dst.pixelFormat==MTLPixelFormatRGBA16Float;
+    BOOL pqSource=present_pq_source(src.pixelFormat,frame_vi_hdr);
     BOOL itmSource=present_itm_source(src.pixelFormat,frame_edr) && dst.pixelFormat==MTLPixelFormatRGBA16Float;
     BOOL sdrLinear=present_sdr8_source(src.pixelFormat) && !frame_edr && dst.pixelFormat==MTLPixelFormatRGBA16Float;
-    present_pipeline(dst.pixelFormat,dst.pixelFormat==MTLPixelFormatRGBA16Float && (src.pixelFormat==MTLPixelFormatRGBA16Float || pqSource || itmSource || sdrLinear));
+    present_pipeline(dst.pixelFormat,src.pixelFormat==MTLPixelFormatRGBA16Float || pqSource || itmSource || sdrLinear);
     double dw = dst.width, dh = dst.height;
     MTLViewport vp = present_viewport(dw, dh, cw, ch);
     int full = vp.originX == 0 && vp.originY == 0 && vp.width == dw && vp.height == dh;
@@ -24897,8 +24908,17 @@ static int present_encode_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MT
     uv[8]=1;uv[9]=1;uv[10]=1;uv[11]=0;
 #if TARGET_OS_OSX
     if(dst.pixelFormat==MTLPixelFormatRGBA16Float && front_hdr_headroom)uv[8]=front_hdr_headroom();
-    if(pqSource||itmSource)uv[9]=present_pq_game_white();else{uv[8]=fminf(uv[8],t_hdr_present_peak);uv[9]=t_hdr_present_white;}
-    uv[10]=pqSource?present_pq_highlight_boost():1.0f;
+    if(pqSource){
+        BOOL pqEdr=frame_edr && dst.pixelFormat==MTLPixelFormatRGBA16Float;
+        uv[8]=pqEdr?uv[8]:1.0f;
+        uv[9]=pqEdr?present_pq_game_white():1.0f;
+        uv[10]=pqEdr?present_pq_highlight_boost():1.0f;
+    }else if(itmSource){
+        uv[9]=present_pq_game_white();
+    }else{
+        uv[8]=fminf(uv[8],t_hdr_present_peak);
+        uv[9]=t_hdr_present_white;
+    }
 #endif
     [args setAddress:g_present_uv[uv_i].gpuAddress atIndex:0];
     [en setArgumentTable:args atStages:MTLRenderStageFragment];
@@ -25173,7 +25193,7 @@ static uint64_t g_pring_n, g_pring_full;
    with no new picture shows the last one again, so macOS gets a picture at every refresh, as with 60+60. Given one at every
    second refresh it shows them for 12.5 and 20.8 ms in turn, for tens of seconds at a time (2026-12-27). Each picture then
    stays up for two refreshes whatever paced the game (the hold below): one handed over next to a refresh went up one early. */
-static int g_pring_last = -1, g_repeat_run; static uint64_t g_pring_last_tk, g_repeat_n; static double g_pring_last_period; static int g_pring_last_crop[4]; static int g_pring_last_vi_hdr, g_pring_last_edr;   // g_pq_mu
+static int g_pring_last = -1, g_repeat_run; static uint64_t g_pring_last_tk, g_repeat_n; static double g_pring_last_period; static int g_pring_last_crop[4]; static int g_pring_last_vi_hdr, g_pring_last_edr, g_pring_last_hdr;   // g_pq_mu
 #define REPEAT_MAX_S 0.05   // in a row; a game that stopped presenting is left alone
 static nvn_give_back g_give_back; static uint64_t g_give_back_n;   // g_pq_mu
 __attribute__((weak)) int front_display_variable(void) { return 0; }   // runtime/frontend.m: the window's display can vary its refresh
@@ -25427,7 +25447,7 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
 
     CAMetalLayer *layer = (__bridge CAMetalLayer *)front_metal_layer();
     if (!layer) return 0;
-    BOOL tk2HdrFrame=NO;
+    BOOL pqFrame=NO, tk2HdrFrame=NO;
 #if TARGET_OS_OSX
     if(totk_hdr_available() && front_hdr_present_mode){
         /* The layer follows the HDR setting, not each frame: a frame with no HDR picture (the game paused behind the ability
@@ -25442,7 +25462,8 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
 #endif
         if(layer.pixelFormat!=want){mtl_finish_gpu();front_hdr_present_mode(hdrLayer);}
         /* the peak the HDR copy clamps to (present_encode's uv[8]): the frontend tags the canvas with no less (macOS 26) */
-        tk2HdrFrame=present_pq_source(src.pixelFormat,frame_vi_hdr) || present_itm_source(src.pixelFormat,frame_edr);
+        pqFrame=present_pq_source(src.pixelFormat,frame_vi_hdr);
+        tk2HdrFrame=(pqFrame && frame_edr) || present_itm_source(src.pixelFormat,frame_edr);
         if((hdrFrame || tk2HdrFrame) && front_hdr_present_headroom){
             float drawn=front_hdr_headroom?front_hdr_headroom():1;
             front_hdr_present_headroom(hdrFrame?fminf(drawn,t_hdr_present_peak):drawn);
@@ -25459,7 +25480,7 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
 #if TARGET_OS_OSX
     if (!layer.displaySyncEnabled) layer.displaySyncEnabled = YES;   // 窗口模式按显示器垂直同步，防撕裂 | Windowed mode follows the display's vsync to prevent tearing
 #endif
-    present_pipeline(supplied ? supplied.texture.pixelFormat : layer.pixelFormat,hdrFrame || tk2HdrFrame);   // 和原路径一样，首帧编管线在取drawable之前 | Same as the original path: the first frame compiles the pipeline before taking the drawable; a supplied drawable's own format (it may lag an HDR switch)
+    present_pipeline(supplied ? supplied.texture.pixelFormat : layer.pixelFormat,hdrFrame || pqFrame || tk2HdrFrame);   // 和原路径一样，首帧编管线在取drawable之前 | Same as the original path: the first frame compiles the pipeline before taking the drawable; a supplied drawable's own format (it may lag an HDR switch)
     window_shot_tick(g_present_n);
     /* TOTK: whole-window shots (wshot, TOTK_WINDOW_SHOT) copy the drawable itself after the present has drawn into it: what
        the screen shows, MetalFX output upscale and boxes included (grab_present re-renders only for TOTK_PRESENT_SKIP). */
@@ -25780,7 +25801,7 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
 // Swapchain texture return: before AcquireTexture gets a texture it waits for the ticket of that texture's previous present to be processed (mtl_present_wait), after which the commands the game draws into it
 // are necessarily ordered after that blit on the GPU queue.
 #define PQ 8
-typedef struct { tex_t t; double period; uint64_t frame; int crop[4]; double t_in; int interp, interp_shown; double interp_ts; int ring; unsigned paced; int vi_hdr, edr; } pq_item;   // paced: display ticks the frame was paced on (mtl_link_paced_ticks; 0 = not by the link)   // interp (TOTK_MFX): output slot of the frame shown before this one, or -1; interp_ts: the refresh it was shown at   // t_in：游戏把这一帧交进出图队列的时刻（CACurrentMediaTime） | t_in: the time the game handed this frame into the present queue (CACurrentMediaTime)
+typedef struct { tex_t t; double period; uint64_t frame; int crop[4]; double t_in; int interp, interp_shown; double interp_ts; int ring; unsigned paced; int vi_hdr, edr, hdr_frame; } pq_item;   // paced: display ticks the frame was paced on (mtl_link_paced_ticks; 0 = not by the link)   // interp (TOTK_MFX): output slot of the frame shown before this one, or -1; interp_ts: the refresh it was shown at   // t_in：游戏把这一帧交进出图队列的时刻（CACurrentMediaTime） | t_in: the time the game handed this frame into the present queue (CACurrentMediaTime)
 static pq_item g_pq[PQ];
 static uint64_t g_pq_in;
 static int present_now(const tex_t *, double, uint64_t, uint64_t, const int[4], id<CAMetalDrawable>, double, int, int, int);
@@ -25812,13 +25833,13 @@ __attribute__((weak)) int runtime_front_window_visible(void) { return -1; }   //
 static const char *window_seen(void) { int v = runtime_front_window_visible(); return v > 0 ? "窗口可见" : v == 0 ? "窗口被挡住或在别的桌面：这段的出图与上屏数据无效" : "窗口可见性未知"; }
 __attribute__((weak)) int dm_focus_now(void) { return 1; }   // 宿主 hle_oe.c 提供强定义；图形单测不链宿主时视为一直激活 | The host's hle_oe.c provides the strong definition; when graphics unit tests do not link the host it is treated as always active
 __attribute__((weak)) uint64_t dm_focus_in_since(void) { return 0; }
-static int repeat_fits(double period) {   // the refreshes a picture is up for, without generated pictures (they fill the refresh); 0: no repeats
-    if (!present_repeat_on() || mfx_enabled() || hdr_on() || nogpu()) return 0;
+static int repeat_fits(double period, int hdr_frame) {   // the refreshes a picture is up for, without generated pictures (they fill the refresh); 0: no repeats
+    if (!present_repeat_on() || mfx_enabled() || hdr_frame || nogpu()) return 0;
     return nvn_repeat_ticks(mtl_link_hz(), front_display_variable(), period);
 }
 static void present_again(id<CAMetalDrawable> dr) {   // display-link thread, g_pq_mu held on entry, released here
-    int ring = g_pring_last, vi_hdr = g_pring_last_vi_hdr, edr = g_pring_last_edr; uint64_t ticket = g_pring_last_tk; int saved[4], own[4]; memcpy(saved, g_pring_last_crop, sizeof saved);
-    if (ring < 0 || g_repeat_run >= REPEAT_MAX_S * mtl_link_hz() || !repeat_fits(g_pring_last_period)) { pthread_mutex_unlock(&g_pq_mu); return; }
+    int ring = g_pring_last, vi_hdr = g_pring_last_vi_hdr, edr = g_pring_last_edr, hdr_frame = g_pring_last_hdr; uint64_t ticket = g_pring_last_tk; int saved[4], own[4]; memcpy(saved, g_pring_last_crop, sizeof saved);
+    if (ring < 0 || g_repeat_run >= REPEAT_MAX_S * mtl_link_hz() || !repeat_fits(g_pring_last_period, hdr_frame)) { pthread_mutex_unlock(&g_pq_mu); return; }
     int alloc_i = (int)((ticket * 2 + 2 + (uint64_t)g_repeat_run) % 3);
     g_repeat_run++; g_repeat_n++; g_pring_busy[ring]++;
     while (g_present_alloc_busy[alloc_i]) pthread_cond_wait(&g_pq_cv, &g_pq_mu);
@@ -25880,10 +25901,10 @@ static void present_again(id<CAMetalDrawable> dr) {   // display-link thread, g_
         int hz = mtl_link_hz(); double tick = 1.0 / (hz > 0 ? hz : 60); pq_item *b = &g_pq[(ticket + PQ - 2) % PQ];
         if (nvn_pair_owed_own_clock(ip->period, tick) && nvn_pair_owed(ticket, g_pq_read, b->interp >= 0 && b->interp_shown, b->interp_ts, b->period, tick, tts)) { ip = b; ticket--; interp = -1; }
     }
-    if ((interp >= 0 || ip->interp < 0) && (ip->paced >= 2 || (interp < 0 && repeat_fits(ip->period))) && tts > 0 && hold_on()) {
+    if ((interp >= 0 || ip->interp < 0) && (ip->paced >= 2 || (interp < 0 && repeat_fits(ip->period, ip->hdr_frame))) && tts > 0 && hold_on()) {
         int hz = mtl_link_hz(); double tick = 1.0 / (hz > 0 ? hz : 60);
         uint64_t g = g_hold.game_ticket; pres_ent pe = g_pres[g % PRING]; pdiag_ent de = g_pdiag[g % PRING];
-        int repeat = !ip->paced ? repeat_fits(ip->period) : 0, early = repeat && nvn_give_back_take(&g_give_back, tts, g_hold.game_tts, repeat, tick);
+        int repeat = !ip->paced ? repeat_fits(ip->period, ip->hdr_frame) : 0, early = repeat && nvn_give_back_take(&g_give_back, tts, g_hold.game_tts, repeat, tick);
         if (early) g_give_back_n++;
         if (!early && nvn_hold_applies(interp >= 0, ip->period, tick) && nvn_hold_skip(&g_hold, tts, ip->period, tick, !repeat && pe.n == g ? pe.t : 0, !repeat && de.n == g ? de.blit_end : 0)) {
             pq_item *b = &g_pq[(ticket + PQ - 2) % PQ];
@@ -25903,7 +25924,7 @@ static void present_again(id<CAMetalDrawable> dr) {   // display-link thread, g_
     if (interp < 0) g_pdiag[ticket % PRING] = (pdiag_ent){ticket, it.t_in, CACurrentMediaTime(), tts, 0, (int)(ticket - first)};   // the pacing record (@pq_* columns)
     g_pq_read = interp >= 0 ? ticket - 1 : ticket;
     int ring = interp < 0 ? it.ring : -1;
-    g_pring_last = ring; g_pring_last_tk = ticket; g_pring_last_period = it.period; g_repeat_run = 0; memcpy(g_pring_last_crop, it.crop, sizeof it.crop); g_pring_last_vi_hdr = it.vi_hdr; g_pring_last_edr = it.edr;
+    g_pring_last = ring; g_pring_last_tk = ticket; g_pring_last_period = it.period; g_repeat_run = 0; memcpy(g_pring_last_crop, it.crop, sizeof it.crop); g_pring_last_vi_hdr = it.vi_hdr; g_pring_last_edr = it.edr; g_pring_last_hdr = it.hdr_frame;
     if (ring >= 0) g_pring_busy[ring]++;   // in the section that moves the queue past its ticket: never free in between (a present of another size replaces the slot's texture)
     if (ticket > first) { g_link_dropped += ticket - first; for (uint64_t k = first; k < ticket; k++) g_pres[k % PRING] = (pres_ent){k, -1}; }   // 被合并丢弃的旧帧记「未上屏」，上屏统计如实算掉帧 | Old frames merged and dropped are recorded as "not presented", so the present statistics honestly count them as dropped frames
     if (ticket > 1 && g_pq_done < ticket - 1) g_pq_done = ticket - 1;
@@ -26265,7 +26286,9 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         atomic_fetch_add_explicit(&g_present_skipped, 1, memory_order_relaxed);
         return 0;
     }
-    pq_item *it = &g_pq[g_pq_in % PQ]; *it = (pq_item){*t, period, atomic_load(&g_cur_frame), {0}, CACurrentMediaTime(), islot, 0, 0, ring, atomic_load(&g_link_paced_ticks), present_vi_hdr_now(), present_edr_now()};
+    uint64_t cur_frame = atomic_load(&g_cur_frame);
+    int frame_hdr_swap = t && hdr_swap_texture(t->serial, cur_frame, NULL, NULL) != nil;
+    pq_item *it = &g_pq[g_pq_in % PQ]; *it = (pq_item){*t, period, cur_frame, {0}, CACurrentMediaTime(), islot, 0, 0, ring, atomic_load(&g_link_paced_ticks), present_vi_hdr_now(), present_edr_now(), frame_hdr_swap};
     if (crop) memcpy(it->crop, crop, sizeof it->crop);   // 当帧状态随票号入队，不在出图线程晚读可变window | The current frame's state is enqueued with the ticket number, rather than reading the mutable window late on the present thread
     uint64_t tk = ++g_pq_in;
     eye_note_present(t, crop);   // stereo replay: which textures the game presents, and the picture's rectangle
