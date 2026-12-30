@@ -252,7 +252,8 @@ class Page(unittest.TestCase):
         rows = branch(PANEL, 'static NSArray<TOTKSettingRow *> *settings_effect_rows(void) {', '\n}\n')
         self.assertNotIn('#ifndef TOTK_GAME_V143', rows)                 # no rows of its own that say "not in this version"
         self.assertIn('settings_text("抗锯齿方式","Anti-aliasing method"),@[settings_text("关","Off"),@"FXAA",@"SMAA"]', rows)
-        self.assertIn('#ifdef TOTK_GAME_V143   /* HDR: not on the NS2 Edition', rows)   # user 2026-12-11: HDR later
+        self.assertIn('#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)\n if(totk_hdr_available())settings_hdr_rows(rows);', rows)
+        self.assertNotIn('GAME_BOTW2', rows)
         self.assertIn('|| defined(GAME_TOTK2)\n#define SETTINGS_HAS_AA_ROWS 1', PANEL)
         self.assertIn('|| defined(GAME_TOTK2)\n#define SETTINGS_SSAO 1', PANEL)
         restore = branch(PANEL, 'static void settings_effects_restore(void) {\n char line[512];', '\n}\n')

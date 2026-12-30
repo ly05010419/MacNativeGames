@@ -127,7 +127,12 @@ int main(void) {{
         assert(hdr_shadow_format_probe(MTLPixelFormatRG11B10Float) == 1);
         assert(hdr_shadow_format_probe(MTLPixelFormatRGB10A2Unorm) == 1);
         assert(hdr_shadow_format_probe(MTLPixelFormatRGBA8Unorm_sRGB) == 0);
-#elif defined(GAME_TOTK2) || defined(GAME_BOTW160)
+#elif defined(GAME_TOTK2)
+        assert(totk_hdr_available() == 1);
+        assert(hdr_twin_kind(@BW2_HDR_COMPOSE_KEY "b7530f698e76_b") == 0);
+        assert(hdr_twin_kind(@BOTW_HDR_COMPOSE_KEY "b7530f698e76_b") == 0);
+        assert(hdr_shadow_format_probe(MTLPixelFormatRGB10A2Unorm) == 0);
+#elif defined(GAME_BOTW160)
         assert(totk_hdr_available() == 0);
         assert(hdr_shadow_format_probe(MTLPixelFormatRGB10A2Unorm) == 0);
 #endif
