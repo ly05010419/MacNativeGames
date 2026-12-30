@@ -24,7 +24,7 @@ static NSString *wtrainer_number(const wonder_cheat_t *c) { return c->is_float ?
     CGFloat W = frame.size.width, H = frame.size.height;
     self.controls = [NSMutableArray array]; self.values = [NSMutableDictionary dictionary]; self.switches = [NSMutableDictionary dictionary];
     int n = wonder_trainer_load();
-    self.state = [self text:n ? @"Trainer by Talixme (your file). The save is copied to user-data/save-before-cheats before the first cheat."
+    self.state = [self text:n ? @"Cheats by Talixme (TalNX2 trainer). The save is copied to user-data/save-before-cheats before the first cheat."
                               : @"No trainer file: put it at user-data/cheats/EC47E6F8846D2A7B.tnx and start the game again."
                        size:11 white:0.7 frame:NSMakeRect(18, H - 20, W - 36, 16) into:self];
     NSScrollView *scroll = [[TOTKPageScroll alloc] initWithFrame:NSMakeRect(0, 0, W, H - 24)];

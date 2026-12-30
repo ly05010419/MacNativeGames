@@ -23,6 +23,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "wonder_trainer.h"
+#include "wonder_trainer_builtin.h"
 
 #define TRAINER_FILE "user-data/cheats/EC47E6F8846D2A7B.tnx"
 enum { MAX_CHEATS = 64, MAX_SITES = 64, MAX_WORDS = 56, SLOT = 256, BLOCK = MAX_SITES * SLOT };
@@ -81,7 +82,8 @@ static int parse_site(char *text, int cave) {
 int wonder_trainer_load(void) {
     if (loaded) return ncheats;
     loaded = 1;
-    FILE *f = fopen(TRAINER_FILE, "r");
+    FILE *f = fopen(TRAINER_FILE, "r");   /* the player's own file, else the built-in table */
+    if (!f) f = fmemopen((void *)wonder_trainer_builtin, sizeof wonder_trainer_builtin - 1, "r");
     if (!f) return 0;
     static char line[2048];
     wonder_cheat_t *c = NULL;
@@ -106,7 +108,7 @@ int wonder_trainer_load(void) {
         else if (!strncmp(line, "cave=", 5)) { if (!parse_site(line + 5, 1)) c->refused = 1; }
     }
     fclose(f);
-    fprintf(stderr, "[trainer] %d cheats, %d places read from %s\n", ncheats, nsites, TRAINER_FILE);
+    fprintf(stderr, "[trainer] %d cheats, %d places read from %s\n", ncheats, nsites, access(TRAINER_FILE, R_OK) ? "the built-in table" : TRAINER_FILE);
     return ncheats;
 }
 
