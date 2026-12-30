@@ -26,6 +26,20 @@ The Legend of Zelda: Ocarina of Time for Nintendo Switch 2 (title `0400486024DEC
 
 See [mods and save editing](docs/mods.md) for Switch 2 RomFS compatibility, controller prompt packs, and offline save editing on the Mac.
 
+## Cheats (Mac)
+
+The in-game **Cheats** page supports player-provided Atmosphère `.txt` files for update 131072. Its full main build ID is `E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348`; Atmosphère filenames use the first 16 characters, so the file must be named `E0F3CCFAF50065AE.txt`.
+
+Pass the file to `build_app.py --cheats` to install it in `~/Library/Application Support/MacNativeGames/OcarinaOfTime/cheats/` while building:
+
+```sh
+python3.14 build_app.py "<Ocarina of Time .nup or dump folder>" \
+  --cheats "/path/to/E0F3CCFAF50065AE.txt" \
+  -o "/Applications/Ocarina of Time.app"
+```
+
+You can pass a folder instead; the builder selects the file matching this build ID. To add or reload a file later, open the Cheats page with **1**, choose **Open folder**, then **Read again**. Ocarina of Time has no built-in cheat download source, and TalNX2 `.tnx` trainers are not supported. The runtime rejects code-cheat writes that overlap bytes changed by the app's rewrite, as well as unsupported instructions and conflicting writes. See [cheat controls](../../docs/controls.md).
+
 ## Settings
 
 Key **1** opens the settings panel. The first page:
