@@ -135,6 +135,8 @@ probe-mng-cheats:
 	build/tests/mng_cheats_probe_tk2
 	xcrun clang -arch arm64 -std=c11 -O1 -g -Wall -Wextra -Werror -DGAME_BOTW190=1 -Iruntime tests/cheats/botw190_durability_probe.c runtime/cheat_vm.c -o build/tests/botw190_durability_probe
 	build/tests/botw190_durability_probe
+	xcrun clang -arch arm64 -std=c11 -O1 -g -Wall -Wextra -Werror -DGAME_BOTW2=1 -Iruntime tests/cheats/botw190_durability_probe.c runtime/cheat_vm.c -o build/tests/botw2_durability_probe
+	build/tests/botw2_durability_probe
 
 # The game binary and its launcher run on macOS 26 whatever SDK builds them: with no minimum, clang and ld take the
 # SDK's version (Launcher 1.1.5, made on macOS 27, carried runtimes of minos 27.2 that macOS 26 refused, #2395). Set only on
@@ -583,15 +585,15 @@ build/game-data/tk2/nro.txt: build/game-data/tk2/runtime-tables.bin
 	@test -f $@ || "$(PY)" scripts/prepare_runtime.py --version tk2
 # ---- Switch 2: Breath of the Wild, Nintendo Switch 2 Edition 1.9.0 (docs/ns2-port.md) ----
 # As the targets above, with GAME_BOTW2 (graphics objects in build/gfx-bw2). Its upgrade pack and the DLC are add-on content
-# volumes (aoc_romfs.c), and its main loads the same kind of NRO, from the upgrade pack. No cheat engine: it has no cheats yet.
+# volumes (aoc_romfs.c), and its main loads the same kind of NRO, from the upgrade pack. Links the cheat engine for its own built-in durability cheat (cheats_mng.h).
 GFX_OBJECTS_BW2 := $(addprefix build/gfx-bw2/,$(addsuffix .o,$(GFX_SRC)))
 build/gfx-bw2/%.o: % $(GFX_HEADERS) Makefile
 	@mkdir -p "$(dir $@)"
 	xcrun clang $(GAME_DEFINE) $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -DGAME_BOTW2=1 -DGAME_NS2=1 -c "$<" -o "$@"
 .PHONY: runtime-bw2 binary-bw2
 build/totk-native-bw2: export MACOSX_DEPLOYMENT_TARGET := 26.0
-build/totk-native-bw2: $(wildcard runtime/*.[ch] runtime/*.m runtime/*.S) $(GFX_OBJECTS_BW2) Makefile runtime/game_info.plist app/launcher.m runtime/cloud_save.m
-	xcrun clang $(GAME_DEFINE) -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include -DGAME_BOTW2=1 -DGAME_NS2=1 -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include $(RUNTIME_SRC) runtime/game_patches_ns2.c runtime/ns2_host.c runtime/ns2_codec.c runtime/ns2_audio_out.c runtime/ns2_opus_ms.c runtime/offline_host.c runtime/aoc_romfs.c runtime/ro_host.c runtime/lazy_bind.S app/launcher.m $(SWITCH2_PRO) $(GFX_OBJECTS_BW2) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation -framework AudioToolbox -framework GameController -framework CoreHaptics -framework CoreAudio -framework IOKit -framework IOSurface -o "$@"
+build/totk-native-bw2: $(wildcard runtime/*.[ch] runtime/*.m runtime/*.S) runtime/bw2_pchtxt_sites.h $(GFX_OBJECTS_BW2) Makefile runtime/game_info.plist app/launcher.m runtime/cloud_save.m
+	xcrun clang $(GAME_DEFINE) -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include -DGAME_BOTW2=1 -DGAME_NS2=1 -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include $(RUNTIME_SRC) runtime/cheats.c runtime/cheat_vm.c runtime/game_patches_ns2.c runtime/ns2_host.c runtime/ns2_codec.c runtime/ns2_audio_out.c runtime/ns2_opus_ms.c runtime/offline_host.c runtime/aoc_romfs.c runtime/ro_host.c runtime/lazy_bind.S app/launcher.m $(SWITCH2_PRO) $(GFX_OBJECTS_BW2) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation -framework AudioToolbox -framework GameController -framework CoreHaptics -framework CoreAudio -framework IOKit -framework IOSurface -o "$@"
 runtime-bw2 binary-bw2: SHADER_LIST ?= ../botw2/assets/shader_list.tsv
 binary-bw2: build/totk-native-bw2 build/pso_manifest.tsv build/pso_title.tsv
 runtime-bw2: binary-bw2 game-data-bw2
@@ -645,6 +647,8 @@ probe-playtime:
 runtime/botw_pchtxt_sites.h: scripts/emit_botw_pchtxt_sites.py scripts/patch_sites.py runtime/game_patches_botw.c runtime/game_version.h runtime/botw_shadow_res.h runtime/botw_fov.h runtime/botw_stereo.h runtime/botw_vr_camera.h runtime/botw_vr_projection.h runtime/botw_vr_ui_profile.h
 	"$(PY)" scripts/emit_botw_pchtxt_sites.py --out "$@"
 build/totk-native-botw160 build/totk-native-botw190: runtime/botw_pchtxt_sites.h
+runtime/bw2_pchtxt_sites.h: scripts/emit_botw_pchtxt_sites.py scripts/patch_sites.py scripts/bw2_runtime_sites.txt
+	"$(PY)" scripts/emit_botw_pchtxt_sites.py --version bw2 --out "$@"
 
 # The TotK adapter has per-game VR metadata and fixed stream/render controls.
 build/gfx-v143/zeldaVR/gfx/totk_vr.m.o: zeldaVR/gfx/totk_vr.m $(GFX_HEADERS) Makefile

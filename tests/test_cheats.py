@@ -83,28 +83,30 @@ class TheTwoZeldaGames(unittest.TestCase):
     def test_the_download_names_the_build(self):
         """One source per binary: the build id once, every other % doubled; Breath of the Wild's name the binary's version."""
         sources = re.findall(r'#define SETTINGS_CHEATS_SOURCE "([^"]+)"', game_text(self.GAME))
-        self.assertEqual(len(sources), 4)                              # Tears of the Kingdom, BotW 1.9.0, BotW 1.6.0, the NS2 Edition
+        self.assertEqual(len(sources), 5)                              # Tears of the Kingdom, BotW 1.9.0, BotW 1.6.0, TotK NS2, BotW NS2
         for source in sources:
             self.assertEqual(source.count('%s'), 1)
             self.assertEqual(len(re.findall(r'%(?!%|s)', source.replace('%%', ''))), 0)
         self.assertIn('v1.9.0_', sources[1])
         self.assertIn('v1.6.0_', sources[2])
-        self.assertEqual(sources[3], sources[0])   # the NS2 Edition asks the same collection for its own build
+        self.assertEqual(sources[3], sources[0])   # the TotK NS2 Edition asks the same collection for its own build
+        self.assertEqual(sources[4], sources[1])   # the BotW NS2 Edition asks the same collection as 1.9.0 for its own build
 
     def test_built_into_the_zelda_binaries_only(self):
         lines = [l for l in game_text(MAKEFILE).splitlines() if l.startswith('\txcrun clang') and '$(RUNTIME_SRC)' in l]
         with_cheats = [l for l in lines if 'runtime/cheats.c runtime/cheat_vm.c' in l]
         self.assertEqual(len(lines), 10)                               # every program of games/totk/Makefile
         self.assertRegex(game_text(MAKEFILE), r'(?m)^SOME_PROGRAMS := .*\bcheats\.c cheat_vm\.c\b')   # not in $(RUNTIME_SRC): only where named
-        self.assertEqual(len(with_cheats), 6)                          # 1.0.0 / 1.2.1 / 1.4.3, BotW 1.6.0 / 1.9.0, the NS2 Edition
+        self.assertEqual(len(with_cheats), 7)                          # 1.0.0 / 1.2.1 / 1.4.3, BotW 1.6.0 / 1.9.0, TotK NS2, BotW NS2
         self.assertEqual(sum('GAME_BOTW=1' in l for l in with_cheats), 2)
         ns2 = [l for l in with_cheats if 'GAME_NS2' in l]
-        self.assertEqual(len(ns2), 1)                                  # of the Switch 2 games only the Edition (no Bananza, Pokopia)
-        self.assertIn('-DGAME_TOTK2=1', ns2[0])
+        self.assertEqual(len(ns2), 2)                                  # of the Switch 2 games only the two Zelda Editions (no Bananza, Pokopia, Splatoon)
+        self.assertTrue(any('-DGAME_TOTK2=1' in l for l in ns2))
+        self.assertTrue(any('-DGAME_BOTW2=1' in l for l in ns2))
 
     def test_the_rewrite_record_for_both(self):
         build = game_text((ROOT/'build_app.py'))
-        self.assertIn("if game not in ('totk', 'botw', 'tk2'):", build[build.index('def write_rewritten_words('):])
+        self.assertIn("if game not in ('totk', 'botw', 'tk2', 'bw2'):", build[build.index('def write_rewritten_words('):])
 
     def test_no_pop_up_menu_on_the_pages(self):
         """A pop-up menu runs its own loop on the main thread: the window's close waited for a mouse pick (2026-12-05,
@@ -131,7 +133,7 @@ class TheEngine(unittest.TestCase):
         """An iPhone's code is a signed file's shared pages: no cheat may write it (loader.c)."""
         self.assertIn('#if !TARGET_OS_IPHONE', self.src.split('\n#include "runtime.h"')[0])
         loader = game_text((ROOT/'games/totk/runtime/loader.c'))
-        self.assertEqual(loader.count('#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE'), 2)
+        self.assertEqual(loader.count('#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE'), 2)
 
     def test_the_runtime_patches_are_seen_around_them(self):
         loader = game_text((ROOT/'games/totk/runtime/loader.c'))
@@ -167,7 +169,7 @@ class TheEngine(unittest.TestCase):
         shared = game_text((ROOT/'shared/runtime/input_file.h'))
         self.assertIn('sscanf(line, "cheat %u %u %n"', shared)
         call = shared[shared.index('sscanf(line, "cheat %u %u %n"'):]
-        self.assertLess(call.index('#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE'),
+        self.assertLess(call.index('#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE'),
                         call.index('runtime_cheats_set('))   # every other game: none
         self.assertNotIn('__attribute__((weak)) int runtime_cheats_set', shared)   # a definition here clashes with the probes' stubs
 
@@ -710,7 +712,8 @@ class TheAppsOwnCheats(unittest.TestCase):
         for build in ('277178B7DBA1B6D4', '6FC84352F8FF2990'):   # 1.4.3, then the NS2 Edition (GAME_TOTK2)
             self.assertIn(f'"build":"{build}","cheats":26,', out.stdout)
         self.assertIn('"probe":"botw190-durability","build":"CD57B23FA4BBAD65"', out.stdout)   # Breath of the Wild 1.9.0 (GAME_BOTW190)
-        self.assertEqual(out.stdout.count('"failures":0'), 3)
+        self.assertIn('"probe":"botw2-durability","build":"417ADA05F4C747CD"', out.stdout)     # Breath of the Wild NS2 Edition (GAME_BOTW2)
+        self.assertEqual(out.stdout.count('"failures":0'), 4)
 
 
 class TheNintendoSwitch2EditionsCheats(unittest.TestCase):
@@ -753,33 +756,239 @@ class TheNintendoSwitch2EditionsCheats(unittest.TestCase):
         wear of equipment in use is changed: the code every life shares (main+0xb952b8) also cuts tree trunks into wood."""
         header = (ROOT/'games/totk/runtime/cheats_mng.h').read_text()
         self.assertLess(header.index('#elif defined(GAME_BOTW190)'), header.index('#define MNG_CHEATS_BID "CD57B23FA4BBAD65"'))
-        words = self.text('botw190').split(']')[-1].split()
-        stores = [int(words[i + 1], 16) for i, w in enumerate(words) if w == '04000000']
-        self.assertEqual(stores, [0x7b09e4, 0x7b09f8])
-        for i, w in enumerate(words):
-            if w == '04000000':
-                self.assertEqual(words[i - 3:i - 1], ['14050000', words[i + 1]], f'code write at word {i} without its check')
+        self.assertLess(header.index('#elif defined(GAME_BOTW2)'), header.index('#define MNG_CHEATS_BID "417ADA05F4C747CD"'))
+        for build, expected in (('botw190', [0x7b09e4, 0x7b09f8]), ('bw2', [0x428b84, 0x428b98])):
+            body = next(s.split(']', 1)[1] for s in self.text(build).split('[')[1:] if s.startswith('MNG: Equipment Never Wears Out]'))
+            words = body.split()
+            checks = [int(words[i + 1], 16) for i, w in enumerate(words) if w == '14050000']
+            stores = [int(words[i + 1], 16) for i, w in enumerate(words) if w == '04000000']
+            ends = [i for i, w in enumerate(words) if w == '20000000']
+            self.assertEqual(checks, expected, build)
+            self.assertEqual(stores, expected, build)
+            # Atomic guard: every original-word check must precede every code write, closed by matching end blocks.
+            first_store = words.index('04000000')
+            last_check = max(i for i, w in enumerate(words) if w == '14050000')
+            self.assertLess(last_check, first_store, f'{build}: checks must all precede stores')
+            self.assertEqual(len(ends), len(expected), build)
+            self.assertTrue(all(e > first_store for e in ends), f'{build}: ends must close after all stores')
+
+    def test_breath_of_the_wild_ns2_lists_its_four_own_cheats(self):
+        """Breath of the Wild NS2 Edition's own set: equipment never wears out, then invincible including ice water,
+        infinite stamina and infinite arrows. Each write is behind its retail-word check, stays in bw2 main's text,
+        uses no code cave, and avoids every runtime patch site in bw2_runtime_sites.txt."""
+        text = self.text('bw2')
+        self.assertEqual(re.findall(r'^\[(.*)\]$', text, re.M), [
+            'MacNativeGames',
+            'MNG: Equipment Never Wears Out',
+            'MNG: Invincible (Including Ice Water)',
+            'MNG: Infinite Stamina',
+            'MNG: Infinite Arrows',
+        ])
+        want = {
+            'MNG: Invincible (Including Ice Water)': [
+                (0x96183c, 0xb9000013, 0xd503201f),
+                (0x95f3e8, 0xb90002b9, 0xd503201f),
+                (0x95f3c8, 0x97fb236b, 0xd503201f),
+            ],
+            'MNG: Infinite Stamina': [(0x961b20, 0xbd00a668, 0xd503201f)],
+            'MNG: Infinite Arrows': [(0xa3c544, 0x4b160128, 0x51000128)],
+        }
+        rt_sites = {int(l.strip(), 16) for l in (ROOT/'games/totk/scripts/bw2_runtime_sites.txt').read_text().splitlines()
+                    if l.strip() and not l.startswith('#')}
+        sections = {s.split(']', 1)[0]: s.split(']', 1)[1].split() for s in text.split('[')[1:]}
+        code_end = 0x16627f0   # bw2 main.elf .text end
+        for name, sites in want.items():
+            words = sections[name]
+            got = []
+            for i, w in enumerate(words):
+                if w != '04000000':
+                    continue
+                off, new, retail = int(words[i + 1], 16), int(words[i + 2], 16), int(words[i - 1], 16)
+                self.assertEqual(words[i - 3:i], ['14050000', words[i + 1], f'{retail:08X}'], name)
+                self.assertEqual(off % 4, 0, name)
+                self.assertLess(off + 4, code_end, f'{name}: write at {off:#x} outside main\'s code')
+                self.assertNotIn(off, rt_sites, f'{name}: write at {off:#x} collides with bw2_runtime_sites.txt')
+                self.assertNotEqual(new & 0x7c000000, 0x14000000, f'{name}: branch into a cave')
+                got.append((off, retail, new))
+            self.assertEqual(got, sites, name)
+            self.assertNotIn('08000000', words, name)
+        header = (ROOT/'games/totk/runtime/cheats_mng.h').read_text()
+        zh_table = header[header.index('mng_cheat_names_zh[] = {'):]
+        bw2_zh_start = zh_table.index('defined(GAME_BOTW2)')
+        bw2_zh = zh_table[bw2_zh_start:zh_table.index('#else', bw2_zh_start)]
+        for chinese in ('武器、弓和盾的耐久不减', '生命不减（含冰水）', '无限耐力', '箭矢不减'):
+            self.assertIn(chinese, bw2_zh)
 
     def test_the_runtime_page_and_record(self):
         make = (ROOT/'games/totk/Makefile').read_text()
-        link = next(l for l in make.splitlines() if '-DGAME_TOTK2=1 -DGAME_NS2=1 -Ibuild' in l and '$(RUNTIME_SRC)' in l)
-        self.assertIn('runtime/cheats.c runtime/cheat_vm.c', link)
+        for define in ('-DGAME_TOTK2=1 -DGAME_NS2=1 -Ibuild', '-DGAME_BOTW2=1 -DGAME_NS2=1 -Ibuild'):
+            link = next(l for l in make.splitlines() if define in l and '$(RUNTIME_SRC)' in l)
+            self.assertIn('runtime/cheats.c runtime/cheat_vm.c', link, define)
         settings = (ROOT/'games/totk/runtime/settings_game.h').read_text()
-        block = settings[settings.index('#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE'):]
-        block = block[:block.index('#endif')]
-        self.assertIn('#define SETTINGS_HAS_CHEATS 1', block)
-        self.assertIn('#define SETTINGS_CHEATS_SOURCE', block)
+        for guard_head in ('#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE', '#if defined(GAME_BOTW2) && !TARGET_OS_IPHONE'):
+            block = settings[settings.index(guard_head):]
+            block = block[:block.index('#endif')]
+            self.assertIn('#define SETTINGS_HAS_CHEATS 1', block, guard_head)
+            self.assertIn('#define SETTINGS_CHEATS_SOURCE', block, guard_head)
         import build_app
         self.assertEqual(build_app.carried_rewritten_words('tk2'), ROOT/'games/totk2/assets/rewritten-words/tk2.bin')
+        self.assertEqual(build_app.carried_rewritten_words('bw2'), ROOT/'games/botw2/assets/rewritten-words/bw2.bin')
         src = (ROOT/'build_app.py').read_text()
-        self.assertIn("if game not in ('totk', 'botw', 'tk2'):", src)
-        # the loader starts the engine (and the input file's "cheat" command reaches it) on the Edition too: a GAME_NS2 build
-        # leaves GAME_TOTK unset (run k2-cheats, 2026-12-12: linked but never started, no "[cheats]" line)
-        guard = '#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE'
+        self.assertIn("if game not in ('totk', 'botw', 'tk2', 'bw2'):", src)
+        # the loader starts the engine (and the input file's "cheat" command reaches it) on the Editions too: a GAME_NS2 build
+        # leaves GAME_TOTK and GAME_BOTW unset (run k2-cheats, 2026-12-12: linked but never started, no "[cheats]" line)
+        guard = '#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE'
         loader = (ROOT/'games/totk/runtime/loader.c').read_text()
         self.assertIn(guard + '\n /* cheats.c:', loader)
         self.assertIn(guard + '\n if(!strcmp(argv[2],"boot"))runtime_cheats_start();', loader)
         self.assertIn(guard + '\n            runtime_cheats_set(', (ROOT/'games/totk/runtime/input_file.h').read_text())
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'built with Xcode')
+    def test_bw2_packaging_and_classify_roundtrip(self):
+        """End-to-end bw2 packaging (build_app.write_main_build_id + write_rewritten_words) into real cheats.c
+        classify() and ro_write(): matching record accepts and applies durability patch; missing record (no retail main),
+        mismatched digest, and conflicting app-owned durability word all refuse writes with zero bytes modified."""
+        import hashlib, struct, tempfile
+        from unittest import mock
+        sys.path.insert(0, str(ROOT))
+        sys.path.insert(0, str(ROOT/'games/totk/scripts'))
+        import build_app
+        import rewritten_words
+
+        # Minimal uncompressed NSO whose text spans past bw2's durability site (0x428b80..0x428b9c).
+        text_size = 0x429000
+        ro_off = 0x429000
+        data_off = 0x42a000
+        image_size = 0x42b000
+        text = bytearray(b'\x1f\x20\x03\xd5' * (text_size // 4))
+        retail_words = (0xf94002a8, 0xaa0003e1, 0xaa1503e0, 0xf9403d08, 0xd63f0100, 0xf9400288, 0x2a0003f5)
+        for idx, word in enumerate(retail_words):
+            struct.pack_into('<I', text, 0x428b80 + idx * 4, word)
+        ro = bytearray(0x1000)
+        data = bytearray(0x1000)
+        hdr = bytearray(0x100)
+        hdr[0:4] = b'NSO0'
+        hdr[0x40:0x54] = bytes.fromhex('417ADA05F4C747CD9A2B408FF581A52600000000')
+        struct.pack_into('<III', hdr, 0x10, 0x100, 0, len(text))
+        struct.pack_into('<III', hdr, 0x20, 0x100 + len(text), ro_off, len(ro))
+        struct.pack_into('<III', hdr, 0x30, 0x100 + len(text) + len(ro), data_off, len(data))
+        struct.pack_into('<III', hdr, 0x60, len(text), len(ro), len(data))
+        retail_nso = bytes(hdr) + bytes(text) + bytes(ro) + bytes(data)
+
+        harness_src = r'''
+#include "cheats.c"
+#include <sys/mman.h>
+static uint32_t heap[16];
+void runtime_guest_regions(uint64_t base[3], uint64_t size[3]) {
+    for (int i = 0; i < 3; i++) base[i] = size[i] = 0;
+    base[0] = (uintptr_t)heap; size[0] = sizeof heap;
+}
+uint64_t mtl_world_frame(void) { return 0; }
+uint64_t dm_nvn_frame_count(void) { return 0; }
+uint64_t runtime_input_buttons(void) { return 0; }
+int runtime_fs_save_busy(void) { return 0; }
+
+int main(int argc, char **argv) {
+    if (argc != 4) return 2;
+    const char *work = argv[1], *digest = argv[2];
+    int expect_ok = atoi(argv[3]);
+    if (chdir(work) != 0) return 3;
+    char profile[1024];
+    snprintf(profile, sizeof profile, "%s/data/profile", work);
+    setenv("TOTK_PROFILE_DIR", profile, 1);
+
+    const uint64_t text_end = 0x429000, ro = 0x429000, data = 0x42a000, image = 0x42b000, total = 0x42c000;
+    uint8_t *mem = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    if (mem == MAP_FAILED) return 4;
+    const uint32_t retail[7] = {0xf94002a8u, 0xaa0003e1u, 0xaa1503e0u, 0xf9403d08u, 0xd63f0100u, 0xf9400288u, 0x2a0003f5u};
+    const uint32_t patched[7] = {0xf94002a8u, 0x910023e1u, 0xaa1503e0u, 0xf9403d08u, 0xd63f0100u, 0xf9400288u, 0x2a1f03f5u};
+    for (uint64_t off = 0; off < text_end; off += 4) { uint32_t nop = 0xd503201fu; memcpy(mem + off, &nop, 4); }
+    memcpy(mem + 0x428b80, retail, sizeof retail);
+    Module m = {.name = "main", .digest = digest, .file_size = total, .size = total, .text_end = text_end,
+                .ro_off = ro, .data_off = data, .patch_off = image, .key_off = image, .base = mem};
+    runtime_cheats_snapshot(&m);
+    runtime_cheats_patched(&m);
+    runtime_cheats_start();
+    if (runtime_cheats_count() < 2) return 5;
+    int st = runtime_cheats_set(1, 1);
+    pthread_mutex_lock(&mu);
+    run_all();
+    pthread_mutex_unlock(&mu);
+    char prob[PROBLEM] = "";
+    runtime_cheats_problem(1, prob, sizeof prob);
+    if (expect_ok) {
+        if (!runtime_cheats_code_ok() || (st & CHEAT_REFUSED) || !(st & CHEAT_ON) || prob[0]) return 10;
+        if (memcmp(mem + 0x428b80, patched, sizeof patched) != 0) return 11;
+    } else {
+        if (!(st & CHEAT_REFUSED) || (st & CHEAT_ON) || !prob[0]) return 12;
+        if (memcmp(mem + 0x428b80, retail, sizeof retail) != 0) return 13;
+    }
+    printf("ok:%d:%d:%s\n", runtime_cheats_code_ok(), (st & CHEAT_REFUSED) != 0, prob);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            c_path = d/'bw2_classify_harness.c'
+            exe = d/'bw2_classify_harness'
+            c_path.write_text(harness_src)
+            build = subprocess.run(
+                ['xcrun', 'clang', '-DGAME_TOTK_RT=1', '-DGAME_BOTW2=1', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
+                 '-I', str(ROOT/'games/totk/runtime'), str(c_path), str(ROOT/'games/totk/runtime/cheat_vm.c'), '-o', str(exe)],
+                capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+
+            def run_case(name, patched_bytes, with_retail=True, override_record=None):
+                work = d/name
+                res = work
+                (res/'rewritten/bw2').mkdir(parents=True)
+                (res/'data/profile').mkdir(parents=True)
+                (res/'data/cheats').mkdir(parents=True)
+                (res/'rewritten/bw2/main.patched.bin').write_bytes(patched_bytes)
+                retail_path = work/'retail/main'
+                if with_retail:
+                    retail_path.parent.mkdir(parents=True)
+                    retail_path.write_bytes(retail_nso)
+                build_app.write_main_build_id(retail_path if with_retail else d/'missing_nso', res/'extracted/bw2/exefs/main.build-id')
+                if not with_retail:
+                    (res/'extracted/bw2/exefs').mkdir(parents=True, exist_ok=True)
+                    (res/'extracted/bw2/exefs/main.build-id').write_text('417ADA05F4C747CD9A2B408FF581A52600000000\n')
+                with mock.patch.object(build_app, 'say'):
+                    build_app.write_rewritten_words(retail_path, res, 'bw2', 'bw2', sys.executable, work/'logs')
+                rec_path = res/'extracted/bw2/exefs/main.rewritten-words'
+                if override_record is not None:
+                    rec_path.parent.mkdir(parents=True, exist_ok=True)
+                    rec_path.write_bytes(override_record)
+                digest = hashlib.sha256(patched_bytes).hexdigest()
+                return work, rec_path, digest
+
+            # 1. Full build with retail main (unrelated word at 0x10 rewritten) -> accepted & patched.
+            patched_ok = bytearray(text) + bytearray(ro) + bytearray(data) + bytearray(0x100)
+            struct.pack_into('<I', patched_ok, 0x10, 0x14000040)
+            work, rec, digest = run_case('matching', bytes(patched_ok), with_retail=True)
+            self.assertTrue(rec.is_file())
+            self.assertEqual(rewritten_words.decode(rec.read_bytes()), (digest, [0x10]))
+            run = subprocess.run([str(exe), str(work), digest, '1'], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+            # 2. No-retail-main update path (missing carried record) -> no record written, classify refuses, 0 bytes written.
+            work, rec, digest = run_case('no_retail', bytes(patched_ok), with_retail=False)
+            self.assertFalse(rec.exists())
+            run = subprocess.run([str(exe), str(work), digest, '0'], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+            # 3. Mismatched record digest -> classify refuses, 0 bytes written.
+            bad_rec = rewritten_words.encode('0' * 64, [0x10])
+            work, rec, digest = run_case('bad_digest', bytes(patched_ok), with_retail=False, override_record=bad_rec)
+            run = subprocess.run([str(exe), str(work), digest, '0'], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+            # 4. Conflicting record (durability site 0x428b84 marked app-owned) -> classify refuses, 0 bytes written.
+            conflict_rec = rewritten_words.encode(digest, [0x428b84])
+            work, rec, digest = run_case('conflict', bytes(patched_ok), with_retail=False, override_record=conflict_rec)
+            run = subprocess.run([str(exe), str(work), digest, '0'], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn('main+0x428b84', run.stdout)
 
 
 if __name__ == '__main__':

@@ -34,8 +34,8 @@ class WritebackReady(unittest.TestCase):
     def test_ready_lists_skip_the_replay_section(self):
         code, stale = production_ready_code(), production_stale_code()
         fixture = (ROOT / "tests/writeback_ready_probe.m").read_text()
-        # Every game this layer builds: Tears of the Kingdom, Breath of the Wild (both versions), the Switch 2 games.
-        for defines in ([], ["-DGAME_BOTW=1"], ["-DGAME_BOTW=1", "-DGAME_BOTW190=1"], ["-DGAME_NS2=1"]):
+        # Every game this layer builds: Tears of the Kingdom, Breath of the Wild (Switch 1 and NS2), the other Switch 2 games.
+        for defines in ([], ["-DGAME_BOTW=1"], ["-DGAME_BOTW=1", "-DGAME_BOTW190=1"], ["-DGAME_NS2=1"], ["-DGAME_BOTW2=1", "-DGAME_NS2=1"]):
             with self.subTest(defines=defines), tempfile.TemporaryDirectory() as folder:
                 probe = Path(folder) / "probe.m"
                 probe.write_text(fixture.replace("/* PRODUCTION_READY */", code).replace("/* PRODUCTION_STALE */", stale))

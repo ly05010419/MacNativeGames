@@ -67,8 +67,12 @@ static int settingsShortcutDown, settingsShortcutPending;
    soon as it is all down; from there the game gets no controller input until everything is released. A picked button
    drives nothing in the game. (Until 2026-10-29: L2 + R2 + L3 held for a second, user 2026-10-27.) */
 #define SETTINGS_CHORD ((1ull << 4) | (1ull << 5))
-static _Atomic int settingsButton = -1;   /* physical button (controller_map.h), -1 the chord */
-static uint64_t settings_trigger(void) { int b = atomic_load(&settingsButton); return b >= 0 ? 1ull << b : SETTINGS_CHORD; }
+static _Atomic int settingsButton = CONTROLLER_SETTINGS_CHORD;   /* physical button (controller_map.h), -1 the chord, -2 none */
+static inline int settings_trigger_down(uint64_t buttons, uint64_t trigger) { return trigger != 0 && (buttons & trigger) == trigger; }
+static uint64_t settings_trigger(void) {
+    int b = atomic_load(&settingsButton);
+    return b >= 0 ? 1ull << b : b == CONTROLLER_SETTINGS_CHORD ? SETTINGS_CHORD : 0;
+}
 static uint16_t controllerMap[CONTROLLER_BUTTONS];
 static uint8_t controllerModes[CONTROLLER_BUTTONS];
 static __weak GCController *rawLeftController, *rawRightController;
@@ -232,6 +236,9 @@ void runtime_controller_map_get(uint16_t *map, uint8_t *modes) {
 static void controller_map_changed(void) {
     gamepad_game_layout(controllerMap);
     gamepad_mapping_reset();
+    pthread_mutex_lock(&gamepadLock);
+    screenshotHold = (ControllerHold){0};
+    pthread_mutex_unlock(&gamepadLock);
     gamepad_gestures_changed();
     refresh_gamepads();
 }
@@ -275,7 +282,7 @@ static int face_by_position(GCController *controller) {
 static void gamepad_options_gesture(GCExtendedGamepad *pad) {
     GCControllerButtonInput *button = pad.buttonOptions;
     if (!button) return;
-    int used = controllerMap[11] != 0 || atomic_load(&settingsButton) == 11;
+    int used = controllerMap[11] != 0 || atomic_load(&settingsButton) == 11 || atomic_load(&screenshotButton) == 11;
     GCSystemGestureState wanted = used ? GCSystemGestureStateDisabled : GCSystemGestureStateEnabled;
     if (button.preferredSystemGestureState == wanted) return;
     button.preferredSystemGestureState = wanted;
@@ -350,12 +357,17 @@ static uint64_t gamepad_buttons(GCExtendedGamepad *pad, int by_position) {
 #include "gamepad_hid_pad.h"   /* hidPad: the generic HID pads (macOS) */
 #include "gamepad_mouse.h"     /* mouse mode, where the game has it */
 
-/* The settings panel's button (key bindings): -1 the L3 + R3 chord, else the physical button, saved in
+/* The settings panel's button (key bindings): -1 the L3 + R3 chord, -2 none ("none"), else the physical button, saved in
    controller-settings.txt by its controls.txt name; -1 removes the file. */
 static void load_settings_button(void) {
     char path[4096], word[32] = {0};
     if (!setting_read("controller-settings.txt", word, sizeof word, path, sizeof path)) return;
     word[strcspn(word, " \t\r\n")] = 0;
+    if (!strcasecmp(word, "none")) {
+        atomic_store(&settingsButton, CONTROLLER_SETTINGS_NONE);
+        fprintf(stderr, "[totk-input] settings panel button: none (%s)\n", path);
+        return;
+    }
     for (int i = 0; i <= CONTROLLER_SWITCH_BUTTONS; i++)   /* the controller's buttons and the touchpad, not the mouse's */
         if (!strcasecmp(word, controller_physical_names[i])) {
             atomic_store(&settingsButton, i);
@@ -380,7 +392,7 @@ static void load_screenshot_button(void) {
     for (int i = 0; i <= CONTROLLER_SWITCH_BUTTONS; i++)   /* the controller's buttons and the touchpad, not the mouse's */
         if (!strcasecmp(word, controller_physical_names[i])) {
             atomic_store(&screenshotButton, i);
-            fprintf(stderr, "[totk-input] screenshot button: %s held %d s (%s)\n", controller_physical_names[i], CONTROLLER_SCREENSHOT_HOLD_MS / 1000, path);
+            fprintf(stderr, "[totk-input] screenshot button: %s (%s)\n", controller_physical_names[i], path);
             return;
         }
     fprintf(stderr, "[totk-input] %s: not a controller button; the screenshot stays on the %s\n", path,
@@ -397,17 +409,19 @@ void runtime_gamepad_screenshot_button_set(int physical) {
     if (physical == CONTROLLER_SCREENSHOT_DEFAULT) runtime_setting_remove("controller-screenshot.txt");
     else setting_write("controller-screenshot.txt", physical < 0 ? "none" : controller_physical_names[physical], "screenshot button");
     fprintf(stderr, "[totk-input] screenshot button: %s\n", physical < 0 ? "none" : controller_physical_names[physical]);
+    gamepad_gestures_changed();
 }
 void runtime_gamepad_settings_button_set(int physical) {
     if (physical > CONTROLLER_SWITCH_BUTTONS) return;
-    if (physical < 0) physical = -1;
+    if (physical < CONTROLLER_SETTINGS_NONE) physical = CONTROLLER_SETTINGS_CHORD;
     atomic_store(&settingsButton, physical);
     pthread_mutex_lock(&gamepadLock);
     settingsShortcutDown = settings_chord_held();
+    screenshotHold = (ControllerHold){0};
     pthread_mutex_unlock(&gamepadLock);
-    if (physical < 0) runtime_setting_remove("controller-settings.txt");
-    else setting_write("controller-settings.txt", controller_physical_names[physical], "settings panel button");
-    fprintf(stderr, "[totk-input] settings panel button: %s\n", physical < 0 ? "L3 + R3" : controller_physical_names[physical]);
+    if (physical == CONTROLLER_SETTINGS_CHORD) runtime_setting_remove("controller-settings.txt");
+    else setting_write("controller-settings.txt", physical == CONTROLLER_SETTINGS_NONE ? "none" : controller_physical_names[physical], "settings panel button");
+    fprintf(stderr, "[totk-input] settings panel button: %s\n", physical == CONTROLLER_SETTINGS_NONE ? "none" : physical == CONTROLLER_SETTINGS_CHORD ? "L3 + R3" : controller_physical_names[physical]);
     gamepad_gestures_changed();
     refresh_gamepads();
 }
@@ -624,6 +638,7 @@ static void gamepad_start_gc(void) {
                    usingBlock:^(NSNotification *notification) { detach_keyboard(notification.object); }];
     attach_keyboard(GCKeyboard.coalescedKeyboard);
 #endif
+    mouse_auto_start();   /* now the controllers are known: mouse mode by itself where nothing is picked (gamepad_mouse.h) */
 }
 
 void runtime_gamepad_start(void) {

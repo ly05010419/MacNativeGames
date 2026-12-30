@@ -81,6 +81,7 @@ static NSString *gpu_error_names(NSString *label) {
                                                options:NSRegularExpressionSearch range:NSMakeRange(0, label.length)];
 }
 static void gpu_error_report(NSError *error, NVNGPUErrorTrace *t, double start, double end, NSString *context) {
+    gpu_failure_keep(error);   // for gpu_failure_stop
     static unsigned reports; // Metal feedback queue is serial.
     if (!error || reports++ >= 8) return;
     NSMutableString *s = [NSMutableString stringWithFormat:

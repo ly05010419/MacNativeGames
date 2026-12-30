@@ -1,0 +1,1 @@
+../../../shared/runtime/playstation_prompt_style.h

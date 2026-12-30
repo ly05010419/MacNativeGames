@@ -170,25 +170,31 @@ static void crash_find_code(void) {
 
 /* The commit the app was built from: what its launcher hands over, else MNGSourceCommit in the Info.plist of the app this
    program lies in (every packager writes it, tests/test_packaging_standard.py). The game's own line and the HUD box read
-   TOTK_SOURCE_COMMIT, so they have it from here on too. */
-static void crash_find_commit(void) {
-    const char *said = getenv("TOTK_SOURCE_COMMIT");
-    char path[PATH_MAX], info[32768]; uint32_t room = sizeof path;
+   TOTK_SOURCE_COMMIT, so they have it from here on too. The code's number (MNGCodeNumber) goes the same way into
+   TOTK_CODE_NUMBER, which the settings panel shows. */
+static void crash_app_value(const char *info, const char *key, const char *digits, const char *name, char *out, size_t room) {
+    const char *said = getenv(name);
     if (!said || !*said) {
-        if (_NSGetExecutablePath(path, &room) != 0) return;
-        char *in = strstr(path, ".app/Contents/");
-        if (!in || strlcpy(in, ".app/Contents/Info.plist", sizeof path - (size_t)(in - path)) >= sizeof path - (size_t)(in - path)) return;
-        const int f = open(path, O_RDONLY | O_CLOEXEC);
-        const ssize_t n = f >= 0 ? read(f, info, sizeof info - 1) : -1;
-        if (f >= 0) close(f);
-        info[n > 0 ? n : 0] = 0;
-        said = strstr(info, "<key>MNGSourceCommit</key>");
+        said = strstr(info, key);
         said = said ? strstr(said, "<string>") : NULL;
         if (!said) return;
         said += strlen("<string>");
     }
-    snprintf(crash_commit, sizeof crash_commit, "%.*s", (int)strspn(said, "0123456789abcdef"), said);
-    if (crash_commit[0]) setenv("TOTK_SOURCE_COMMIT", crash_commit, 1);
+    snprintf(out, room, "%.*s", (int)strspn(said, digits), said);
+    if (out[0]) setenv(name, out, 1);
+}
+
+static void crash_find_commit(void) {
+    char path[PATH_MAX], info[32768] = "", number[12] = ""; uint32_t room = sizeof path;
+    char *in = _NSGetExecutablePath(path, &room) == 0 ? strstr(path, ".app/Contents/") : NULL;
+    if (in && strlcpy(in, ".app/Contents/Info.plist", sizeof path - (size_t)(in - path)) < sizeof path - (size_t)(in - path)) {
+        const int f = open(path, O_RDONLY | O_CLOEXEC);
+        const ssize_t n = f >= 0 ? read(f, info, sizeof info - 1) : -1;
+        if (f >= 0) close(f);
+        info[n > 0 ? n : 0] = 0;
+    }
+    crash_app_value(info, "<key>MNGSourceCommit</key>", "0123456789abcdef", "TOTK_SOURCE_COMMIT", crash_commit, sizeof crash_commit);
+    crash_app_value(info, "<key>MNGCodeNumber</key>", "0123456789", "TOTK_CODE_NUMBER", number, sizeof number);
 }
 
 static void crash_log_start(void) {

@@ -2,11 +2,15 @@
 the app replaces itself, and - when the player asked for it with --install-mod-romfs - replaces the version's mod folder
 with the mod's RomFS files and writes its manifest (scripts/make_mod_manifest.py, run for real against a small fake
 RomFS)."""
+import contextlib
 import hashlib
 import json
+import os
+import plistlib
 import struct
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -51,6 +55,18 @@ class ModOverlays(unittest.TestCase):
     def test_the_mods_heap_table_is_found(self):
         self.mod_romfs(HEAPDEF)
         self.assertEqual(build_app.mod_heapdef(self.mod), self.mod/'romfs'/HEAPDEF)
+        self.assertEqual(build_app.mod_heapdef(self.mod, 'v143'), self.mod/'romfs'/HEAPDEF)
+        self.assertIsNone(build_app.mod_heapdef(self.mod, 'tk2'))
+        self.mod_romfs(build_app.HEAPDEF_NS2)
+        self.assertEqual(build_app.mod_heapdef(self.mod, 'tk2'), self.mod/'romfs'/build_app.HEAPDEF_NS2)
+
+    def test_the_tk2_heap_table_is_chained_not_a_clash(self):
+        self.mod_romfs(build_app.HEAPDEF_NS2, 'Pack/Actor/A.pack.zs')
+        directory = self.tree/'extracted/tk2/romfs-patches-out/3840x2160'
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory/'manifest.tsv').write_text('# path\tsize\tsha256\toriginal_sha256\n'
+                                              f'{build_app.HEAPDEF_NS2}\t1\t00\t01\n')
+        self.assertEqual(build_app.check_mod_overlays(self.tree, self.mod, 'tk2'), [])
 
     def test_the_heap_table_is_chained_not_a_clash(self):
         self.mod_romfs(HEAPDEF, 'Banc/MainField/A-1_Dynamic.bcett.byml.zs')
@@ -425,6 +441,150 @@ class BotwCodeMerge(unittest.TestCase):
         self.rewrites.clear()
         self.step(self.mod)
         self.assertEqual(self.rewrites, [])         # all three images are there with the hashes the report names
+
+
+class Ns2ModInstall(unittest.TestCase):
+    """--install-mod-romfs for Tears of the Kingdom NS2 (tk2): backup behavior, manifest generation against both
+    bundled and library game-data layouts, and main_ns2 CLI wiring (without breaking bw2)."""
+
+    TK2_TITLE = next(t for t, g in build_app.NS2.items() if g['version'] == 'tk2')
+    BW2_TITLE = next(t for t, g in build_app.NS2.items() if g['version'] == 'bw2')
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.home = self.root/'home'
+        self.home.mkdir()
+        self.env = mock.patch.dict(os.environ, {'HOME': str(self.home)})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.app = self.root/'Tears of the Kingdom NS2.app'
+        fake_romfs(self.app/'Contents/Resources/totk/extracted/tk2/romfs')
+        self.mod = self.root/'Tk2Mod'
+        (self.mod/'romfs/Pack').mkdir(parents=True)
+        (self.mod/'romfs/Pack/A.pack.zs').write_bytes(b'tk2 replaced a')
+        (self.mod/'romfs/New').mkdir(parents=True)
+        (self.mod/'romfs/New/Extra.dat').write_bytes(b'tk2 extra')
+
+    def _manifest(self, folder):
+        lines = (folder/'manifest.tsv').read_text().splitlines()
+        return {line.split('\t')[0]: line.split('\t') for line in lines if not line.startswith('#')}
+
+    def test_tk2_install_replaces_folder_generates_manifest_and_keeps_backups(self):
+        dest = mod_folder.mods_folder('tk2')
+        self.assertEqual(dest, self.home/'Library/Application Support/MacNativeGames/TOTK2/mods/tk2')
+        (dest/'Old').mkdir(parents=True)
+        (dest/'Old/Prev.zs').write_bytes(b'old mod')
+        (dest/'manifest.tsv').write_text('# path\tsize\tsha256\toriginal_sha256\nOld/Prev.zs\t7\t00\t01\n')
+        said = []
+        first = mod_folder.install(self.mod, 'tk2', self.app, sys.executable, ROOT/'games/totk', say=said.append)
+        self.assertEqual(first.folder, dest)
+        self.assertEqual(first.copied, 2)
+        self.assertIsNotNone(first.backup)
+        self.assertTrue(first.backup.name.startswith('tk2.backup-'), first.backup.name)
+        self.assertEqual((first.backup/'Old/Prev.zs').read_bytes(), b'old mod')
+        entries = self._manifest(dest)
+        self.assertEqual(sorted(entries), ['New/Extra.dat', 'Pack/A.pack.zs'])
+        self.assertEqual(entries['New/Extra.dat'][3], '-')
+        self.assertEqual(entries['Pack/A.pack.zs'][3], hashlib.sha256(ROMFS_FILES['Pack/A.pack.zs']).hexdigest())
+        self.assertIn('2 files (1 replaced, 1 added)', first.manifest[-1])
+        # A second install within the same second keeps the first backup and creates a distinct backup folder.
+        second = mod_folder.install(self.mod, 'tk2', self.app, sys.executable, ROOT/'games/totk', say=said.append)
+        self.assertIsNotNone(second.backup)
+        self.assertNotEqual(first.backup, second.backup)
+        self.assertTrue(second.backup.name.startswith('tk2.backup-'), second.backup.name)
+        self.assertEqual((first.backup/'Old/Prev.zs').read_bytes(), b'old mod')
+        self.assertEqual(sorted(self._manifest(second.backup)), ['New/Extra.dat', 'Pack/A.pack.zs'])
+
+    def test_tk2_library_game_data_finds_romfs_under_totk2_folder(self):
+        import make_mod_manifest  # noqa: E402
+        lib_app = self.root/'LibraryApp.app'
+        romfs_dir = lib_app/'Contents/Resources/totk/extracted/tk2/romfs'
+        fake_romfs(romfs_dir)
+        data_dir = self.home/'Library/Application Support/MacNativeGames/TOTK2/GameData/tk2'
+        data_dir.mkdir(parents=True)
+        (romfs_dir/'romfs.bin').rename(data_dir/'romfs.bin')
+        (lib_app/'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'org.macnativegames.totk2'}))
+        self.assertEqual(make_mod_manifest.app_image_dir(lib_app, 'tk2'), data_dir)
+        installed = mod_folder.install(self.mod, 'tk2', lib_app, sys.executable, ROOT/'games/totk', say=lambda _: None)
+        self.assertEqual(sorted(self._manifest(installed.folder)), ['New/Extra.dat', 'Pack/A.pack.zs'])
+
+    def _ns2_args(self, dump, **overrides):
+        base = dict(game=dump, keys=None, platform='macos', update=None, dlc=None, mod=None, install_mod_romfs=False,
+                    out=self.root/'Out.app', work=self.root/'work', shared_fonts=None, native_5k=False,
+                    mac_game_data='app', ios_game_data='app', device_gpu=None)
+        base.update(overrides)
+        return types.SimpleNamespace(**base)
+
+    def _ns2_dump(self, name, update_dir):
+        dump = self.root/name
+        (dump/'updates'/update_dir/'exefs').mkdir(parents=True)
+        return dump
+
+    def test_main_ns2_rejects_bad_install_mod_romfs_combinations(self):
+        tk2_dump = self._ns2_dump('tk2-dump', build_app.NS2[self.TK2_TITLE]['update'])
+        bw2_dump = self._ns2_dump('bw2-dump', build_app.NS2[self.BW2_TITLE]['update'])
+        code_only = self.root/'CodeOnly'
+        (code_only/'exefs').mkdir(parents=True)
+        # bw2 (and other non-tk2 NS2 games) refuse --install-mod-romfs cleanly
+        with mock.patch.object(build_app, 'ns2_source_title', return_value=self.BW2_TITLE):
+            with self.assertRaisesRegex(build_app.BuildError, '--install-mod-romfs is for Tears of the Kingdom'):
+                build_app.main_ns2(self._ns2_args(bw2_dump, install_mod_romfs=True), bw2_dump)
+        # tk2 refuses --install-mod-romfs without --mod, without romfs/, or on iOS
+        with mock.patch.object(build_app, 'ns2_source_title', return_value=self.TK2_TITLE):
+            with self.assertRaisesRegex(build_app.BuildError, 'so it needs --mod'):
+                build_app.main_ns2(self._ns2_args(tk2_dump, install_mod_romfs=True), tk2_dump)
+            with self.assertRaisesRegex(build_app.BuildError, 'this mod has none'):
+                build_app.main_ns2(self._ns2_args(tk2_dump, mod=code_only, install_mod_romfs=True), tk2_dump)
+            with self.assertRaisesRegex(build_app.BuildError, 'loads no player mod folder'):
+                build_app.main_ns2(self._ns2_args(tk2_dump, mod=self.mod, install_mod_romfs=True, platform='ios',
+                                                  out=self.root/'Out.ipa'), tk2_dump)
+
+    def test_main_ns2_tk2_runs_install_mod_romfs_and_copy_steps(self):
+        tk2_dump = self._ns2_dump('tk2-dump', build_app.NS2[self.TK2_TITLE]['update'])
+        for install_flag in (True, False):
+            with self.subTest(install_mod_romfs=install_flag):
+                said = []
+                tree = self.root/f'tree-{install_flag}'
+                (tree/'extracted/tk2').mkdir(parents=True)
+                logs = self.root/f'work-{install_flag}/logs'
+                logs.mkdir(parents=True)
+                args = self._ns2_args(tk2_dump, mod=self.mod, install_mod_romfs=install_flag,
+                                      work=self.root/f'work-{install_flag}')
+                with contextlib.ExitStack() as stack:
+                    for name, kw in (
+                        ('ns2_source_title', {'return_value': self.TK2_TITLE}),
+                        ('check_folders', {}),
+                        ('check_memory', {}),
+                        ('prerequisites', {'return_value': Path(sys.executable)}),
+                        ('prepare_work', {'return_value': tree}),
+                        ('ns2_shared_fonts', {}),
+                        ('step_aoc_ns2', {}),
+                        ('step_code_ns2', {}),
+                        ('remove_large_output_overlays', {}),
+                        ('run', {}),
+                        ('step_binary', {}),
+                        ('step_shaders_ns2', {}),
+                        ('step_shader_libs', {}),
+                        ('step_app', {'return_value': False}),
+                        ('check_installed', {}),
+                        ('step_warm_metal', {}),
+                        ('say', {'side_effect': said.append}),
+                    ):
+                        stack.enter_context(mock.patch.object(build_app, name, **kw))
+                    chk = stack.enter_context(mock.patch.object(build_app, 'check_mod_overlays'))
+                    inst = stack.enter_context(mock.patch.object(build_app, 'install_mod_romfs'))
+                    copy_steps = stack.enter_context(mock.patch.object(build_app, 'say_mod_copy_steps'))
+                    build_app.main_ns2(args, tk2_dump)
+                chk.assert_called_once_with(tree, self.mod, 'tk2')
+                if install_flag:
+                    inst.assert_called_once_with(self.mod, tree, 'tk2', args.out, Path(sys.executable), logs)
+                    copy_steps.assert_not_called()
+                    self.assertTrue(any('--install-mod-romfs:' in s and 'backup-<date>-<time>' in s for s in said), said)
+                else:
+                    inst.assert_not_called()
+                    copy_steps.assert_called_once_with(self.mod, tree, 'tk2', args.out)
 
 
 if __name__ == '__main__':

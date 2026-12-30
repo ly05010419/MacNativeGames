@@ -3,6 +3,7 @@
    release, and the saved on / off. The real file is compiled in; the 10 ms ticks are driven here (mouseTicksByHand). */
 #include "../../runtime/gamepad.m"
 #include "../dsu/motion_stubs.h"
+#include <unistd.h>
 
 _Noreturn void runtime_fail(const char *message) { fprintf(stderr, "FAIL: %s\n", message); exit(1); }
 static uint64_t clockNow = 1000000000ull;
@@ -110,6 +111,34 @@ int main(int argc, char **argv) { @autoreleasepool {
     setenv("TOTK_MOUSE_SENSITIVITY", "20", 1); runtime_mouse_sensitivity_set(90);
     check(runtime_mouse_sensitivity_locked() && runtime_mouse_sensitivity() == 20 && file_says(sens, "fast\n"), "TOTK_MOUSE_SENSITIVITY decides; a pick is not saved");
     unsetenv("TOTK_MOUSE_SENSITIVITY");
+
+    /* Nothing picked yet (no mouse.txt; user 2026-12-29: "没有手柄的情况下 默认开 键鼠"): on while no controller is connected,
+       off while one is, never saved; a pick in the settings panel ends that; an agent's test run and VR never start it. */
+    remove(saved); unsetenv("TOTK_SLOT_OWNER"); unsetenv("TOTK_VR_CONTROL");
+    mouseAutoPads = 1; load_mouse_mode(); check(mouseAuto && !runtime_mouse_enabled(), "nothing picked: waits until the controllers are known");
+    mouse_auto_update(); check(!runtime_mouse_enabled(), "a controller is connected: mouse mode stays off");
+    mouseAutoPads = 0; mouseAutoHid = 1; mouse_auto_update();
+    check(!runtime_mouse_enabled(), "a DualSense is plugged in, GameController has not handed it over yet: stays off");
+    mouseAutoHid = 0; mouse_auto_update(); check(runtime_mouse_enabled(), "no pad on either side: on");
+    mouseAutoHid = -1; mouseAutoPads = 1; mouse_auto_update(); spin();
+    mouseAutoPads = 0; mouse_auto_update(); check(runtime_mouse_enabled() && motionMouse == 1 && access(saved, F_OK), "no controller: mouse mode on, not saved");
+    runtime_mouse_button(1, 1); check(layoutHeld == 2, "its buttons work");
+    mouseAutoPads = 1; mouse_auto_update(); spin();
+    check(!runtime_mouse_enabled() && !layoutHeld && access(saved, F_OK), "a controller connects: off, the held button let go, not saved");
+    mouseAutoPads = 0; mouse_auto_update(); check(runtime_mouse_enabled(), "it disconnects: on again");
+    check(runtime_mouse_set(1) == 1 && file_says(saved, "on\n"), "picked on while it was on by itself: saved");
+    mouseAutoPads = 1; mouse_auto_update(); check(runtime_mouse_enabled(), "a picked on stays with a controller");
+    runtime_mouse_set(0); mouseAutoPads = 0; mouse_auto_update(); check(!runtime_mouse_enabled() && file_says(saved, "off\n"), "a picked off stays without one");
+    load_mouse_mode(); mouse_auto_update(); check(!mouseAuto && !runtime_mouse_enabled(), "and at the next start");
+    remove(saved); setenv("TOTK_SLOT_OWNER", "claude", 1); load_mouse_mode(); mouse_auto_update();
+    check(!runtime_mouse_enabled(), "an agent's test run does not take the pointer");
+    setenv("TOTK_MOUSE_AUTO", "1", 1); load_mouse_mode(); mouse_auto_update();
+    check(runtime_mouse_enabled(), "unless the run tests this start"); unsetenv("TOTK_MOUSE_AUTO"); runtime_mouse_set(0); remove(saved);
+    setenv("TOTK_SLOT_OWNER", "user", 1); setenv("TOTK_VR_CONTROL", "x", 1); load_mouse_mode(); mouse_auto_update();
+    check(!runtime_mouse_enabled(), "nor does VR"); unsetenv("TOTK_VR_CONTROL");
+    unsetenv("TOTK_CONTROLS"); load_mouse_mode(); mouse_auto_update(); check(!runtime_mouse_enabled(), "no settings folder: off");
+    setenv("TOTK_CONTROLS", controls, 1); load_mouse_mode(); mouse_auto_update(); check(runtime_mouse_enabled(), "the user's own run: on");
+    runtime_mouse_set(0);
 
     printf("{\"status\":\"%s\",\"probe\":\"mouse\",\"checked\":%d,\"failures\":%d}\n", failures ? "fail" : "pass", checked, failures);
     return failures != 0;

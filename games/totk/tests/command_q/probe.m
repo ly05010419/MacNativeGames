@@ -57,6 +57,7 @@ void runtime_dsu_settings(RuntimeDSUSettings *out){*out=(RuntimeDSUSettings){.en
 void runtime_dsu_status(RuntimeDSUStatus *out){*out=(RuntimeDSUStatus){0};}
 int runtime_dsu_apply(const RuntimeDSUSettings *settings){(void)settings;return 0;}
 void runtime_gamepad_focus(int on){(void)on;}
+int runtime_gamepad_game_input(void){return 1;}
 int runtime_gamepad_background_enabled(void){return 0;}
 void runtime_gamepad_background_set(int on){(void)on;}
 #endif
@@ -164,6 +165,7 @@ int hud_line_shown(int line){(void)line;return 1;}   /* fps_overlay.c: which lin
 int fps_overlay_full_hud(void){return 1;}
 int dm_gfx_fps_now(int *generated){if(generated)*generated=0;return -1;}
 void runtime_aspect_view(double w,double h){(void)w;(void)h;}
+void runtime_aspect_fullscreen(int on){(void)on;} int runtime_aspect_set_auto(void){return 0;} int runtime_aspect_auto(void){return 0;} int runtime_aspect_auto_available(void){return 0;}   /* Auto (aspect_patch.h) */
 int taa_enabled(void){return 0;}
 /* The settings panel (runtime/settings_panel.h) is not opened here. */
 void taa_set(int on){(void)on;}
@@ -206,6 +208,7 @@ void totk_sr_start(const char *game,const char *version){(void)game;(void)versio
 void totk_sr_picture(int key,int visible){(void)key;(void)visible;}
 void totk_sr_window(int key,int visible){(void)key;(void)visible;}
 void totk_sr_view(int w,int h,int hz,int fullscreen){(void)w;(void)h;(void)hz;(void)fullscreen;}
+void mtl_hud_safe_top(int top){(void)top;}   /* hud_panel.inc: the corner boxes' top inset (full screen around the notch) */
 void totk_sr_settings(int open){(void)open;}
 void totk_sr_closing(void){fprintf(stderr,"[probe] state report: closing\n");}
 int nvn_fps_lock(void){return fixtureFrameLimit;}
@@ -225,6 +228,10 @@ int runtime_moves_available(void){return 0;}
 int runtime_moves_locked(void){return 0;}
 int runtime_moves_choice(void){return 0;}
 void runtime_moves_choose(int on){(void)on;}
+int runtime_auto_attach_available(void){return 0;}
+int runtime_auto_attach_choice(void){return 0;}
+int runtime_auto_attach_locked(void){return 0;}
+void runtime_auto_attach_choose(int on){(void)on;}
 int runtime_triggers_available(void){return 0;}
 int runtime_triggers_locked(void){return 0;}
 int runtime_triggers_choice(void){return 0;}

@@ -306,6 +306,35 @@ def place_ns2_overlays(res, version, made):
         build_app.copy_tree(folder, target)
 
 
+def prepare_ns2_romfs_patches(tree, data, res, version, logs, env):
+    """A Switch 2 game's default RomFS patches (build_app.NS2_ROMFS_PATCHES: quick-menu capture timing and game-over
+    flow) when an existing app lacks romfs-patches/manifest.tsv: an express update gives an app packed before them its
+    romfs-patches without overwriting an existing (or custom --aspect) romfs-patches folder."""
+    if version not in build_app.NS2_ROMFS_PATCHES:
+        return None
+    if (res / f'extracted/{version}/romfs-patches/manifest.tsv').is_file():
+        return None
+    try:
+        check_work_romfs(tree, data, version, 'its RomFS patches')
+    except BuildError as error:
+        say(f'   RomFS patches (romfs-patches) not made: {error}; the app keeps what it has')
+        return None
+    run([env.get('PY', tree / '.venv/bin/python'), 'scripts/make_romfs_patches.py', '--version', version],
+        logs / f'romfs_patches-{version}.log', cwd=tree, env=env)
+    say('   RomFS patches (quick-menu capture timing, game-over retry): made from the work folder\'s RomFS')
+    return tree / f'extracted/{version}/romfs-patches'
+
+
+def place_ns2_romfs_patches(res, version, made):
+    """prepare_ns2_romfs_patches' folder in the staged app."""
+    if not made:
+        return
+    target = res / f'extracted/{version}/romfs-patches'
+    if target.exists():
+        build_app.remove_tree(target)
+    build_app.copy_tree(made, target)
+
+
 def old_work_name(game):
     """The work folder an app that records none used, next to it (build_app.py before 31 October 2026)."""
     return {'totk': 'TOTK_build', 'botw': 'BotW_build'}.get(game, f'{APPS[game][2]}_build')
@@ -672,7 +701,7 @@ def staged_state(tmp):
             f'{app.name}: {"; ".join(others) or "none"}')
 
 
-def record_commit(tmp, work, *, native_5k=None, game=None):
+def record_commit(tmp, work, *, native_5k=None, game=None, version=None):
     """The commit this runtime is built from, in the app's Info.plist: MNGSourceCommit (build_app.source_commit) for
     the HUD, which would otherwise keep showing the commit of the app's first build; and where the Update page's update
     finds the checkout, the work folder and the Python (build_app.record_update_source), so an app made before those were
@@ -688,6 +717,7 @@ def record_commit(tmp, work, *, native_5k=None, game=None):
         info.pop('MNGSourceCommit', None)
     build_app.record_launcher_version(info)   # the Launcher of this update, beside the commit in the HUD's build line
     build_app.record_update_source(info, work)
+    info['NSPrefersDisplaySafeAreaCompatibilityMode'] = False   # full screen around the notch (build_app.py's Info.plist; PR #2281)
     folder = os.environ.get('MNG_CONTRIB_FOLDER')   # build_app.contrib_folder: MNG Launcher keeps it outside its codes, which
     if folder and 'MNGContributionFolder' in info:   # come and go (launcher/bundled_job.py); the files go along with the update
         info['MNGContributionFolder'] = folder       # (tools/builder_jobs/old_sources.py bring)
@@ -695,6 +725,8 @@ def record_commit(tmp, work, *, native_5k=None, game=None):
         info.pop('MNGNative5K', None)
     else:
         info['MNGNative5K'] = native_5k
+    if version is not None:
+        info['CFBundleLocalizations'] = build_app.bundle_localizations(version)
     build_app.record_controller_access(info, game)
     path.write_bytes(build_app.app_info.dumps(info))
 
@@ -764,17 +796,20 @@ def prepare_native_5k(tree, res, data, version, logs, preference):
         (made / 'native-5k').write_text('5120x2880\n')
         say('   native 5K: enabling the code-owned 4K/5K canvases and heaps; saved resolution is kept')
         return 'add', made
-    if version != 'v143':
+    if version not in ('v143', 'tk2'):
         return 'keep', None
-    overlays = res / 'extracted/v143/romfs-patches-out'
-    present = (overlays / '5120x2880-scene-5120x2880/manifest.tsv').is_file()
+    overlays = res / f'extracted/{version}/romfs-patches-out'
+    present = (overlays / ('5120x2880/manifest.tsv' if version == 'tk2' else '5120x2880-scene-5120x2880/manifest.tsv')).is_file()
     enabled = preference if preference is not None else present or build_app.native_5k_default()
     if not enabled:
         return ('remove' if preference is False else 'keep'), None
     if present:
         return 'keep', None
     try:
-        check_work_files(tree, data, version)   # modules, RomFS size and the verified index must match this app
+        if version == 'tk2':
+            check_work_romfs(tree, data, version, 'native 5K')   # RomFS size and verified index must match this app
+        else:
+            check_work_files(tree, data, version)   # modules, RomFS size and the verified index must match this app
         for record in overlays.glob('*/overlay.json'):
             if json.loads(record.read_text()).get('heapdef'):
                 raise BuildError('the app has modded heap overlays; rebuild with the same --mod and --native-5k')
@@ -786,10 +821,12 @@ def prepare_native_5k(tree, res, data, version, logs, preference):
     made = logs / 'native-5k-overlays'
     if made.exists():
         build_app.remove_tree(made)
-    for i, args in enumerate(build_app.large_output_overlay_args(native_5k=True)):
+    overlay_args = [['5120x2880']] if version == 'tk2' else build_app.large_output_overlay_args(native_5k=True)
+    for i, args in enumerate(overlay_args):
         run([tree / '.venv/bin/python', 'scripts/make_output_res_overlay.py', *args,
              '--version', version, '--output-root', made], logs / f'native-5k-overlay-{i}.log', cwd=tree)
-    say('   native 5K: adding the 4K/5K canvas resources from the verified build cache; saved resolution is kept')
+    say('   native 5K: adding the ' + ('5K' if version == 'tk2' else '4K/5K')
+        + ' canvas resources from the verified build cache; saved resolution is kept')
     return 'add', made
 
 
@@ -803,11 +840,12 @@ def replace_native_5k(res, action, made, version='v143'):
             for name in ('native-4k', 'native-5k'):
                 clone(made / name, folder / name)
         return
-    overlays = res / 'extracted/v143/romfs-patches-out'
+    overlays = res / f'extracted/{version}/romfs-patches-out'
     if action == 'remove':
         for folder in overlays.glob('5120x2880*'):
             build_app.remove_tree(folder)
     elif action == 'add':
+        overlays.mkdir(parents=True, exist_ok=True)
         for folder in made.iterdir():
             target = overlays / folder.name
             if target.exists():
@@ -913,6 +951,9 @@ def plan(app, work=None):
     if not all((data / name).is_file() for name in build_app.game_data_files(version)):
         if not (folder / f'totk/extracted/{version}').is_dir():
             return result('full', 'the app has no game data folder and its work folder holds no files of its build to make one', **shown)
+        if check_seed_chain(res, runtime_chain(), remake=True):   # such an app is an old one: reports 2048 and 2049 (2026-12-28)
+            return result('fast', 'the app has no game data folder yet and its startup shaders are of another translation chain: '
+                                  'both are made from the work folder', **shown)
         return result('express', 'the app has no game data folder yet: the express update makes it once from the work folder', **shown)
     try:
         check_game_data(data, res, version)
@@ -958,7 +999,7 @@ def main(argv):
     ap.add_argument('--list', type=Path, help='the shared shader list to bring the app up to (default: the game\'s newest on '
                                               'GitHub, else this repository\'s copy)')
     ap.add_argument('--native-5k', action=argparse.BooleanOptionalAction, default=None,
-                    help='Mac TOTK 1.4.3 / BotW 1.6.0 and 1.9.0: include/omit 5K; without a recorded choice, include it on 32 GB-plus Macs '
+                    help='Mac TOTK 1.4.3 / NS2 and BotW 1.6.0 / 1.9.0 / NS2: include/omit 5K; without a recorded choice, include it on 32 GB-plus Macs '
                          'when the matching verified build cache is available. Saved resolution is not changed')
     ap.add_argument('--code-mod', type=Path, metavar='FOLDER',
                     help='Ocarina of Time: make main again with the code patches of FOLDER (its exefs/), as a full build '
@@ -1021,8 +1062,8 @@ def main(argv):
                                   code_only=args.code_only)
         return update_fefw(app, work, remake=args.seed, shared=listfile)
     game, version = app_identity(app)
-    if args.native_5k and version not in ('v143', 'botw160', 'botw190', 'bw2'):
-        raise BuildError('--native-5k needs Tears of the Kingdom 1.4.3 or Breath of the Wild 1.6.0 / 1.9.0 on Mac')
+    if args.native_5k is not None and version not in ('v143', 'tk2', 'botw160', 'botw190', 'bw2'):
+        raise BuildError('--native-5k / --no-native-5k needs Tears of the Kingdom 1.4.3 / NS2 or Breath of the Wild 1.6.0 / 1.9.0 / NS2 on Mac')
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
     preference = args.native_5k if args.native_5k is not None else info.get('MNGNative5K')
     if preference is not None and type(preference) is not bool:
@@ -1050,9 +1091,13 @@ def main(argv):
     canvas_action, canvas_source = prepare_native_5k(tree, res, data, version, logs, preference)
     vr_overlay = prepare_vr_render_overlay(tree, res, data, version, logs, env) if args.vr else None
     stale_overlays = check_overlays(res, version)
-    if canvas_action == 'add':   # this promotion also renews the stock 4K overlays; smaller overlays stay as they were
-        stale_overlays = [name for name in stale_overlays if not name.startswith(('3840x2160', '5120x2880'))]
+    if canvas_action == 'add':   # renewed overlays are no longer stale; smaller overlays stay as they were
+        renewed = {folder.name for folder in canvas_source.iterdir()} if canvas_source and canvas_source.is_dir() else set()
+        stale_overlays = [name for name in stale_overlays if name not in renewed]
+    elif canvas_action == 'remove':
+        stale_overlays = [name for name in stale_overlays if not name.startswith('5120x2880')]
     ns2_overlays = prepare_ns2_overlays(tree, data, res, version, logs, env)   # a Switch 2 game's: made again here
+    ns2_patches = prepare_ns2_romfs_patches(tree, data, res, version, logs, env)
     stale_overlays = [name for name in stale_overlays if name not in {folder.name for folder in ns2_overlays}]
     if stale_overlays:
         say(f'   the app\'s picture-size RomFS overlays ({", ".join(stale_overlays)}) were made by another '
@@ -1100,6 +1145,7 @@ def main(argv):
     tmp = app.with_name(app.name + '.partial')
     if tmp.exists():
         build_app.remove_tree(tmp)
+    build_app.app_strays.move_out(app)   # the copy is signed below, and codesign refuses an app with other files in it
     bundle_id = plistlib.loads((app / 'Contents/Info.plist').read_bytes()).get('CFBundleIdentifier') or APPS[game][1]
     shaders = None if translate else build_app.app_shader_bundle(app, version)
     pipes = build_app.app_pipeline_bundle(app, version)   # its pipeline archive (mac_pipelines places it again below)
@@ -1121,6 +1167,7 @@ def main(argv):
             migrate_shader_data(tmp, version, logs, work, bundle_id)
         replace_native_5k(new_res, canvas_action, canvas_source, version)
         place_ns2_overlays(new_res, version, ns2_overlays)
+        place_ns2_romfs_patches(new_res, version, ns2_patches)
         retail_main = tree / f'extracted/{version}/exefs/main'
         build_app.write_main_build_id(retail_main, new_res / f'extracted/{version}/exefs/main.build-id')   # an app packed before it had one
         build_app.write_rewritten_words(retail_main, new_res, version, game, tree / '.venv/bin/python', logs)   # runtime/cheats.c
@@ -1133,7 +1180,7 @@ def main(argv):
         if not lists:
             say('   the app\'s startup shader seed predates its shader-keys.json, so the app keeps its warm-up lists (--seed makes a new one)')
         build_app.place_runtime(tree, tmp, version, logs, game=game, lists=lists, prompt_app=app, shared=listfile)
-        record_commit(tmp, work, native_5k=preference, game=game)
+        record_commit(tmp, work, native_5k=preference, game=game, version=version)
         probe_runtime(tree, tmp, version, logs)
         build_app.mac_pipelines(tree, new_res, version, logs, installed=app)   # the new binary's pipeline keys, as a build makes them
         if shaders:

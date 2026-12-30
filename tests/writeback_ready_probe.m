@@ -19,7 +19,7 @@
 typedef struct { BOTW_WB_ENT_FIELDS } wb_ent;
 static uint64_t g_done;
 static _Atomic int g_wb_ready_nolock = -1;
-static int enters, leaves, bodies, body_ready = -1, steps4;
+static int enters, leaves, bodies, body_ready = -1, steps4, last_blit = -1;
 
 /* weak, as nvn_mtl.m declares them (hle_nvn.c defines them in the game) */
 void nvn_replay_enter(void) __attribute__((weak));
@@ -27,7 +27,10 @@ void nvn_replay_leave(void) __attribute__((weak));
 void nvn_replay_enter(void) { enters++; }
 void nvn_replay_leave(void) { leaves++; }
 int totk_tl_on(void) { return 1; }
-void totk_tl(int kind, uint64_t a, uint64_t b) { (void)b; if (kind == TL_WB_STEP && a == 4) steps4++; }
+void totk_tl(int kind, uint64_t a, uint64_t b) {
+    if (kind == TL_WB_STEP && a == 4) steps4++;
+    if (kind == TL_WB_OUT) last_blit = (int)b;
+}
 static void wb_write_list_body(wb_ent **list, int nl, int force, int ready) {
     (void)list; (void)nl; (void)force;
     assert(ready ? enters == leaves : enters == leaves + 1);   /* a ready list runs outside the section, any other inside */
@@ -41,7 +44,7 @@ static nvn_hmap g_wb = {.klen = 8};
 
 static int stage_token;
 static void run(wb_ent **list, int nl, int expect_ready) {
-    enters = leaves = bodies = steps4 = 0; body_ready = -1;
+    enters = leaves = bodies = steps4 = 0; body_ready = -1; last_blit = -1;
     wb_write_list(list, nl, 0);
     assert(bodies == 1 && body_ready == expect_ready);
     assert(enters == (expect_ready ? 0 : 1) && leaves == enters);
@@ -86,6 +89,31 @@ int main(void) {
     assert(atomic_load(&g_wb_stage_stale) == 1);
     wb_ent *was_ready[] = {&cur};
     run(was_ready, 1, 0);                                                           /* read back, inside the section */
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
+    /* Late-slot targets (ser=11476 512x512 RGBA8): handed off to completion without taking the replay section or tagging a blit,
+       ONLY AFTER botw_late_commit arms late_fence == fence (a merely reserved late_pending entry must still take the replay section). */
+    wb_ent late_reserved = {.fence=25, .late_pending=25, .late_fence=0};
+    wb_ent *late_unarmed[] = {&late_reserved};
+    run(late_unarmed, 1, 0);
+    assert(last_blit == 1);
+    wb_ent late_ok = {.fence=25, .late_pending=25, .late_fence=25};
+    wb_ent *late_only[] = {&late_ok};
+    run(late_only, 1, 1);
+    assert(last_blit == 0);
+    wb_ent *late_and_staged[] = {&late_ok, &staged};
+    run(late_and_staged, 2, 1);
+    assert(last_blit == 0);
+    wb_ent late_stale = {.fence=25, .late_fence=20};
+    wb_ent *late_bad[] = {&late_stale};
+    run(late_bad, 1, 0);
+    assert(last_blit == 1);
+    enters = leaves = bodies = steps4 = 0; body_ready = -1; last_blit = -1;
+    wb_write_list(late_only, 1, 1);                                                 /* force=1 (eager) still takes the replay section */
+    assert(bodies == 1 && body_ready == 0 && enters == 1 && leaves == 1 && last_blit == 1);
+    enters = leaves = bodies = steps4 = 0; body_ready = -1; last_blit = -1;
+    wb_write_list(late_only, 1, 2);                                                 /* force=2 (InvalidateMappedRange) still takes the replay section */
+    assert(bodies == 1 && body_ready == 0 && enters == 1 && leaves == 1 && last_blit == 1);
+#endif
     puts("ready write-back lists skip the replay section; others and the switch keep it; stale stages are read back");
     return 0;
 }

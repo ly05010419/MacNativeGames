@@ -76,6 +76,20 @@ class MemorySaverTests(unittest.TestCase):
         self.assertFalse(self.data.exists())   # not Ocarina of Time's
         self.assertFalse(self.call('diagnostics', **botw)['result']['available'])   # its launcher has no such start
 
+    def test_breath_of_the_wild_ns2_has_it_in_its_own_data_folder(self):
+        bw2 = dict(bundle='org.macnativegames.botw2', version='1.9.0')
+        r = self.call('memory_saver', **bw2)
+        self.assertTrue(r['ok'] and r['result']['available'] and r['result']['on'], r)
+        r = self.call('set_memory_saver', {'on': False}, **bw2)
+        self.assertTrue(r['ok'] and not r['result']['on'], r)
+        bw2_file = self.home / 'Library/Application Support/MacNativeGames/BotW2/memory-saver.txt'
+        self.assertEqual(bw2_file.read_text(), 'off\n')
+        self.assertFalse(self.data.exists())   # not Ocarina of Time's
+        r = self.call('set_memory_saver', {'on': True}, **bw2)
+        self.assertTrue(r['ok'] and r['result']['on'], r)
+        self.assertFalse(bw2_file.exists())
+        self.assertFalse(self.call('diagnostics', **bw2)['result']['available'])
+
     def test_breath_of_the_wild_160_has_none(self):
         # 1.6.0 was not measured and its runtime keeps every list whatever the file says: a switch there would do nothing
         for version in ('1.6.0', None):   # None: an app without the version is not offered it either

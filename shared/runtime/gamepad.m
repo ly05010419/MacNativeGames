@@ -732,8 +732,12 @@ static int settingsShortcutDown, settingsShortcutPending;
    closes the panel as soon as it is all down; from there the game gets no controller input until everything is
    released. A picked button drives nothing in the game. */
 #define SETTINGS_CHORD ((1ull << 4) | (1ull << 5))
-static _Atomic int settingsButton = -1;   /* physical button (controller_map.h), -1 the chord */
-static uint64_t settings_trigger(void) { int b = atomic_load(&settingsButton); return b >= 0 ? 1ull << b : SETTINGS_CHORD; }
+static _Atomic int settingsButton = CONTROLLER_SETTINGS_CHORD;   /* physical button (controller_map.h), -1 the chord, -2 none */
+static inline int settings_trigger_down(uint64_t buttons, uint64_t trigger) { return trigger != 0 && (buttons & trigger) == trigger; }
+static uint64_t settings_trigger(void) {
+    int b = atomic_load(&settingsButton);
+    return b >= 0 ? 1ull << b : b == CONTROLLER_SETTINGS_CHORD ? SETTINGS_CHORD : 0;
+}
 static uint16_t controllerMap[CONTROLLER_BUTTONS];
 static uint8_t controllerModes[CONTROLLER_BUTTONS];
 static uint64_t physicalPrev;
@@ -842,6 +846,11 @@ void runtime_controller_map_get(uint16_t *map, uint8_t *modes) {
 static void controller_map_changed(void) {
     physicalPrev = 0;
     memset(tapUntil, 0, sizeof tapUntil); memset(toggleOn, 0, sizeof toggleOn); memset(toggleMoved, 0, sizeof toggleMoved);
+#if defined(GAME_LM3)
+    pthread_mutex_lock(&gamepadLock);
+    screenshotHold = (ControllerHold){0};
+    pthread_mutex_unlock(&gamepadLock);
+#endif
     refresh_gamepads();
 }
 void runtime_controller_map_set(const uint16_t *map, const uint8_t *modes) {
@@ -871,12 +880,17 @@ static void load_controller_type(void) {
     fprintf(stderr, "[totk-input] controller type: %s (%s)\n", gamepad_type_name(type), path);
 }
 
-/* The settings panel's button (key bindings): -1 the L3 + R3 chord, else the physical button, saved in
+/* The settings panel's button (key bindings): -1 the L3 + R3 chord, -2 none ("none"), else the physical button, saved in
    controller-settings.txt by its controls.txt name; -1 removes the file. */
 static void load_settings_button(void) {
     char path[4096], word[32] = {0};
     if (!setting_read("controller-settings.txt", word, sizeof word, path, sizeof path)) return;
     word[strcspn(word, " \t\r\n")] = 0;
+    if (!strcasecmp(word, "none")) {
+        atomic_store(&settingsButton, CONTROLLER_SETTINGS_NONE);
+        fprintf(stderr, "[totk-input] settings panel button: none (%s)\n", path);
+        return;
+    }
     for (int i = 0; i < CONTROLLER_BUTTONS; i++)
         if (!strcasecmp(word, controller_physical_names[i])) {
             atomic_store(&settingsButton, i);
@@ -888,14 +902,15 @@ static void load_settings_button(void) {
 int runtime_gamepad_settings_button(void) { return atomic_load(&settingsButton); }
 void runtime_gamepad_settings_button_set(int physical) {
     if (physical >= CONTROLLER_BUTTONS) return;
-    if (physical < 0) physical = -1;
+    if (physical < CONTROLLER_SETTINGS_NONE) physical = CONTROLLER_SETTINGS_CHORD;
     atomic_store(&settingsButton, physical);
     pthread_mutex_lock(&gamepadLock);
-    settingsShortcutDown = (textPad.buttons & settings_trigger()) == settings_trigger();
+    settingsShortcutDown = settings_trigger_down(textPad.buttons, settings_trigger());
+    screenshotHold = (ControllerHold){0};
     pthread_mutex_unlock(&gamepadLock);
-    if (physical < 0) runtime_setting_remove("controller-settings.txt");
-    else setting_write("controller-settings.txt", controller_physical_names[physical], "settings panel button");
-    fprintf(stderr, "[totk-input] settings panel button: %s\n", physical < 0 ? "L3 + R3" : controller_physical_names[physical]);
+    if (physical == CONTROLLER_SETTINGS_CHORD) runtime_setting_remove("controller-settings.txt");
+    else setting_write("controller-settings.txt", physical == CONTROLLER_SETTINGS_NONE ? "none" : controller_physical_names[physical], "settings panel button");
+    fprintf(stderr, "[totk-input] settings panel button: %s\n", physical == CONTROLLER_SETTINGS_NONE ? "none" : physical == CONTROLLER_SETTINGS_CHORD ? "L3 + R3" : controller_physical_names[physical]);
     refresh_gamepads();
 }
 
@@ -913,7 +928,7 @@ static void load_screenshot_button(void) {
     for (int i = 0; i <= CONTROLLER_SWITCH_BUTTONS; i++)   /* the controller's buttons and the touchpad */
         if (!strcasecmp(word, controller_physical_names[i])) {
             atomic_store(&screenshotButton, i);
-            fprintf(stderr, "[totk-input] screenshot button: %s held %d s (%s)\n", controller_physical_names[i], CONTROLLER_SCREENSHOT_HOLD_MS / 1000, path);
+            fprintf(stderr, "[totk-input] screenshot button: %s (%s)\n", controller_physical_names[i], path);
             return;
         }
     fprintf(stderr, "[totk-input] %s: not a controller button; the screenshot stays on the %s\n", path,
@@ -1008,10 +1023,10 @@ static void refresh_gamepads(void) {   // on the main queue (controller value ha
     captureSeen = capture;
     /* Modes work on the physical buttons, not on the mapped ones: two physical buttons may share a Switch button
        (X and L3 both running), and a mapped edge would be lost while the other one is held. */
-    int shotButton = atomic_load(&screenshotButton), shotHeld = shotButton >= 0 && (physical >> shotButton & 1), shotFire = 0;
+    int shotButton = atomic_load(&screenshotButton), shotHeld = !atomic_load(&textCapture) && shotButton >= 0 && (physical >> shotButton & 1), shotFire = 0;
     uint64_t now = runtime_now_ns(), edges = physical & ~physicalPrev, synthetic = 0, suppressed = 0, trigger = settings_trigger();
     if (atomic_load(&settingsButton) >= 0) suppressed |= trigger;   /* a picked button is the panel's only */
-    int shortcut = settingsShortcutEnabled && (physical & trigger) == trigger;
+    int shortcut = settingsShortcutEnabled && settings_trigger_down(physical, trigger);
     int moving = next.lx || next.ly;
     physicalPrev = physical;
     for (int i = 0; i < CONTROLLER_BUTTONS; i++) {
@@ -1065,9 +1080,10 @@ static void refresh_gamepads(void) {   // on the main queue (controller value ha
     gamepadState = next;
     /* The screenshot button held CONTROLLER_SCREENSHOT_HOLD_MS: one picture per hold. A button held still sends no report,
        so the refresh comes again when the time is up. What else the button does is untouched. */
+    const uint64_t shotNeed = CONTROLLER_SCREENSHOT_HOLD_MS * 1000000ull;
     int shotStarted = shotHeld && !screenshotHold.down;
-    screenshotHold = controller_hold_next(screenshotHold, shotHeld, now, CONTROLLER_SCREENSHOT_HOLD_MS * 1000000ull, &shotFire);
-    uint64_t shotWait = shotStarted ? controller_hold_wait(screenshotHold, now, CONTROLLER_SCREENSHOT_HOLD_MS * 1000000ull) : UINT64_MAX;
+    screenshotHold = controller_hold_next(screenshotHold, shotHeld, now, shotNeed, &shotFire);
+    uint64_t shotWait = shotStarted ? controller_hold_wait(screenshotHold, now, shotNeed) : UINT64_MAX;
     pthread_mutex_unlock(&gamepadLock);
     if (shotWait != UINT64_MAX)
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(shotWait + 20 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{ refresh_gamepads(); });
@@ -2078,8 +2094,8 @@ static void update_feedback_controllers(void);
 
 static int settings_chord_held(void) {    /* gamepadLock held */
     uint64_t trigger = settings_trigger();
-    if (!twoPlayers) return (shared.native.buttons & trigger) == trigger;
-    return (samples[0].native.buttons & trigger) == trigger || (samples[1].native.buttons & trigger) == trigger;
+    if (!twoPlayers) return settings_trigger_down(shared.native.buttons, trigger);
+    return settings_trigger_down(samples[0].native.buttons, trigger) || settings_trigger_down(samples[1].native.buttons, trigger);
 }
 
 static void gamepad_mapping_reset(void) {   /* main thread: every seat's taps and toggles */
@@ -2252,8 +2268,12 @@ static int settingsShortcutDown, settingsShortcutPending;
    soon as it is all down; from there the game gets no controller input until everything is released. A picked button
    drives nothing in the game. (Until 2026-10-29: L2 + R2 + L3 held for a second, user 2026-10-27.) */
 #define SETTINGS_CHORD ((1ull << 4) | (1ull << 5))
-static _Atomic int settingsButton = -1;   /* physical button (controller_map.h), -1 the chord */
-static uint64_t settings_trigger(void) { int b = atomic_load(&settingsButton); return b >= 0 ? 1ull << b : SETTINGS_CHORD; }
+static _Atomic int settingsButton = CONTROLLER_SETTINGS_CHORD;   /* physical button (controller_map.h), -1 the chord, -2 none */
+static inline int settings_trigger_down(uint64_t buttons, uint64_t trigger) { return trigger != 0 && (buttons & trigger) == trigger; }
+static uint64_t settings_trigger(void) {
+    int b = atomic_load(&settingsButton);
+    return b >= 0 ? 1ull << b : b == CONTROLLER_SETTINGS_CHORD ? SETTINGS_CHORD : 0;
+}
 static uint16_t controllerMap[CONTROLLER_BUTTONS];
 static uint8_t controllerModes[CONTROLLER_BUTTONS];
 static uint64_t physicalPrev;
@@ -2408,6 +2428,11 @@ void runtime_controller_map_get(uint16_t *map, uint8_t *modes) {
 static void controller_map_changed(void) {
     physicalPrev = 0;
     memset(tapUntil, 0, sizeof tapUntil); memset(toggleOn, 0, sizeof toggleOn); memset(toggleMoved, 0, sizeof toggleMoved);
+#if defined(GAME_LM3)
+    pthread_mutex_lock(&gamepadLock);
+    screenshotHold = (ControllerHold){0};
+    pthread_mutex_unlock(&gamepadLock);
+#endif
     refresh_gamepads();
 }
 void runtime_controller_map_set(const uint16_t *map, const uint8_t *modes) {
@@ -2753,12 +2778,17 @@ static void load_mouse_mode(void) {
 int runtime_mouse_enabled(void) { return atomic_load(&mouseMode); }
 void runtime_mouse_set_hook(void (*hook)(void)) { mouseHook = hook; }
 
-/* The settings panel's button (key bindings): -1 the L3 + R3 chord, else the physical button, saved in
+/* The settings panel's button (key bindings): -1 the L3 + R3 chord, -2 none ("none"), else the physical button, saved in
    controller-settings.txt by its controls.txt name; -1 removes the file. */
 static void load_settings_button(void) {
     char path[4096], word[32] = {0};
     if (!setting_read("controller-settings.txt", word, sizeof word, path, sizeof path)) return;
     word[strcspn(word, " \t\r\n")] = 0;
+    if (!strcasecmp(word, "none")) {
+        atomic_store(&settingsButton, CONTROLLER_SETTINGS_NONE);
+        fprintf(stderr, "[totk-input] settings panel button: none (%s)\n", path);
+        return;
+    }
     for (int i = 0; i <= CONTROLLER_SWITCH_BUTTONS; i++)   /* the controller's buttons and the touchpad, not the mouse's */
         if (!strcasecmp(word, controller_physical_names[i])) {
             atomic_store(&settingsButton, i);
@@ -2770,14 +2800,14 @@ static void load_settings_button(void) {
 int runtime_gamepad_settings_button(void) { return atomic_load(&settingsButton); }
 void runtime_gamepad_settings_button_set(int physical) {
     if (physical > CONTROLLER_SWITCH_BUTTONS) return;
-    if (physical < 0) physical = -1;
+    if (physical < CONTROLLER_SETTINGS_NONE) physical = CONTROLLER_SETTINGS_CHORD;
     atomic_store(&settingsButton, physical);
     pthread_mutex_lock(&gamepadLock);
-    settingsShortcutDown = (textPad.buttons & settings_trigger()) == settings_trigger();
+    settingsShortcutDown = settings_trigger_down(textPad.buttons, settings_trigger());
     pthread_mutex_unlock(&gamepadLock);
-    if (physical < 0) runtime_setting_remove("controller-settings.txt");
-    else setting_write("controller-settings.txt", controller_physical_names[physical], "settings panel button");
-    fprintf(stderr, "[totk-input] settings panel button: %s\n", physical < 0 ? "L3 + R3" : controller_physical_names[physical]);
+    if (physical == CONTROLLER_SETTINGS_CHORD) runtime_setting_remove("controller-settings.txt");
+    else setting_write("controller-settings.txt", physical == CONTROLLER_SETTINGS_NONE ? "none" : controller_physical_names[physical], "settings panel button");
+    fprintf(stderr, "[totk-input] settings panel button: %s\n", physical == CONTROLLER_SETTINGS_NONE ? "none" : physical == CONTROLLER_SETTINGS_CHORD ? "L3 + R3" : controller_physical_names[physical]);
     refresh_gamepads();
 }
 
@@ -3497,8 +3527,12 @@ static int settingsShortcutDown, settingsShortcutPending;
    soon as it is all down; from there the game gets no controller input until everything is released. A picked button
    drives nothing in the game. (Until 2026-10-29: L2 + R2 + L3 held for a second, user 2026-10-27.) */
 #define SETTINGS_CHORD ((1ull << 4) | (1ull << 5))
-static _Atomic int settingsButton = -1;   /* physical button (controller_map.h), -1 the chord */
-static uint64_t settings_trigger(void) { int b = atomic_load(&settingsButton); return b >= 0 ? 1ull << b : SETTINGS_CHORD; }
+static _Atomic int settingsButton = CONTROLLER_SETTINGS_CHORD;   /* physical button (controller_map.h), -1 the chord, -2 none */
+static inline int settings_trigger_down(uint64_t buttons, uint64_t trigger) { return trigger != 0 && (buttons & trigger) == trigger; }
+static uint64_t settings_trigger(void) {
+    int b = atomic_load(&settingsButton);
+    return b >= 0 ? 1ull << b : b == CONTROLLER_SETTINGS_CHORD ? SETTINGS_CHORD : 0;
+}
 static uint16_t controllerMap[CONTROLLER_BUTTONS];
 static uint8_t controllerModes[CONTROLLER_BUTTONS];
 static uint64_t physicalPrev;
@@ -3646,15 +3680,18 @@ static void load_controller_map(void) {
 #else
 #include "gamepad_game.h"   /* this game's hooks and switches */
 #endif
+#if (defined(GAME_BOTW) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
+#include "gyro_tilt.h"        // tilt mode: the sticks as a tilted and turned controller
+#endif
 #include "gamepad_core.h"   /* the shared plumbing (shared/runtime) */
 
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 static int settings_chord_held(void) {    /* gamepadLock held */
     uint64_t trigger = settings_trigger();
-    if (!twoPlayers) return (shared.native.buttons & trigger) == trigger;
-    return (samples[0].native.buttons & trigger) == trigger || (samples[1].native.buttons & trigger) == trigger;
+    if (!twoPlayers) return settings_trigger_down(shared.native.buttons, trigger);
+    return settings_trigger_down(samples[0].native.buttons, trigger) || settings_trigger_down(samples[1].native.buttons, trigger);
 #else
-static int settings_chord_held(void) { return (textPad.buttons & settings_trigger()) == settings_trigger(); }   /* gamepadLock */
+static int settings_chord_held(void) { return settings_trigger_down(textPad.buttons, settings_trigger()); }   /* gamepadLock */
 
 static void gamepad_mapping_reset(void) {   /* main thread */
     physicalPrev = 0;
@@ -3663,6 +3700,111 @@ static void gamepad_mapping_reset(void) {   /* main thread */
 #endif
 #endif
 }
+
+#if (defined(GAME_BOTW) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
+/* ---- Tilt mode (runtime/gyro_tilt.h; rebased from PR #1354 by @liafonx) ----
+   For Breath of the Wild and Breath of the Wild NS2 motion-control puzzles on a controller without motion sensors.
+   LB + LT (Switch L + ZL) pressed together turn it on and off, when gyro_tilt_allowed says so (TOTK_GYRO_EMU; by
+   default only while no controller feeds real motion). While on, a 10 ms timer turns a virtual controller lying face up
+   by the sticks (left: tilt, right x: turn, each about the player's axes at a speed; let go and it stays, gyro_tilt.h)
+   and feeds the pose to the sensor in the mouse's place (runtime_motion_mouse); the game gets neither stick meanwhile
+   (runtime/input.c). While the settings panel or a text field has the controller, the pose holds still. B (leaving the
+   device) lays it flat again. Off: the sensor goes back to the mouse mode's gyro or to the controller. */
+static _Atomic int tiltMode;                   /* tilt mode owns the sensor while on (runtime_motion_tilt) */
+static GyroTilt tilt;                          /* tilt queue */
+static uint64_t tiltLast;
+static dispatch_source_t tiltTimer;
+static dispatch_queue_t tiltQueue;
+static GyroTiltChord tiltChord;                /* main queue (refresh_gamepads) */
+static _Atomic uint64_t tiltReset;             /* B pressed: turn it back to flat from this time (0: none) */
+static int tiltHoming;                         /* tilt queue: on the way back to flat */
+int runtime_tilt_available(void) { return 1; }
+int runtime_tilt_allowed(void) {
+    return gyro_tilt_allowed(getenv("TOTK_GYRO_EMU"), runtime_gyro_enabled(), runtime_motion_controller_live());
+}
+int runtime_tilt_active(void) { return atomic_load(&tiltMode); }
+/* The settings panel's tilt rows (runtime/settings_panel.h): tilt.txt (gyro_tilt_config) read once at the first use, a
+   pick saved and in force at the next tick, also while tilt mode is on. */
+static _Atomic int tiltSpeed, tiltInvert;      /* 0: tilt.txt not read yet */
+static void tilt_settings_load(void) {
+    if (atomic_load(&tiltSpeed)) return;
+    char text[1024] = "", path[4096] = "";
+    GyroTiltConfig c;
+    int found = setting_read("tilt.txt", text, sizeof text, path, sizeof path), bad = gyro_tilt_config(found ? text : "", &c);
+    if (bad) fprintf(stderr, "[totk-input] %s: %d line(s) not understood (speed = 60, 90, 180 or 360; invert = off, all, lx, ly or rx): kept the default for them\n", path, bad);
+    int none = 0;
+    if (atomic_compare_exchange_strong(&tiltSpeed, &none, c.speed)) atomic_store(&tiltInvert, c.invert);
+}
+static void tilt_settings_save(void) {
+    GyroTiltConfig c = {atomic_load(&tiltSpeed), atomic_load(&tiltInvert)};
+    char text[64];
+    gyro_tilt_config_text(&c, text, sizeof text);
+    setting_write("tilt.txt", text, "tilt settings");
+}
+int runtime_tilt_speed(void) { tilt_settings_load(); return atomic_load(&tiltSpeed); }
+void runtime_tilt_speed_set(int speed) {
+    if (!gyro_tilt_speed_ok(speed)) return;
+    tilt_settings_load(); atomic_store(&tiltSpeed, speed); tilt_settings_save();
+    fprintf(stderr, "[totk-input] tilt speed %d (settings)\n", speed);
+}
+int runtime_tilt_invert(void) { tilt_settings_load(); return atomic_load(&tiltInvert); }
+void runtime_tilt_invert_set(int invert) {
+    if (!gyro_tilt_invert_ok(invert)) return;
+    tilt_settings_load(); atomic_store(&tiltInvert, invert); tilt_settings_save();
+    fprintf(stderr, "[totk-input] tilt reversed: %s (settings)\n", gyro_tilt_invert_name(invert));
+}
+static void tilt_tick(void) {
+    int32_t lx = 0, ly = 0, rx = 0;
+    /* B leaves a motion-control device, and the game puts the platform back where it started; the virtual controller goes
+       back to flat too, so the next entry starts level. Not at once: the game is still on the device for a few frames after
+       the press and turned the platform toward a jump (owner, 2026-10-29), so the pose holds still for TILT_RESET_NS, then
+       turns back with a real rate (gyro_tilt_home), never a jump the game's own pose would miss. The sticks wait meanwhile. */
+    uint64_t now = runtime_now_ns();
+    int holding = gyro_tilt_reset_consume(&tiltReset, now, &tiltHoming);
+    pthread_mutex_lock(&gamepadLock);
+    if (!atomic_load(&textCapture) && !holding && !tiltHoming) { lx = gamepadState.lx; ly = gamepadState.ly; rx = gamepadState.rx; }
+    pthread_mutex_unlock(&gamepadLock);
+    double dt = tiltLast && now > tiltLast && now - tiltLast < 100000000ull ? (now - tiltLast) / 1e9 : TILT_TICK_NS / 1e9, gyro[3], acc[3];
+    tiltLast = now;
+    RuntimeMotionState shown; double from[3][3];   /* the pose the sensor shows now (gyro_tilt_tick) */
+    int have = runtime_motion_read(&shown, 1) == 1;
+    if (have) for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) from[j][i] = shown.dir[i * 3 + j];
+    if (tiltHoming) tiltHoming = !gyro_tilt_home(&tilt, dt, have ? (const double (*)[3])from : NULL, gyro, acc);
+    else {
+        int invert = atomic_load(&tiltInvert);   /* reverse tilt: one axis or all three */
+        gyro_tilt_tick_at(&tilt, invert & TILT_INVERT_LX ? -lx : lx, invert & TILT_INVERT_LY ? -ly : ly, invert & TILT_INVERT_RX ? -rx : rx, atomic_load(&tiltSpeed), dt, have ? (const double (*)[3])from : NULL, gyro, acc);
+    }
+    if (atomic_load(&tiltMode)) runtime_motion_feed_tilt(acc, gyro, now);
+}
+static void tilt_toggle(const char *why) {   /* main queue */
+    int on = !atomic_load(&tiltMode);
+    if (on && !runtime_tilt_allowed()) {
+        fprintf(stderr, "[totk-input] tilt mode (%s): not available: %s\n", why, !runtime_gyro_enabled() ? "the game has no six-axis device in this run (TOTK_GYRO / gyro.txt)"
+                : "a controller with a gyro is in use or TOTK_GYRO_EMU=0 (TOTK_GYRO_EMU=1 allows it anyway)");
+        return;
+    }
+    if (!tiltQueue) tiltQueue = dispatch_queue_create("totk.tilt", DISPATCH_QUEUE_SERIAL);
+    if (on) tilt_settings_load();   /* before the first tick */
+    dispatch_sync(tiltQueue, ^{
+        if (on) {
+            tilt = (GyroTilt){0}; tiltLast = 0; tiltHoming = 0; atomic_store(&tiltReset, 0);   /* on: flat again */
+            runtime_motion_tilt(1);
+            atomic_store(&tiltMode, 1);
+            tiltTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, tiltQueue);
+            dispatch_source_set_timer(tiltTimer, dispatch_time(DISPATCH_TIME_NOW, 0), TILT_TICK_NS, 1000000);
+            dispatch_source_set_event_handler(tiltTimer, ^{ tilt_tick(); });
+            dispatch_resume(tiltTimer);
+        } else {
+            atomic_store(&tiltMode, 0);
+            if (tiltTimer) { dispatch_source_cancel(tiltTimer); tiltTimer = nil; }
+            runtime_motion_tilt(0);
+        }
+    });
+    if (on) fprintf(stderr, "[totk-input] tilt mode on (%s): the left stick tilts the controller, the right stick turns it; let go and it stays (up to %d degrees a second, reversed: %s)\n",
+                    why, runtime_tilt_speed(), gyro_tilt_invert_name(runtime_tilt_invert()));
+    else fprintf(stderr, "[totk-input] tilt mode off (%s)\n", why);
+}
+#endif
 
 #if defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 static int32_t stick_axis(float value) {
@@ -3823,6 +3965,11 @@ void runtime_controller_map_get(uint16_t *map, uint8_t *modes) {
 static void controller_map_changed(void) {
     physicalPrev = 0;
     memset(tapUntil, 0, sizeof tapUntil); memset(toggleOn, 0, sizeof toggleOn); memset(toggleMoved, 0, sizeof toggleMoved);
+#if defined(GAME_LM3)
+    pthread_mutex_lock(&gamepadLock);
+    screenshotHold = (ControllerHold){0};
+    pthread_mutex_unlock(&gamepadLock);
+#endif
     refresh_gamepads();
 }
 void runtime_controller_map_set(const uint16_t *map, const uint8_t *modes) {
@@ -4168,12 +4315,17 @@ static void load_mouse_mode(void) {
 int runtime_mouse_enabled(void) { return atomic_load(&mouseMode); }
 void runtime_mouse_set_hook(void (*hook)(void)) { mouseHook = hook; }
 
-/* The settings panel's button (key bindings): -1 the L3 + R3 chord, else the physical button, saved in
+/* The settings panel's button (key bindings): -1 the L3 + R3 chord, -2 none ("none"), else the physical button, saved in
    controller-settings.txt by its controls.txt name; -1 removes the file. */
 static void load_settings_button(void) {
     char path[4096], word[32] = {0};
     if (!setting_read("controller-settings.txt", word, sizeof word, path, sizeof path)) return;
     word[strcspn(word, " \t\r\n")] = 0;
+    if (!strcasecmp(word, "none")) {
+        atomic_store(&settingsButton, CONTROLLER_SETTINGS_NONE);
+        fprintf(stderr, "[totk-input] settings panel button: none (%s)\n", path);
+        return;
+    }
     for (int i = 0; i <= CONTROLLER_SWITCH_BUTTONS; i++)   /* the controller's buttons and the touchpad, not the mouse's */
         if (!strcasecmp(word, controller_physical_names[i])) {
             atomic_store(&settingsButton, i);
@@ -4185,14 +4337,14 @@ static void load_settings_button(void) {
 int runtime_gamepad_settings_button(void) { return atomic_load(&settingsButton); }
 void runtime_gamepad_settings_button_set(int physical) {
     if (physical > CONTROLLER_SWITCH_BUTTONS) return;
-    if (physical < 0) physical = -1;
+    if (physical < CONTROLLER_SETTINGS_NONE) physical = CONTROLLER_SETTINGS_CHORD;
     atomic_store(&settingsButton, physical);
     pthread_mutex_lock(&gamepadLock);
-    settingsShortcutDown = (textPad.buttons & settings_trigger()) == settings_trigger();
+    settingsShortcutDown = settings_trigger_down(textPad.buttons, settings_trigger());
     pthread_mutex_unlock(&gamepadLock);
-    if (physical < 0) runtime_setting_remove("controller-settings.txt");
-    else setting_write("controller-settings.txt", controller_physical_names[physical], "settings panel button");
-    fprintf(stderr, "[totk-input] settings panel button: %s\n", physical < 0 ? "L3 + R3" : controller_physical_names[physical]);
+    if (physical == CONTROLLER_SETTINGS_CHORD) runtime_setting_remove("controller-settings.txt");
+    else setting_write("controller-settings.txt", physical == CONTROLLER_SETTINGS_NONE ? "none" : controller_physical_names[physical], "settings panel button");
+    fprintf(stderr, "[totk-input] settings panel button: %s\n", physical == CONTROLLER_SETTINGS_NONE ? "none" : physical == CONTROLLER_SETTINGS_CHORD ? "L3 + R3" : controller_physical_names[physical]);
     refresh_gamepads();
 }
 
@@ -4548,7 +4700,10 @@ static void map_buttons(PadMapping *map, const PadSample *source) {
     if (capture && !captureSeen && captureHook) captureHook();
     captureSeen = capture;
     uint64_t now = runtime_now_ns(), edges = physical & ~physicalPrev, synthetic = 0, suppressed = 0, trigger = settings_trigger();
-    int shotButton = atomic_load(&screenshotButton), shotHeld = shotButton >= 0 && (physical >> shotButton & 1), shotFire = 0;
+    int shotButton = atomic_load(&screenshotButton), shotHeld = !atomic_load(&textCapture) && shotButton >= 0 && (physical >> shotButton & 1), shotFire = 0;
+#if (defined(GAME_BOTW) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
+    int tiltPressed = gyro_tilt_chord(&tiltChord, physical, edges, now) && !atomic_load(&textCapture);
+#endif
 #endif
     if (atomic_load(&settingsButton) >= 0) suppressed |= trigger;   /* a picked button is the panel's only */
 #endif
@@ -4581,28 +4736,28 @@ static void map_buttons(PadMapping *map, const PadSample *source) {
         uint64_t bit = 1ULL << i;
         int kind = controller_mode_kind(controllerModes[i]);
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
-        if (!textCapture && !(settingsShortcutEnabled && (physical & trigger) == trigger) && kind == CONTROLLER_TAP && (edges & bit)) {
+        if (!textCapture && !(settingsShortcutEnabled && settings_trigger_down(physical, trigger)) && kind == CONTROLLER_TAP && (edges & bit)) {
             map->tapUntil[i] = now + 400000000ULL;
 #else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT)
         if (kind == CONTROLLER_TAP && (edges & bit)) {
             tapUntil[i] = now + 400000000ULL;
 #elif defined(GAME_XC3)
-        if (!textCapture && !(settingsShortcutEnabled && (physical & trigger) == trigger) && kind == CONTROLLER_TAP && (edges & bit)) {
+        if (!textCapture && !(settingsShortcutEnabled && settings_trigger_down(physical, trigger)) && kind == CONTROLLER_TAP && (edges & bit)) {
             tapUntil[i] = now + 400000000ULL;
 #else
 #if defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
         if (kind == CONTROLLER_TAP && (edges & bit)) {
             tapUntil[i] = now + 400000000ULL;
 #elif defined(GAME_ALC)
-        if (!textCapture && !(settingsShortcutEnabled && (physical & trigger) == trigger) && kind == CONTROLLER_TAP && (edges & bit)) {
+        if (!textCapture && !(settingsShortcutEnabled && settings_trigger_down(physical, trigger)) && kind == CONTROLLER_TAP && (edges & bit)) {
             tapUntil[i] = now + 400000000ULL;
 #else
 #if defined(GAME_KIRBY)
         if (kind == CONTROLLER_TAP && (edges & bit)) {
             tapUntil[i] = now + 400000000ULL;
 #else
-        if (!textCapture && !(settingsShortcutEnabled && (physical & trigger) == trigger) && kind == CONTROLLER_TAP && (edges & bit)) {
+        if (!textCapture && !(settingsShortcutEnabled && settings_trigger_down(physical, trigger)) && kind == CONTROLLER_TAP && (edges & bit)) {
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
             map->tapUntil[i] = now + 400000000ULL;
 #else
@@ -4617,21 +4772,21 @@ static void map_buttons(PadMapping *map, const PadSample *source) {
         }
         if (kind == CONTROLLER_TOGGLE) {
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
-            if (!textCapture && !(settingsShortcutEnabled && (physical & trigger) == trigger) && (edges & bit)) { map->toggleOn[i] = !map->toggleOn[i]; map->toggleMoved[i] = moving; }
+            if (!textCapture && !(settingsShortcutEnabled && settings_trigger_down(physical, trigger)) && (edges & bit)) { map->toggleOn[i] = !map->toggleOn[i]; map->toggleMoved[i] = moving; }
             if (map->toggleOn[i] && moving) map->toggleMoved[i] = 1;
 #else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT)
             if (edges & bit) { toggleOn[i] = !toggleOn[i]; toggleMoved[i] = moving; }
             if (toggleOn[i] && moving) toggleMoved[i] = 1;
 #elif defined(GAME_XC3)
-            if (!textCapture && !(settingsShortcutEnabled && (physical & trigger) == trigger) && (edges & bit)) { toggleOn[i] = !toggleOn[i]; toggleMoved[i] = moving; }
+            if (!textCapture && !(settingsShortcutEnabled && settings_trigger_down(physical, trigger)) && (edges & bit)) { toggleOn[i] = !toggleOn[i]; toggleMoved[i] = moving; }
             if (toggleOn[i] && moving) toggleMoved[i] = 1;
 #else
 #if defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
             if (edges & bit) { toggleOn[i] = !toggleOn[i]; toggleMoved[i] = moving; }
             if (toggleOn[i] && moving) toggleMoved[i] = 1;
 #elif defined(GAME_ALC)
-            if (!textCapture && !(settingsShortcutEnabled && (physical & trigger) == trigger) && (edges & bit)) { toggleOn[i] = !toggleOn[i]; toggleMoved[i] = moving; }
+            if (!textCapture && !(settingsShortcutEnabled && settings_trigger_down(physical, trigger)) && (edges & bit)) { toggleOn[i] = !toggleOn[i]; toggleMoved[i] = moving; }
             if (toggleOn[i] && moving) toggleMoved[i] = 1;
 #else
 #if defined(GAME_KIRBY)
@@ -4639,10 +4794,10 @@ static void map_buttons(PadMapping *map, const PadSample *source) {
             if (toggleOn[i] && moving) toggleMoved[i] = 1;
 #else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
-            if (!textCapture && !(settingsShortcutEnabled && (physical & trigger) == trigger) && (edges & bit)) { map->toggleOn[i] = !map->toggleOn[i]; map->toggleMoved[i] = moving; }
+            if (!textCapture && !(settingsShortcutEnabled && settings_trigger_down(physical, trigger)) && (edges & bit)) { map->toggleOn[i] = !map->toggleOn[i]; map->toggleMoved[i] = moving; }
             if (map->toggleOn[i] && moving) map->toggleMoved[i] = 1;
 #else
-            if (!textCapture && !(settingsShortcutEnabled && (physical & trigger) == trigger) && (edges & bit)) { toggleOn[i] = !toggleOn[i]; toggleMoved[i] = moving; }
+            if (!textCapture && !(settingsShortcutEnabled && settings_trigger_down(physical, trigger)) && (edges & bit)) { toggleOn[i] = !toggleOn[i]; toggleMoved[i] = moving; }
             if (toggleOn[i] && moving) toggleMoved[i] = 1;
 #endif
 #endif
@@ -4752,7 +4907,7 @@ static void refresh_gamepads(void) {
     if (capture && !captureSeen && captureHook) captureHook();
     captureSeen = capture;
     uint64_t now = runtime_now_ns();
-    int shotButton = atomic_load(&screenshotButton), shotHeld = shotButton >= 0 && (combined.native.buttons >> shotButton & 1), shotFire = 0;
+    int shotButton = atomic_load(&screenshotButton), shotHeld = !atomic_load(&textCapture) && shotButton >= 0 && (combined.native.buttons >> shotButton & 1), shotFire = 0;
 #else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
     next.buttons |= controller_map_apply(controllerMap, held) | synthetic;
@@ -4810,7 +4965,7 @@ static void refresh_gamepads(void) {
     if (capture && !captureSeen && captureHook) captureHook();
     captureSeen = capture;
     uint64_t now = runtime_now_ns();
-    int shotButton = atomic_load(&screenshotButton), shotHeld = shotButton >= 0 && (combined.native.buttons >> shotButton & 1), shotFire = 0;
+    int shotButton = atomic_load(&screenshotButton), shotHeld = !atomic_load(&textCapture) && shotButton >= 0 && (combined.native.buttons >> shotButton & 1), shotFire = 0;
 #else
     next.buttons |= controller_map_apply(controllerMap, held) | synthetic;
 #endif
@@ -4835,15 +4990,16 @@ static void refresh_gamepads(void) {
     if (twoPlayers) map_buttons(&mappings[1], &samples[1]);
     /* The screenshot button held CONTROLLER_SCREENSHOT_HOLD_MS: one picture per hold. A button held still sends no report,
        so the refresh comes again when the time is up. What else the button does is untouched. */
+    const uint64_t shotNeed = CONTROLLER_SCREENSHOT_HOLD_MS * 1000000ull;
     int shotStarted = shotHeld && !screenshotHold.down;
-    screenshotHold = controller_hold_next(screenshotHold, shotHeld, now, CONTROLLER_SCREENSHOT_HOLD_MS * 1000000ull, &shotFire);
-    uint64_t shotWait = shotStarted ? controller_hold_wait(screenshotHold, now, CONTROLLER_SCREENSHOT_HOLD_MS * 1000000ull) : UINT64_MAX;
+    screenshotHold = controller_hold_next(screenshotHold, shotHeld, now, shotNeed, &shotFire);
+    uint64_t shotWait = shotStarted ? controller_hold_wait(screenshotHold, now, shotNeed) : UINT64_MAX;
 #else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV)
     pressedEdges |= next.buttons & ~gamepadState.buttons;
     gamepadState = next;
 #elif defined(GAME_XC3)
-    int chord = settingsShortcutEnabled && (physical & trigger) == trigger;
+    int chord = settingsShortcutEnabled && settings_trigger_down(physical, trigger);
     if (chord && !settingsShortcutDown) {
         settingsShortcutPending = 1;
         if (!textCapture) textCapture = 2;   /* from here the game no longer gets the controller, until it is released */
@@ -4865,7 +5021,7 @@ static void refresh_gamepads(void) {
     pressedEdges |= next.buttons & ~gamepadState.buttons;
     gamepadState = next;
 #elif defined(GAME_ALC)
-    int chord = settingsShortcutEnabled && (physical & trigger) == trigger;
+    int chord = settingsShortcutEnabled && settings_trigger_down(physical, trigger);
     if (chord && !settingsShortcutDown) {
         settingsShortcutPending = 1;
         if (!textCapture) textCapture = 2;   /* from here the game no longer gets the controller, until it is released */
@@ -4891,7 +5047,7 @@ static void refresh_gamepads(void) {
     int chord = settingsShortcutEnabled && settings_chord_held();
     if (chord && !settingsShortcutDown) {
 #else
-    int chord = settingsShortcutEnabled && (physical & trigger) == trigger;
+    int chord = settingsShortcutEnabled && settings_trigger_down(physical, trigger);
     void (*tap)(void) = gamepad_game_chord_tap();
     if (tap) {
         /* The game gives the chord a tap of its own (zeldaVR running: "同时 按下 l3 r3 就自动 “对准正前方”", user
@@ -4916,9 +5072,10 @@ static void refresh_gamepads(void) {
 #endif
     /* The screenshot button held CONTROLLER_SCREENSHOT_HOLD_MS: one picture per hold. A button held still sends no report,
        so the refresh comes again when the time is up. What else the button does is untouched. */
+    const uint64_t shotNeed = CONTROLLER_SCREENSHOT_HOLD_MS * 1000000ull;
     int shotStarted = shotHeld && !screenshotHold.down;
-    screenshotHold = controller_hold_next(screenshotHold, shotHeld, now, CONTROLLER_SCREENSHOT_HOLD_MS * 1000000ull, &shotFire);
-    uint64_t shotWait = shotStarted ? controller_hold_wait(screenshotHold, now, CONTROLLER_SCREENSHOT_HOLD_MS * 1000000ull) : UINT64_MAX;
+    screenshotHold = controller_hold_next(screenshotHold, shotHeld, now, shotNeed, &shotFire);
+    uint64_t shotWait = shotStarted ? controller_hold_wait(screenshotHold, now, shotNeed) : UINT64_MAX;
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 #else
     textEdges |= (physical & CONTROLLER_OWN_BUTTONS) & ~textPad.buttons;
@@ -4927,6 +5084,9 @@ static void refresh_gamepads(void) {
     gamepad_game_touchpad_update(touchpad);
 #endif
     pressedEdges |= next.buttons & ~gamepadState.buttons;
+#if (defined(GAME_BOTW) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
+    int tiltCancel = !atomic_load(&textCapture) && (next.buttons & ~gamepadState.buttons & 2) != 0;   /* the game's B (Cancel) pressed, not a panel pick */
+#endif
     int changed = next.buttons != gamepadState.buttons || next.lx != gamepadState.lx || next.ly != gamepadState.ly ||
                   next.rx != gamepadState.rx || next.ry != gamepadState.ry;
     gamepadState = next;
@@ -5020,6 +5180,18 @@ static void update_feedback_controllers(void) {
     feedbackControllers = [targets copy];
 #else
     if (changed && next.connected) awake_note_input();
+#if (defined(GAME_BOTW) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
+    /* After the unlock: the tilt timer takes gamepadLock. The last controller gone: tilt mode ends, so the keyboard drives again. */
+    if (tiltPressed) tilt_toggle("LB + LT");
+    else if (!next.connected && atomic_load(&tiltMode)) tilt_toggle("controller disconnected");
+    else if (atomic_load(&tiltMode) && !runtime_tilt_allowed())
+        tilt_toggle("a controller with a gyro of its own is in use");   /* LB + LT is off for those too (runtime_tilt_allowed) */
+    else if (tiltCancel && atomic_load(&tiltMode)) {
+        uint64_t resetAt = runtime_now_ns() + TILT_RESET_NS;
+        atomic_store(&tiltReset, resetAt ? resetAt : 1);
+        fprintf(stderr, "[totk-input] tilt mode: B pressed, the controller turns back to flat in %.1f s\n", TILT_RESET_NS / 1e9);
+    }
+#endif
 #endif
 #endif
 #endif
@@ -6229,7 +6401,7 @@ void runtime_gamepad_settings_enable(int enabled) {
     pthread_mutex_lock(&gamepadLock);
     settingsShortcutEnabled = !!enabled;
     settingsShortcutPending = 0;
-    settingsShortcutDown = (textPad.buttons & settings_trigger()) == settings_trigger();   /* one held through this waits for a new press */
+    settingsShortcutDown = settings_trigger_down(textPad.buttons, settings_trigger());   /* one held through this waits for a new press */
     pthread_mutex_unlock(&gamepadLock);
 }
 int runtime_gamepad_settings_requested(void) {
@@ -6428,7 +6600,7 @@ void runtime_gamepad_settings_enable(int enabled) {
     pthread_mutex_lock(&gamepadLock);
     settingsShortcutEnabled = !!enabled;
     settingsShortcutPending = 0;
-    settingsShortcutDown = (textPad.buttons & settings_trigger()) == settings_trigger();   /* one held through this waits for a new press */
+    settingsShortcutDown = settings_trigger_down(textPad.buttons, settings_trigger());   /* one held through this waits for a new press */
     pthread_mutex_unlock(&gamepadLock);
 }
 int runtime_gamepad_settings_requested(void) {
@@ -6507,7 +6679,7 @@ void runtime_gamepad_settings_enable(int enabled) {
     pthread_mutex_lock(&gamepadLock);
     settingsShortcutEnabled = !!enabled;
     settingsShortcutPending = 0;
-    settingsShortcutDown = (textPad.buttons & settings_trigger()) == settings_trigger();   /* one held through this waits for a new press */
+    settingsShortcutDown = settings_trigger_down(textPad.buttons, settings_trigger());   /* one held through this waits for a new press */
     pthread_mutex_unlock(&gamepadLock);
 }
 int runtime_gamepad_settings_requested(void) {

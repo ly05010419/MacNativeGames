@@ -7,9 +7,7 @@ static int jamboree_downsample(const p_copy_t2t *c, id<MTLTexture> s, id<MTLText
         !(s.usage & MTLTextureUsageShaderRead) || !(d.usage & MTLTextureUsageShaderWrite) ||
         (c->has_sv && c->sv.set_format && c->sv.format != c->src->d.format) ||
         (c->has_dv && c->dv.set_format && c->dv.format != c->dst->d.format)) return 0;
-    if (!(s.pixelFormat == MTLPixelFormatRGBA8Unorm && d.pixelFormat == MTLPixelFormatRGBA8Unorm) &&
-        !(s.pixelFormat == MTLPixelFormatRGBA16Float && d.pixelFormat == MTLPixelFormatRGBA16Float) &&
-        !(s.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB && d.pixelFormat == MTLPixelFormatRG11B10Float)) return 0;
+    if (!jamboree_copy_formats(s.pixelFormat, d.pixelFormat)) return 0;
 
     const uint32_t rect[] = {c->sr.xoffset, c->sr.yoffset, c->sr.width, c->sr.height,
                              c->dr.xoffset, c->dr.yoffset, c->dr.width, c->dr.height, c->flags, 0, 0, 0};

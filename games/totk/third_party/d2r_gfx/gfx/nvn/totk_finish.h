@@ -26,7 +26,8 @@ static struct {
 #include "totk_smaa.h"
 #include "totk_fxaa_quality.h"
 
-/* RCAS at pct % (0: texel for texel) into format f; kept for the run (a handful of formats x levels). */
+#define FIN_COPY_EASU (-1)   // texel for texel with what the game's HDR upscale does to its result: 0..3.5, alpha 1 (easu_copy_draw)
+/* RCAS at pct % (0: texel for texel; FIN_COPY_EASU) into format f; kept for the run (a handful of formats x levels). */
 static id<MTLRenderPipelineState> fin_ps(MTLPixelFormat f, int pct) {
     for (int i = 0; i < 8; i++) if (g_fin.ps[i] && g_fin.ps_fmt[i] == f && g_fin.ps_pct[i] == pct) return g_fin.ps[i];
     int slot = -1; for (int i = 0; i < 8 && slot < 0; i++) if (!g_fin.ps[i]) slot = i;
@@ -39,6 +40,7 @@ static id<MTLRenderPipelineState> fin_ps(MTLPixelFormat f, int pct) {
         "constant float SHARP = %.4f;\n"
         "fragment float4 fin_fs(V in [[stage_in]], texture2d<float, access::read> t [[texture(0)]]) {\n"
         "  uint2 p = uint2(in.p.xy); float4 c = t.read(p);\n"
+        "  if (SHARP < 0.0) return float4(clamp(c.rgb, 0.0, 3.5), 1.0);\n"
         "  if (SHARP <= 0.0) return c;\n"
         "  uint2 hi = uint2(t.get_width() - 1, t.get_height() - 1);\n"
         "  float3 b = t.read(uint2(p.x, p.y > 0 ? p.y - 1 : 0)).rgb, d = t.read(uint2(p.x > 0 ? p.x - 1 : 0, p.y)).rgb;\n"

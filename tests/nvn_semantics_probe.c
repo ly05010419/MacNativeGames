@@ -11,6 +11,8 @@
    Output: one line per check, "ok <name>" or "FAIL <name>: got <n> want <m>", then "done <failures>". */
 #include NVN_HLE_SOURCE
 
+__thread sigjmp_buf *runtime_fault_guard;
+
 static int g_fail;
 static void expect(const char *name, size_t got, size_t want) {
     if (got == want) printf("ok %s\n", name);
@@ -46,13 +48,19 @@ int main(void) {
 #if defined(GAME_OOT)
     expect("guest queue ordering on by default for Ocarina of Time", QO_DEFAULT, 1);
     expect("queued replay on the guest thread by default for Ocarina of Time", QO_ASYNC_DEFAULT, 0);
-#elif defined(GAME_TOTK2)
+#elif defined(GAME_TOTK2) || defined(GAME_BOTW2)
     /* Tears of the Kingdom NS2 fills its camera block after the submit and then signals the event its frame waits on:
-       without queue ordering the camera went back in 30.5 % of the frames while walking (2026-12-11). */
-    expect("guest queue ordering on by default for Tears of the Kingdom NS2", QO_DEFAULT, 1);
-    expect("queued replay on the queue-order thread by default for Tears of the Kingdom NS2", QO_ASYNC_DEFAULT, 1);
+       without queue ordering the camera went back in 30.5 % of the frames while walking (2026-12-11).
+       Breath of the Wild NS2 replays on the thread that flushes / signals: the queue-order thread is off by default there
+       (2026-12-30, the user's decision; OOT_QO_ASYNC=1 turns it on). */
+    expect("guest queue ordering on by default for NS2 Zelda", QO_DEFAULT, 1);
+#ifdef GAME_BOTW2
+    expect("queued replay on the guest thread by default for Breath of the Wild NS2", QO_ASYNC_DEFAULT, 0);
 #else
-    expect("guest queue ordering off by default outside Ocarina of Time and Tears of the Kingdom NS2", QO_DEFAULT, 0);
+    expect("queued replay on the queue-order thread by default for Tears of the Kingdom NS2", QO_ASYNC_DEFAULT, 1);
+#endif
+#else
+    expect("guest queue ordering off by default outside Ocarina of Time and NS2 Zelda", QO_DEFAULT, 0);
     expect("queued replay on the guest thread by default", QO_ASYNC_DEFAULT, 0);
 #endif
     setenv("OOT_QUEUE_ORDER", "1", 1);   /* the recording-lifetime check below needs it in every configuration */
@@ -97,8 +105,16 @@ int main(void) {
         NVNcommandBuffer rec; fresh(&rec);
         size_t ignored; NVNcommandHandle held = two_ubo(&rec, &ignored);
         const copy_prefix *meta = copy_of(held);
-        static qo_item parked; static int qo_enabled;
-        qo_enabled = qo_on();
+        int qo_enabled = qo_on();
+#ifdef COPY_REFCOUNT_AVAILABLE
+        NVNcommandHandle pinned = qo_enabled ? copy_acquire(held, submits_now()) : 0;
+        h_nvnCommandBufferAddControlMemory(&rec, g_ctl[g_nctl - 1], sizeof g_ctl[0]);   /* the game reuses it: the copy is released */
+        expect("a parked submission keeps its recording (body bytes)", qo_enabled ? meta->body_bytes : 1, qo_enabled ? 2 * sizeof(op_hdr) + 2 * sizeof(p_bind_buf) : 1);
+        if (pinned) copy_unref(copy_of(pinned));   /* it ran */
+        pthread_mutex_lock(&g_copy_mu); size_t left = g_ndetached; pthread_mutex_unlock(&g_copy_mu);
+        expect("once it ran, the released recording is freed", left, 0);
+#else
+        static qo_item parked;
         pthread_mutex_lock(&g_qo_mu);
         parked.seq = ++g_qo_seq; qo_q *Q = &g_qo_q[g_qo_nq++]; Q->head = Q->tail = &parked; parked.Q = Q;
         pthread_mutex_unlock(&g_qo_mu);
@@ -107,6 +123,7 @@ int main(void) {
         pthread_mutex_lock(&g_qo_mu); Q->head = Q->tail = NULL; pthread_mutex_unlock(&g_qo_mu);   /* it ran */
         pthread_mutex_lock(&g_copy_mu); retired_sweep(); size_t left = g_nretired; pthread_mutex_unlock(&g_copy_mu);
         expect("once it ran, the released recording is freed", left, 0);
+#endif
     }
 #endif
 

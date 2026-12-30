@@ -34,6 +34,30 @@ except ImportError:
 from make_mod_manifest import VERSIONS, read_index
 
 HEAPDEF = 'System/HeapSize/Product.Nin_NX_NVN.HeapDef.byml.zs'
+HEAPDEF_OUNCE = 'System/HeapSize/Product.Nin_Ounce_NVN2.HeapDef.byml.zs'
+RESTBL_TK2 = 'System/Resource/ResourceSizeTable.Product.143.Nin_Ounce_NVN2.rsizetable.zs'
+TEXTURE_PACK_VERSIONS = (*VERSIONS, 'tk2')
+
+
+def heapdef_for(version):
+    """The HeapDef table read by `version`."""
+    return HEAPDEF_OUNCE if version == 'tk2' else HEAPDEF
+
+
+def restbl_for(index, version):
+    """The ResourceSizeTable read by `version`.
+
+    tk2 reads only System/Resource/ResourceSizeTable.Product.143.Nin_Ounce_NVN2.rsizetable.zs (never NX or 142);
+    fail explicitly if it is absent from the RomFS index."""
+    if version == 'tk2':
+        if RESTBL_TK2 not in index:
+            raise ValueError(f'tk2 RomFS is missing required {RESTBL_TK2}')
+        return RESTBL_TK2
+    tables = sorted(n for n in index if n.startswith('System/Resource/ResourceSizeTable.') and n.endswith('.rsizetable.zs'))
+    if not tables:
+        raise ValueError('RomFS has no ResourceSizeTable')
+    preferred = [n for n in tables if '.Nin_NX_NVN.' in n]
+    return preferred[-1] if preferred else tables[-1]
 
 
 def heap_size_fields(byml):
@@ -58,14 +82,40 @@ def heap_size_fields(byml):
     return fields
 
 
-def fit_heapdef(original, pack):
-    """The `original` table (decompressed) with each heap the `pack` table makes bigger raised to the pack's size, and
-    the list of (heap, original KiB, pack KiB) raised."""
+def fit_heapdef(original, pack, baseline=None):
+    """The `original` table (decompressed) with each heap the `pack` table raises enforced as an absolute floor
+    (`max(original[name], pack[name])`), and the list of (heap, original KiB, pack KiB) raised.
+
+    Cross-platform contract (`baseline` is the RomFS's stock Switch 1 table when fitting a Switch 1 pack onto
+    Switch 2 Ounce):
+    - Only heaps the pack raised above `baseline` (`pack[name] > baseline[name]`) are applied, so unchanged
+      Switch 1 platform defaults (e.g. NvInitializeGraphics=16384, ReservedByFramework=43008) are never copied
+      onto Switch 2 (0, 34816).
+    - Every heap in `pack` must exist in `baseline`, and every pack-raised heap must exist in `original`
+      (raises ValueError instead of silently dropping deltas).
+    - Each pack-raised heap is applied as an absolute floor `max(original[name], pack[name])` rather than an
+      additive delta, because Switch 2 stock already sizes TextureHeap (4,587,520 KiB) and ゲームグラフィックス
+      (4,699,136 KiB) above the Switch 1 4K pack's targets (3,925,880 / 3,990,392 KiB); adding the +3.4 GiB
+      Switch 1 delta on top would overflow the 10 GiB application pool."""
     out = bytearray(original)
     mine, theirs = heap_size_fields(original), heap_size_fields(pack)
+    base_fields = heap_size_fields(baseline) if baseline is not None else None
+    if base_fields is not None:
+        missing_base = sorted(name for name in theirs if name not in base_fields)
+        if missing_base:
+            raise ValueError(f'baseline HeapDef is missing pack heap(s): {", ".join(missing_base)}')
+        changed = {name for name, pat in theirs.items()
+                   if struct.unpack_from('<i', pack, pat)[0] > struct.unpack_from('<i', baseline, base_fields[name])[0]}
+        missing_target = sorted(name for name in changed if name not in mine)
+        if missing_target:
+            raise ValueError(f'target HeapDef is missing pack-raised heap(s): {", ".join(missing_target)}')
+        candidates = [name for name in mine if name in changed]
+    else:
+        candidates = list(mine)
     raised = []
-    for name, at in mine.items():
+    for name in candidates:
         if name in theirs:
+            at = mine[name]
             old, new = struct.unpack_from('<i', original, at)[0], struct.unpack_from('<i', pack, theirs[name])[0]
             if new > old:
                 struct.pack_into('<i', out, at, new)
@@ -130,13 +180,13 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--app', type=Path, help='the built Tears of the Kingdom.app')
     source.add_argument('--romfs', type=Path, help='a folder holding romfs.bin and runtime-index.bin')
-    parser.add_argument('--version', choices=VERSIONS, help='the game version (default: the mod folder name)')
+    parser.add_argument('--version', choices=TEXTURE_PACK_VERSIONS, help='the game version (default: the mod folder name)')
     args = parser.parse_args()
-    version = args.version or (args.mod.resolve().name if args.mod.resolve().name in VERSIONS else None)
+    version = args.version or (args.mod.resolve().name if args.mod.resolve().name in TEXTURE_PACK_VERSIONS else None)
     romfs = args.romfs
     if args.app:
         if not version:
-            parser.error('name the game version with --version (or name the mod folder v0, v121 or v143)')
+            parser.error('name the game version with --version (or name the mod folder v0, v121, v143 or tk2)')
         romfs = args.app/f'Contents/Resources/totk/extracted/{version}/romfs'
     for need in ('romfs.bin', 'runtime-index.bin'):
         if not (romfs/need).is_file():
@@ -144,22 +194,33 @@ def main():
     if not args.mod.is_dir():
         parser.error(f'{args.mod} is not a folder')
     index = read_index(romfs/'runtime-index.bin')
+    heapdef_name = heapdef_for(version)
     with (romfs/'romfs.bin').open('rb') as image:
         def read(path):
             offset, size = index[path]; image.seek(offset); return image.read(size)
-        heapdef_raw = read(HEAPDEF)
-        restbl = next(p for p in index if p.startswith('System/Resource/ResourceSizeTable.') and p.endswith('.rsizetable.zs'))
+        heapdef_raw = read(heapdef_name)
+        baseline_raw = read(HEAPDEF) if heapdef_name != HEAPDEF and HEAPDEF in index else None
+        restbl = restbl_for(index, version)
         restbl_raw = read(restbl)
 
-    pack_heapdef = args.mod/HEAPDEF
+    pack_heapdef = args.mod/heapdef_name
+    cross_platform = False
+    if not pack_heapdef.is_file() and heapdef_name != HEAPDEF and (args.mod/HEAPDEF).is_file():
+        pack_heapdef = args.mod/HEAPDEF
+        cross_platform = True
     if pack_heapdef.is_file():
-        table, raised = fit_heapdef(zstd.decompress(heapdef_raw), zstd.decompress(pack_heapdef.read_bytes()))
+        if cross_platform and baseline_raw is None:
+            raise ValueError(f'cannot transpose {HEAPDEF} onto {heapdef_name}: RomFS is missing baseline {HEAPDEF}')
+        baseline = zstd.decompress(baseline_raw) if cross_platform else None
+        table, raised = fit_heapdef(zstd.decompress(heapdef_raw), zstd.decompress(pack_heapdef.read_bytes()), baseline=baseline)
         data = zstd.compress(table, level=19)
         assert zstd.decompress(data) == table
-        pack_heapdef.write_bytes(data)
-        print(f'{HEAPDEF}: this version\'s table, ' + (', '.join(f'{n} {o} -> {v} KiB' for n, o, v in raised) or 'no heap raised'))
+        target_heapdef = args.mod/heapdef_name
+        target_heapdef.parent.mkdir(parents=True, exist_ok=True)
+        target_heapdef.write_bytes(data)
+        print(f'{heapdef_name}: this version\'s table, ' + (', '.join(f'{n} {o} -> {v} KiB' for n, o, v in raised) or 'no heap raised'))
     else:
-        print(f'{HEAPDEF}: not in the mod folder, left alone')
+        print(f'{heapdef_name}: not in the mod folder, left alone')
 
     growth = {}
     for file in args.mod.rglob('*'):

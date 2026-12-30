@@ -37,7 +37,10 @@ class OneCommandBufferPerReleasedAllocator(unittest.TestCase):
                 text = path.read_text()
                 self.assertEqual(len(BEGINS.findall(text)), 1, "a second command buffer begins on a submission's own allocator")
                 self.assertRegex(function(text, 'void mtl_sub_begin(void) {'), BEGINS)
-                self.assertIn('beginCommandBufferWithAllocator:alloc_parts_next(g_done)]', function(text, 'static void mtl_sub_split_done('))
+                self.assertRegex(
+                    function(text, 'static void mtl_sub_split_done('),
+                    r'beginCommandBufferWithAllocator:alloc_parts_next\((?:g_done|__atomic_load_n\(&g_done, __ATOMIC_ACQUIRE\))\)\]',
+                )
                 self.assertRegex(text, r'g_alloc_fence\[g_alloc_cur\] = fence; alloc_parts_end\(fence\);')
                 self.assertEqual((path.parent / 'nvn_alloc_parts.h').resolve(), SHARED / 'nvn_alloc_parts.h')
 

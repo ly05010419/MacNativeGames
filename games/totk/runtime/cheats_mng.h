@@ -2031,10 +2031,38 @@ static const char mng_cheats_text[] =
     "[MacNativeGames]\n"
     "\n"
     "[MNG: Equipment Never Wears Out]\n"
-    "14050000 007B09E4 AA0003E1 04000000\n"
-    "007B09E4 910023E1 20000000 14050000\n"
-    "007B09F8 2A0003F5 04000000 007B09F8\n"
-    "2A1F03F5 20000000\n"
+    "14050000 007B09E4 AA0003E1 14050000\n"
+    "007B09F8 2A0003F5 04000000 007B09E4\n"
+    "910023E1 04000000 007B09F8 2A1F03F5\n"
+    "20000000 20000000\n"
+    "\n";
+#elif defined(GAME_BOTW2)
+#define MNG_CHEATS_BID "417ADA05F4C747CD"
+/* MacNativeGames' own cheats for Breath of the Wild Nintendo Switch 2 Edition, in the Atmosphère cheat format: the 金手指 page lists them first. */
+static const char mng_cheats_text[] =
+    "[MacNativeGames]\n"
+    "\n"
+    "[MNG: Equipment Never Wears Out]\n"
+    "14050000 00428B84 AA0003E1 14050000\n"
+    "00428B98 2A0003F5 04000000 00428B84\n"
+    "910023E1 04000000 00428B98 2A1F03F5\n"
+    "20000000 20000000\n"
+    "\n"
+    "[MNG: Invincible (Including Ice Water)]\n"
+    "14050000 0096183C B9000013 04000000\n"
+    "0096183C D503201F 20000000 14050000\n"
+    "0095F3E8 B90002B9 04000000 0095F3E8\n"
+    "D503201F 20000000 14050000 0095F3C8\n"
+    "97FB236B 04000000 0095F3C8 D503201F\n"
+    "20000000\n"
+    "\n"
+    "[MNG: Infinite Stamina]\n"
+    "14050000 00961B20 BD00A668 04000000\n"
+    "00961B20 D503201F 20000000\n"
+    "\n"
+    "[MNG: Infinite Arrows]\n"
+    "14050000 00A3C544 4B160128 04000000\n"
+    "00A3C544 51000128 20000000\n"
     "\n";
 #else
 #define MNG_CHEATS_BID "277178B7DBA1B6D4"
@@ -4065,6 +4093,12 @@ static const struct { const char *name, *zh; } mng_cheat_names_zh[] = {
 #if defined(GAME_BOTW190)
     {"MacNativeGames", "MacNativeGames 自带"},
     {"MNG: Equipment Never Wears Out", "武器、弓和盾的耐久不减"},
+#elif defined(GAME_BOTW2)
+    {"MacNativeGames", "MacNativeGames 自带"},
+    {"MNG: Equipment Never Wears Out", "武器、弓和盾的耐久不减"},
+    {"MNG: Invincible (Including Ice Water)", "生命不减（含冰水）"},
+    {"MNG: Infinite Stamina", "无限耐力"},
+    {"MNG: Infinite Arrows", "箭矢不减"},
 #else
     {"MacNativeGames", "MacNativeGames 自带"},
     {"MNG: Rupees 999999", "卢比 999999"},

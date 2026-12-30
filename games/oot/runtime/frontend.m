@@ -556,7 +556,10 @@ static void front_menubar_fps(void){   // starts the refresh once the window exi
  fpsTimer=[NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t){(void)t;
   int gen=0,fps=dm_gfx_fps_now?dm_gfx_fps_now(&gen):-1;
   NSString *title=fps<0?@"FPS --":gen>0?[NSString stringWithFormat:@"%d+%d FPS",fps,gen]:[NSString stringWithFormat:@"%d FPS",fps];
-  if(fpsMenu&&![fpsMenu.title isEqualToString:title]){fpsMenu.title=title;fpsMenuItem.title=title;}
+  /* In full screen the menu bar is hidden, but each new title still redraws it and has macOS update its own menu bar, and
+     game pictures around that went up a refresh late (system trace, 2026-12-27): the title stays "FPS" there. */
+  NSString *bar=window.styleMask&NSWindowStyleMaskFullScreen?@"FPS":title;
+  if(fpsMenu&&![fpsMenu.title isEqualToString:bar]){fpsMenu.title=bar;fpsMenuItem.title=bar;}
   front_title_fps(title);}];
 }
 /* The drawable follows the window's pixel size; the present pass scales the game picture (1920x1080 docked) into it and
@@ -773,7 +776,7 @@ void runtime_front_run(void(*callback)(void)){
   {uint64_t size=runtime_output_size_current();unsigned w=(unsigned)size,h=(unsigned)(size>>32);if(w&&h){ww=w;wh=h;}}
 #endif
 #ifdef GAME_OOT
-  {int c=settings_oot_canvas_saved();ww=settings_oot_canvases[c].w;wh=settings_oot_canvases[c].h;}   /* the saved resolution's canvas (default 720p): the window opens at the size settings_oot_window_sync keeps */
+  {unsigned w,h;settings_oot_start_size(&w,&h);ww=w;wh=h;}   /* the saved picks' canvas (default 720p): the window opens at the size settings_oot_window_sync keeps */
 #endif
   {const char *e=getenv("TOTK_WINDOW_SIZE");int w=0,h=0;if(e&&sscanf(e,"%dx%d",&w,&h)==2&&w>=320&&h>=180&&w<=8192&&h<=8192){ww=w;wh=h;}}
   CGFloat k=fmin(1,fmin(vis.size.width/ww,(vis.size.height-28)/wh));ww=floor(ww*k);wh=floor(wh*k);

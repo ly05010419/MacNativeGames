@@ -53,7 +53,7 @@ class SeadScript(ScriptCases):
         if name == 'sources':
             self.program(tree / 'prebuilt/macos-arm64/totk_xlate')
         elif name == 'venv':
-            self.program(self.work / 'venv/bin/python')
+            self.environment(self.work / 'venv')
         elif name == 'extract-exefs':
             out = self.after(words, '--output')
             for file in self.script.EXPECTED['exefs_sha256']:

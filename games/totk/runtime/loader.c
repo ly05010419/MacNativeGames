@@ -669,11 +669,11 @@ int runtime_module_offset(uint64_t pc,const char **name,uint64_t *off) {
 #endif
 }
 uintptr_t runtime_frame_controller_return_pc(void) {
-#if defined(GAME_BOTW) || defined(GAME_NS2)
- return 0; /* no survey on Breath of the Wild or a Switch 2 game */
-#elif defined(TOTK_GAME_V143)
+#if defined(GAME_BOTW) || (defined(GAME_NS2) && !defined(GAME_TOTK2))
+ return 0; /* no survey on Breath of the Wild or other Switch 2 games */
+#elif defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
  /* The older graphics diagnostic reads the pre-1.4 controller layout. The survey only needs the system object (caller's x19
-    at x29 + 0x38, same frame as 1.2.1) for its frame-end fence, so 1.4.3 finds it only while TOTK_SURVEY is on. */
+    at x29 + 0x38, same frame as 1.2.1; main+0x2c1e2a8 on NS2 1.4.3) for its frame-end fence, so 1.4.3 / NS2 finds it only while TOTK_SURVEY is on. */
  const char *survey=getenv("TOTK_SURVEY");
  return survey&&!strcmp(survey,"1")?(uintptr_t)modules[0].base+GAME_ADDR(0x8f6cbc):0;
 #else
@@ -858,7 +858,7 @@ int main(int argc,char **argv) {
 #ifdef GAME_LOADS_NRO
  lazy_ready();
 #endif
-#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE
+#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
  /* cheats.c: which words of main the runtime's own patches change (a cheat may not write those), a game start only */
  for(unsigned i=0;i<NM;i++)if(!strcmp(modules[i].name,"main")){if(!strcmp(argv[2],"boot"))runtime_cheats_snapshot(&modules[i]);runtime_game_patches(&modules[i]);if(!strcmp(argv[2],"boot"))runtime_cheats_patched(&modules[i]);}
 #else
@@ -870,7 +870,7 @@ int main(int argc,char **argv) {
 #endif
  verify_identity(!strcmp(argv[2],"probe-identity-negative"));
  for(unsigned i=0;i<NM;i++){seal(&modules[i]);check_permissions(&modules[i]);}
-#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE
+#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
  if(!strcmp(argv[2],"boot"))runtime_cheats_start();   /* cheats.c: the cheat file of this build, its thread */
 #endif
 #if (defined(TOTK_GAME_V143) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE

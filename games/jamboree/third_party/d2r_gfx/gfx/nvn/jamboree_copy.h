@@ -1,5 +1,11 @@
-/* The title downsamples an HDR mip chain and copies an offset sRGB rectangle
-   to a smaller floating-point surface. The latter needs linear-light filtering. */
+/* Keep the format pairs narrow. The sRGB source needs linear-light filtering. */
+static int jamboree_copy_formats(MTLPixelFormat src, MTLPixelFormat dst) {
+    return (src == MTLPixelFormatRGBA8Unorm && dst == MTLPixelFormatRGBA8Unorm) ||
+           (src == MTLPixelFormatRGBA16Float && dst == MTLPixelFormatRGBA16Float) ||
+           (src == MTLPixelFormatRG11B10Float && dst == MTLPixelFormatRG11B10Float) ||
+           (src == MTLPixelFormatRGBA8Unorm_sRGB && dst == MTLPixelFormatRG11B10Float);
+}
+
 static id<MTLComputePipelineState> jamboree_filter(id<MTLDevice> device, NSError **error) {
     NSString *source =
         @"#include <metal_stdlib>\nusing namespace metal;\n"

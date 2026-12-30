@@ -22,6 +22,7 @@
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 22, CONTROLLER_SWITCH_BUTTONS = 16, CONTROLLER_MOUSE_FIRST = 17, CONTROLLER_MOUSE_BUTTONS = 5 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad", "mouse_left", "mouse_right", "mouse_middle", "mouse4", "mouse5"};
@@ -137,6 +138,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 17, CONTROLLER_SWITCH_BUTTONS = 16 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 /* The mouse buttons' lines that games/totk's layout has after the touchpad (the shared settings panel names them from
    here): none in this game, whose mouse only clicks as the keyboard layout says (keyboard_map.h). */
 enum { CONTROLLER_MOUSE_FIRST = CONTROLLER_BUTTONS };
@@ -308,6 +310,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 17, CONTROLLER_SWITCH_BUTTONS = 16 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad"};
@@ -422,6 +425,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 22, CONTROLLER_SWITCH_BUTTONS = 16, CONTROLLER_MOUSE_FIRST = 17, CONTROLLER_MOUSE_BUTTONS = 5 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad", "mouse_left", "mouse_right", "mouse_middle", "mouse4", "mouse5"};
@@ -577,6 +581,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 22, CONTROLLER_SWITCH_BUTTONS = 16, CONTROLLER_MOUSE_FIRST = 17, CONTROLLER_MOUSE_BUTTONS = 5 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad", "mouse_left", "mouse_right", "mouse_middle", "mouse4", "mouse5"};
@@ -774,6 +779,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 17, CONTROLLER_SWITCH_BUTTONS = 16 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad"};
@@ -888,6 +894,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 22, CONTROLLER_SWITCH_BUTTONS = 16, CONTROLLER_MOUSE_FIRST = 17, CONTROLLER_MOUSE_BUTTONS = 5 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad", "mouse_left", "mouse_right", "mouse_middle", "mouse4", "mouse5"};
@@ -1034,6 +1041,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 17, CONTROLLER_SWITCH_BUTTONS = 16 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad"};
@@ -1145,6 +1153,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 22, CONTROLLER_SWITCH_BUTTONS = 16, CONTROLLER_MOUSE_FIRST = 17, CONTROLLER_MOUSE_BUTTONS = 5 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad", "mouse_left", "mouse_right", "mouse_middle", "mouse4", "mouse5"};
@@ -1259,6 +1268,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 17, CONTROLLER_SWITCH_BUTTONS = 16 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad"};
@@ -1373,6 +1383,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 22, CONTROLLER_SWITCH_BUTTONS = 16, CONTROLLER_MOUSE_FIRST = 17, CONTROLLER_MOUSE_BUTTONS = 5 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad", "mouse_left", "mouse_right", "mouse_middle", "mouse4", "mouse5"};
@@ -1521,6 +1532,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 17, CONTROLLER_SWITCH_BUTTONS = 16 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 /* The mouse buttons' lines that games/totk's layout has after the touchpad (the shared settings panel names them from
    here): none in this game, whose mouse only clicks as the keyboard layout says (keyboard_map.h). */
 enum { CONTROLLER_MOUSE_FIRST = CONTROLLER_BUTTONS };
@@ -1695,6 +1707,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 17, CONTROLLER_SWITCH_BUTTONS = 16 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 /* The mouse buttons' lines that games/totk's layout has after the touchpad (the shared settings panel names them from
    here): none in this game, whose mouse only clicks as the keyboard layout says (keyboard_map.h). */
 enum { CONTROLLER_MOUSE_FIRST = CONTROLLER_BUTTONS };
@@ -1866,6 +1879,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 17, CONTROLLER_SWITCH_BUTTONS = 16 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad"};
@@ -1984,6 +1998,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 22, CONTROLLER_SWITCH_BUTTONS = 16, CONTROLLER_MOUSE_FIRST = 17, CONTROLLER_MOUSE_BUTTONS = 5 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad", "mouse_left", "mouse_right", "mouse_middle", "mouse4", "mouse5"};
@@ -2185,6 +2200,7 @@ static inline uint64_t controller_map_apply(const uint16_t map[CONTROLLER_BUTTON
 #include <strings.h>
 
 enum { CONTROLLER_BUTTONS = 22, CONTROLLER_SWITCH_BUTTONS = 16, CONTROLLER_MOUSE_FIRST = 17, CONTROLLER_MOUSE_BUTTONS = 5 };
+enum { CONTROLLER_SETTINGS_CHORD = -1, CONTROLLER_SETTINGS_NONE = -2 };
 static const char *const controller_physical_names[CONTROLLER_BUTTONS] = {
     "south", "east", "west", "north", "l3", "r3", "l1", "r1", "l2", "r2", "menu", "view", "left", "up", "right", "down",
     "touchpad", "mouse_left", "mouse_right", "mouse_middle", "mouse4", "mouse5"};

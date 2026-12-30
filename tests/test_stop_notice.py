@@ -42,7 +42,8 @@ class Words(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.folder = Path(cls.tmp.name)
         cls.programs = {}
-        for name, flags in (('other', []), ('oot', ['-DGAME_OOT=1']), ('botw190', ['-DGAME_BOTW=1', '-DGAME_BOTW190=1'])):
+        for name, flags in (('other', []), ('oot', ['-DGAME_OOT=1']), ('botw190', ['-DGAME_BOTW=1', '-DGAME_BOTW190=1']),
+                            ('bw2', ['-DGAME_BOTW2=1', '-DGAME_NS2=1'])):
             cls.programs[name] = cls.folder / name
             built = subprocess.run(['xcrun', 'clang', '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
                                     '-fsanitize=undefined', '-fno-sanitize-recover=undefined', *flags, f'-I{ROOT / "shared/runtime"}',
@@ -109,11 +110,11 @@ class Words(unittest.TestCase):
         self.assertNotIn('内存', zh)
 
     def test_the_memory_saver_is_named_where_the_card_has_it(self):
-        self.assertEqual(memory_saver.SWITCHES['memory_saver'][1], ('oot', 'botw'))
+        self.assertEqual(memory_saver.SWITCHES['memory_saver'][1], ('oot', 'botw', 'bw2'))
         self.assertEqual(memory_saver.VERSIONS, {'botw': ('1.9.0',)})
         strings = (ROOT / 'launcher/Sources/MNGBuilder/Strings.swift').read_text()
         self.assertIn('static let memorySaver = s("Memory saver mode", "开启省内存模式")', strings)   # what the card calls it
-        for program in ('oot', 'botw190'):
+        for program in ('oot', 'botw190', 'bw2'):
             self.said('gpu-no-memory', '“Memory saver mode” in MNG Launcher', title='has stopped', program=program)
             self.said('gpu-no-memory', '“开启省内存模式”', title='停下了', lang='zh', program=program)
         self.assertNotIn('saver', self.said('gpu-no-memory', title='has stopped'))
@@ -209,9 +210,10 @@ class Renderers(unittest.TestCase):
         self.assertEqual(ends, {POOLS: 1, ROOT / 'shared/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m': 1})
 
     def test_a_gpu_that_stopped(self):
-        """The one guard for every game, and the watchdog that four copies have."""
+        """The one guard for every game, a waiter's end beside it, and the watchdog that four copies have."""
         text = GUARD.read_text()
-        self.assertEqual(text.count('stop_notice_gpu('), 1)
+        self.assertEqual(text.count('stop_notice_gpu('), 2)   # the guard, and a thread that waits for the failed work
+        self.assertRegex(text, r'\n +if \(oom \|\| gpu_error_is_hang\(error\)\) stop_notice_gpu\(oom\);\n +if \(oom\) MDIE\("GPU 内存不足')
         self.assertRegex(text, r'\n +if \(n >= 2\) stop_notice_gpu\(oom\);\n +if \(n >= 2 && oom\) MDIE\("GPU 内存不足[^\n]*\n +if \(n >= 2\) MDIE\("GPU 连续超时')
         watched = 0
         for path in RENDERERS:

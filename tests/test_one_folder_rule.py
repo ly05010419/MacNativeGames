@@ -100,6 +100,15 @@ class Plan(unittest.TestCase):
             out, _ = self.switch_2_app(tmp, 'dkb')
             self.assertEqual(update_runtime.plan(out)['kind'], 'fast')
 
+    def test_an_old_app_without_game_data_and_with_an_old_seed_takes_the_fast_update(self):
+        """Reports 2048 and 2049 (2026-12-28): an app of translation chain v8, from before the game data folder, was given
+        the express update, which then refused its seed."""
+        for stale, kind in ((True, 'fast'), (False, 'express')):
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(update_runtime, 'check_seed_chain', return_value=stale):
+                out, work = self.switch_2_app(tmp, 'pkp', data=False)
+                (work / 'totk/extracted/pkp').mkdir(parents=True)
+                self.assertEqual(update_runtime.plan(out)['kind'], kind)
+
     def test_a_switch_2_app_without_its_game_data_says_what_is_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             out, _ = self.switch_2_app(tmp, 'pkp', data=False)

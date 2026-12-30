@@ -21,6 +21,12 @@ static int guard_ends(NSError *error) {
     gpu_hang_guard(error);
     return 0;
 }
+static int waiter_ends(void) {
+    g_notice = -1; *g_end = *g_order = 0;
+    if (setjmp(g_ends)) return 1;
+    gpu_failure_stop("descriptor input writer");
+    return 0;
+}
 
 #define CHECK(c) do { checks++; if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); return 1; } } while (0)
 static NSError *err(NSString *domain, NSInteger code) {
@@ -45,6 +51,21 @@ int main(int argc, char **argv) { @autoreleasepool {
         CHECK(guard_ends(timeout) && g_notice == 0 && !strcmp(g_order, "details3 notice end"));
         CHECK(strstr(g_end, "GPU 连续超时") && !strstr(g_end, "内存不足"));
         printf("guard: %u checks passed\n", checks); return 0;
+    }
+    if (!strcmp(argv[1], "--waiter")) {   // reports 2143, 2150, 2151: a thread that waits for the failed work ends the game first
+        NSError *timeout = err(MTL4CommandQueueErrorDomain, MTL4CommandQueueErrorTimeout);
+        NSError *full = [NSError errorWithDomain:MTL4CommandQueueErrorDomain code:MTL4CommandQueueErrorTimeout
+            userInfo:@{NSUnderlyingErrorKey:err(MTL4CommandQueueErrorDomain, MTL4CommandQueueErrorOutOfMemory)}];
+        gpu_trace_pipeline(@"pipeline=r0");
+        CHECK(waiter_ends() && g_notice == -1 && strstr(g_end, "descriptor input writer") && strstr(g_end, "no error kept"));
+        gpu_error_report(err(MTL4CommandQueueErrorDomain, MTL4CommandQueueErrorNotPermitted), gpu_trace_take(1, 1, 0, @"main-mid"), 0, 0, nil);
+        gpu_error_report(timeout, gpu_trace_take(1, 1, 0, @"main-mid"), 0, 0, nil);   // the first one stays
+        CHECK(waiter_ends() && g_notice == -1 && strstr(g_end, "GPU 提交失败") && !strstr(g_end, "内存不足"));
+        gpu_error_report(full, gpu_trace_take(1, 1, 1, @"main-mid"), 0, 0, nil);      // but no memory left is the reason
+        gpu_error_report(timeout, gpu_trace_take(1, 1, 2, @"main-final"), 0, 0, nil);
+        CHECK(waiter_ends() && g_notice == 1 && !strcmp(g_order, "notice end"));
+        CHECK(strstr(g_end, "GPU 内存不足") && strstr(g_end, " MB，这台 Mac 共 ") && strstr(g_end, "descriptor input writer"));
+        printf("waiter: %u checks passed\n", checks); return 0;
     }
     setenv("OOT_GPU_ERROR_LOG", argv[1], 1);
     CHECK(gpu_error_is_hang(err(MTL4CommandQueueErrorDomain, MTL4CommandQueueErrorTimeout)));

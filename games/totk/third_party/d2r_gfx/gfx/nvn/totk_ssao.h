@@ -31,70 +31,151 @@ static int ssao_on(void) {
     return on;
 #endif
 }
-static _Atomic int g_ssao_v[3] = {-1, -1, -1};   // strength %, radius %, extra pairs; -1 = environment not read yet
+/* Locked atomic SSAO configuration snapshot: strength %, radius %, extra pairs, and off-bitmask are published together
+   under g_ssao_lock with a single monotonic generation bump so concurrent drawers never observe torn strength/radius pairs. */
+static struct { int v[3], off, inited; uint64_t gen; } g_ssao_cfg = {{-1, -1, -1}, 0, 0, 1};
 static const char *const k_ssao_env[3] = {"TOTK_SSAO_STRENGTH", "TOTK_SSAO_RADIUS", "TOTK_SSAO_PAIRS"};
 static const int k_ssao_max[3] = {800, 400, 8};
-static int ssao_param(int i) {   // the environment value goes in only while the slot is unset (a flag is never overwritten)
-    int v = atomic_load(&g_ssao_v[i]);
-    if (v < 0) { const char *e = getenv(k_ssao_env[i]); v = e ? atoi(e) : i < 2 ? atomic_load(&g_ssao_saved) : 0; v = v < 0 ? 0 : v > k_ssao_max[i] ? k_ssao_max[i] : v;
-                 int was = -1; if (!atomic_compare_exchange_strong(&g_ssao_v[i], &was, v)) v = was; }
-    return v;
+static os_unfair_lock g_ssao_lock = OS_UNFAIR_LOCK_INIT;
+static _Atomic uint64_t g_ssao_gen = 1;
+static _Atomic int g_ssao_failed_n;   // > 0 if any AO shader failed patch/compile and fell back to stock
+static void ssao_init_locked(void) {
+    if (g_ssao_cfg.inited) return;
+    int saved = atomic_load(&g_ssao_saved);
+    for (int i = 0; i < 3; i++) {
+        const char *e = getenv(k_ssao_env[i]);
+        int v = e ? atoi(e) : (i < 2 ? saved : 0);
+        g_ssao_cfg.v[i] = v < 0 ? 0 : v > k_ssao_max[i] ? k_ssao_max[i] : v;
+    }
+    g_ssao_cfg.inited = 1;
 }
-static _Atomic int g_ssao_off;   // the effect switches (totk_fx.h) as w: bit 0 no ambient occlusion, bit 1 no shadows (TOTK)
-static void ssao_values(float p[4]) { p[0] = ssao_param(0) / 100.0f; p[1] = ssao_param(1) / 100.0f; p[2] = (float)ssao_param(2); p[3] = (float)atomic_load(&g_ssao_off); }
+static void ssao_snapshot_locked(float p[4], uint64_t *gen_out) {
+    ssao_init_locked();
+    p[0] = g_ssao_cfg.v[0] / 100.0f; p[1] = g_ssao_cfg.v[1] / 100.0f;
+    p[2] = (float)g_ssao_cfg.v[2]; p[3] = (float)g_ssao_cfg.off;
+    if (gen_out) *gen_out = g_ssao_cfg.gen;
+}
+static void ssao_snapshot(float p[4], uint64_t *gen_out) {
+    os_unfair_lock_lock(&g_ssao_lock);
+    ssao_snapshot_locked(p, gen_out);
+    os_unfair_lock_unlock(&g_ssao_lock);
+}
 #define SSAO_MARK "// totk-ssao\n"   // first line of a patched source and of every variant made from it (variant_library)
 
-/* TOTK_SSAO: the patched shaders (weak: a library the prediction cache drops goes away). Own lock: g_shcache is the submit
-   thread's unlocked dictionary and g_rmu guards the texture / sampler registry. c1 is shared-storage memory the draws read
-   directly, so a write reaches the next draws; a frame already in flight may see it part-way (harmless for tuning). */
-static NSHashTable<NvShader *> *g_ssao_live; static os_unfair_lock g_ssao_lock = OS_UNFAIR_LOCK_INIT;
-static void ssao_slot_write(NvShader *o, const float p[4]) { memcpy((uint8_t *)o->c1buf.contents + o->c1off + 16u * (unsigned)o->ssao_slot, p, 16); }
+/* GPU-safe c1 ring slot selector: never overwrites a slot whose last bound submission fence > done (still in flight on GPU).
+   Returns the slot index [0..3] and sets *evict_out = 1 if all 4 slots are still in flight (caller allocates a fresh buffer
+   and retires the old slot via defer_obj_release). Pure C for deterministic concurrency / ring-rotation tests. */
+enum { SSAO_C1_RING = 4 };
+static inline int ssao_ring_pick(const uint64_t fences[SSAO_C1_RING], int cur, uint64_t done, int *evict_out) {
+    for (int k = 1; k < SSAO_C1_RING; k++) {
+        int j = (cur + k) % SSAO_C1_RING;
+        if (fences[j] <= done) { *evict_out = 0; return j; }
+    }
+    if (cur >= 0 && cur < SSAO_C1_RING && fences[cur] <= done) { *evict_out = 0; return cur; }
+    *evict_out = 1;
+    return (cur + 1) % SSAO_C1_RING;
+}
+#ifdef NVN_SHADER_HAS_SSAO_RING
+static id<MTLBuffer> ssao_alloc_c1(NvShader *o, const float p[4]) {
+    id<MTLBuffer> b = [g_dev newBufferWithLength:C1_DECL_SIZE options:MTLResourceStorageModeShared];
+    if (!b) MDIE("ssao c1 缓冲分配失败");
+    res_add(b);
+    memset(b.contents, 0, C1_DECL_SIZE);
+    size_t len = o->rf.c1_len;
+    if (len > C1_DECL_SIZE) len = C1_DECL_SIZE;
+    if (o->rf.c1 && len) memcpy(b.contents, o->rf.c1, len);
+    memcpy((uint8_t *)b.contents + 16u * (unsigned)o->ssao_slot, p, 16);
+    return b;
+}
 static void ssao_put(NvShader *o) {   // after c1_store, before any draw can read the slot
-    os_unfair_lock_lock(&g_ssao_lock);   // values read under the lock: a flag changing them now writes this shader too
-    float p[4]; ssao_values(p);
-    if (!g_ssao_live) g_ssao_live = [NSHashTable weakObjectsHashTable];
-    ssao_slot_write(o, p); [g_ssao_live addObject:o];
-    os_unfair_lock_unlock(&g_ssao_lock);
-    MLOG("[ssao] %s: c1 %s, parameters at +%zu", o->key, o->c1buf.length == C1_DECL_SIZE ? "of its own" : "in a shared bank", o->c1off + 16u * (size_t)o->ssao_slot);
+    float p[4]; uint64_t gen = 0; ssao_snapshot(p, &gen);
+    id<MTLBuffer> b = ssao_alloc_c1(o, p);
+    o->ssao_ring[0] = b; o->ssao_gpu[0] = b.gpuAddress; o->ssao_fence[0] = 0; o->ssao_gen[0] = gen; o->ssao_cur = 0;
+    for (int k = 1; k < SSAO_C1_RING; k++) { o->ssao_ring[k] = nil; o->ssao_gpu[k] = 0; o->ssao_fence[k] = 0; o->ssao_gen[k] = 0; }
+    o->c1buf = b; o->c1_gpu = b.gpuAddress; o->c1off = 0;
+    MLOG("[ssao] %s: GPU-safe c1 ring (%d slots), parameters at +%zu", o->key, SSAO_C1_RING, 16u * (size_t)o->ssao_slot);
 }
-static int ssao_write_all(void) {
-    int n = 0;
-    os_unfair_lock_lock(&g_ssao_lock);
-    float p[4]; ssao_values(p);
-    for (NvShader *o in g_ssao_live.allObjects) { ssao_slot_write(o, p); n++; }
-    os_unfair_lock_unlock(&g_ssao_lock);
-    return n;
+/* Draw-time c1 bind for patched SSAO shaders (submit thread): rotates across GPU-idle ring slots whenever g_ssao_gen
+   advances, retiring overflow buffers via defer_obj_release so in-flight GPU reads are never mutated in place. */
+static void ssao_c1_bind(NvShader *o, __unsafe_unretained id<MTLBuffer> *cb_out, uint64_t *gpu_out) {
+    uint64_t sub_fence = g_fence + 1;
+    uint64_t cur_gen = atomic_load_explicit(&g_ssao_gen, memory_order_acquire);
+    int cur = o->ssao_cur;
+    if (cur >= 0 && cur < SSAO_C1_RING && o->ssao_ring[cur] && o->ssao_gen[cur] == cur_gen) {
+        o->ssao_fence[cur] = sub_fence;
+        *cb_out = o->ssao_ring[cur]; *gpu_out = o->ssao_gpu[cur];
+        return;
+    }
+    float p[4]; uint64_t gen = 0; ssao_snapshot(p, &gen);
+    uint64_t done = __atomic_load_n(&g_done, __ATOMIC_ACQUIRE);
+    int evict = 0;
+    int j = ssao_ring_pick(o->ssao_fence, cur, done, &evict);
+    if (!o->ssao_ring[j] || evict) {
+        id<MTLBuffer> nb = ssao_alloc_c1(o, p);
+        if (o->ssao_ring[j]) defer_obj_release(o->ssao_ring[j]);
+        o->ssao_ring[j] = nb; o->ssao_gpu[j] = nb.gpuAddress;
+    } else {
+        memcpy((uint8_t *)o->ssao_ring[j].contents + 16u * (unsigned)o->ssao_slot, p, 16);
+    }
+    o->ssao_gen[j] = gen; o->ssao_fence[j] = sub_fence; o->ssao_cur = j;
+    *cb_out = o->ssao_ring[j]; *gpu_out = o->ssao_gpu[j];
 }
+#else
+static void ssao_put(NvShader *o) {   // fallback for symlinked graphics layers whose NvShader predates ssao_ring
+    float p[4]; ssao_snapshot(p, NULL);
+    memcpy((uint8_t *)o->c1buf.contents + o->c1off + 16u * (unsigned)o->ssao_slot, p, 16);
+}
+#endif
 
 /* "flag ssao_strength_pct | ssao_radius_pct | ssao_pairs <n>" (dm_gfx_set_flag): 1 when the name is one of them. */
 static int ssao_flag(const char *name, int v) {
     if (strcmp(name, "ssao_strength_pct") && strcmp(name, "ssao_radius_pct") && strcmp(name, "ssao_pairs")) return 0;
     int i = name[5] == 's' ? 0 : name[5] == 'r' ? 1 : 2;
     if (v < 0 || v > k_ssao_max[i]) { MLOG("[flag] %s requires 0..%d (0 = stock)", name, k_ssao_max[i]); return 1; }
-    for (int j = 0; j < 3; j++) (void)ssao_param(j);   // the environment's values first: they never overwrite this one
-    atomic_store(&g_ssao_v[i], v);
+    float p[4];
+    os_unfair_lock_lock(&g_ssao_lock);
+    ssao_init_locked();
+    g_ssao_cfg.v[i] = v;
+    uint64_t gen = ++g_ssao_cfg.gen;
+    atomic_store_explicit(&g_ssao_gen, gen, memory_order_release);
+    ssao_snapshot_locked(p, NULL);
+    os_unfair_lock_unlock(&g_ssao_lock);
     if (!ssao_on()) { MLOG("【红】[flag] %s = %d kept, but the game started without TOTK_SSAO=1: no shader carries the parameters", name, v); return 1; }
-    float p[4]; ssao_values(p); int n = ssao_write_all();
-    MLOG("[flag] %s = %d: AO strength %.2f, radius %.2f, extra pairs %.0f in %d shader(s) (0 = stock; the shaders cap strength at 8, radius to 0.25 .. 4, BotW extra sets at 3)", name, v, p[0], p[1], p[2], n); return 1;
+    MLOG("[flag] %s = %d: AO strength %.2f, radius %.2f, extra pairs %.0f (gen %llu; 0 = stock)", name, v, p[0], p[1], p[2], (unsigned long long)gen); return 1;
 }
 
 /* The settings panel's row (Mac): dm_gfx_ssao_start before the guest starts, with the saved strength / radius percent
    (0 = off); dm_gfx_ssao_locked when the environment decides; dm_gfx_ssao_live whether this run's shaders carry the
-   parameters (not with TOTK_SSAO=0); dm_gfx_ssao_set changes them in play, 0 back to the stock AO bit for bit. */
+   parameters (0 with TOTK_SSAO=0 or when any AO shader fell back to stock); dm_gfx_ssao_set updates strength & radius
+   atomically in a single snapshot so no draw can observe a torn pair. */
 void dm_gfx_ssao_start(int pct) { atomic_store(&g_ssao_saved, pct > 0 ? pct : 0); }
 int dm_gfx_ssao_locked(void) { return getenv("TOTK_SSAO") || getenv("TOTK_SSAO_STRENGTH") || getenv("TOTK_SSAO_RADIUS"); }
-int dm_gfx_ssao_live(void) { return ssao_on(); }
-/* The effect switches (totk_fx.h): the AO (bit 0; TOTK and BotW 1.9.0) or the sun's shadows (bit 1; TOTK 1.4.3) off in
-   every patched shader at once. */
+int dm_gfx_ssao_live(void) { return ssao_on() && atomic_load(&g_ssao_failed_n) == 0; }
+/* The effect switches (totk_fx.h): the AO (bit 0; TOTK and BotW 1.9.0/NS2) or the sun's shadows (bit 1; TOTK 1.4.3). */
 static void ssao_set_off_bit(int bit, int off) {
-    if (off) atomic_fetch_or(&g_ssao_off, bit); else atomic_fetch_and(&g_ssao_off, ~bit);
-    if (ssao_on()) ssao_write_all();
+    os_unfair_lock_lock(&g_ssao_lock);
+    ssao_init_locked();
+    if (off) g_ssao_cfg.off |= bit; else g_ssao_cfg.off &= ~bit;
+    uint64_t gen = ++g_ssao_cfg.gen;
+    atomic_store_explicit(&g_ssao_gen, gen, memory_order_release);
+    os_unfair_lock_unlock(&g_ssao_lock);
 }
 static void ssao_set_off(int off) { ssao_set_off_bit(1, off); }
 static void ssao_set_shadow_off(int off) { ssao_set_off_bit(2, off); }
 void dm_gfx_ssao_set(int pct) {
     if (!ssao_on()) return;
-    ssao_flag("ssao_strength_pct", pct); ssao_flag("ssao_radius_pct", pct);
+    int s = pct < 0 ? 0 : pct > k_ssao_max[0] ? k_ssao_max[0] : pct;
+    int r = pct < 0 ? 0 : pct > k_ssao_max[1] ? k_ssao_max[1] : pct;
+    float p[4];
+    os_unfair_lock_lock(&g_ssao_lock);
+    ssao_init_locked();
+    g_ssao_cfg.v[0] = s;
+    g_ssao_cfg.v[1] = r;
+    uint64_t gen = ++g_ssao_cfg.gen;
+    atomic_store_explicit(&g_ssao_gen, gen, memory_order_release);
+    ssao_snapshot_locked(p, NULL);
+    os_unfair_lock_unlock(&g_ssao_lock);
+    MLOG("[ssao] panel set %d%%: AO strength %.2f, radius %.2f, extra pairs %.0f (gen %llu)", pct, p[0], p[1], p[2], (unsigned long long)gen);
 }
 
 /* TOTK_SSAO source rewrite. The helper goes in front of the fragment entry and the one line that stores the AO value
@@ -309,6 +390,66 @@ static const char k_ssao_helper_tk2[] =
     "    return (-occ) + 1.0;\n"
     "}\n"
     "// ---- end TOTK_SSAO ----\n";
+/* Breath of the Wild NS2's shadow pre-pass (9cdb346fa26cfe73, uking_sys.product.sbfsha uking_deferred_enable_direct_ssao=1):
+   Nintendo replaced 1.9.0's 4-tap pair AO with 8-tap Alchemy AO using a 4x4 dither table in c1[0..7], radius in c4[64].w,
+   material bias in _1283 (c4[64].x or 0.03) and strength gain in _1675 (c4[64].y[*c4[64].z]). c1[8] is zero-filled and unread. */
+static const char k_ssao_helper_bw2[] =
+    "// ---- TOTK_SSAO (BotW NS2's Alchemy AO in the shadow pre-pass 9cdb346fa26cfe73): live parameters in c1[8] ----\n"
+    "static inline float bw2_ssao_tap(float2 uv, float2 dir, float d, float2 fr, float2 pj, float3 pc, float3 nrm,\n"
+    "                                 float zs, float zb, float bias, texture2d<float> tex, sampler smp)\n"
+    "{\n"
+    "    float2 t = float2(fma(dir.x, d, uv.x), fma(dir.y, d, uv.y));\n"
+    "    float z = fma(tex.sample(smp, select(t, float2(0.0), isnan(t))).x, zs, zb);\n"
+    "    float tx = fma(pj.x, 0.5, t.x + (-0.5));\n"
+    "    float ty = fma(pj.y, -0.5, t.y + (-0.5));\n"
+    "    float vx = fma(-z, fr.x * tx, -pc.x);\n"
+    "    float vy = fma(-z, fr.y * ty, -pc.y);\n"
+    "    float vz = pc.z + (-z);\n"
+    "    float nv = fma(nrm.z, vz, fma(nrm.x, vx, nrm.y * vy));\n"
+    "    float vv = fma(vz, vz, fma(vx, vx, vy * vy));\n"
+    "    return precise::clamp((nv + (-bias)) * (1.0 / spvFAdd(vv, 9.9999997473787516355514526367188e-05)), 0.0, 1.0);\n"
+    "}\n"
+    "\n"
+    "static inline float bw2_ssao_ao(float stock_ao, float stock_sum, float gain, float bias, float rad, float4 p,\n"
+    "                                float2 uv, float2 dir, float2 fr, float2 pj, float3 pc, float3 nrm,\n"
+    "                                float zs, float zb, texture2d<float> tex, sampler smp)\n"
+    "{\n"
+    "    p = select(p, float4(0.0), isnan(p));\n"
+    "    if (fmod(p.w, 2.0) >= 0.5)\n"
+    "        return 1.0;\n"
+    "    if (all(p.xyz == float3(0.0)))\n"
+    "        return stock_ao;\n"
+    "    const float s = p.x > 0.0 ? min(p.x, 8.0) : 1.0;\n"
+    "    const float r = p.y > 0.0 ? clamp(p.y, 0.25, 4.0) : 1.0;\n"
+    "    const int n = p.z >= 0.5 ? int(min(p.z, 8.0) + 0.5) : 0;\n"
+    "    float sum = stock_sum;\n"
+    "    if (r != 1.0)\n"
+    "    {\n"
+    "        sum = 0.0;\n"
+    "        for (int k = 0; k < 4; k++)\n"
+    "        {\n"
+    "            const float d = (0.125 + 0.25 * float(k)) * rad * r;\n"
+    "            sum += bw2_ssao_tap(uv, dir, d, fr, pj, pc, nrm, zs, zb, bias, tex, smp)\n"
+    "                 + bw2_ssao_tap(uv, dir, -d, fr, pj, pc, nrm, zs, zb, bias, tex, smp);\n"
+    "        }\n"
+    "    }\n"
+    "    if (n > 0)\n"
+    "    {\n"
+    "        const float2 perp = float2(-dir.y, dir.x);\n"
+    "        const float R = rad * r;\n"
+    "        float e = 0.0;\n"
+    "        for (int k = 1; k <= n; k++)\n"
+    "        {\n"
+    "            const float d = R * ((float(k) - 0.5) / float(n));\n"
+    "            e += bw2_ssao_tap(uv, perp, d, fr, pj, pc, nrm, zs, zb, bias, tex, smp)\n"
+    "               + bw2_ssao_tap(uv, perp, -d, fr, pj, pc, nrm, zs, zb, bias, tex, smp);\n"
+    "        }\n"
+    "        sum += e;\n"
+    "    }\n"
+    "    const float occ = precise::clamp(gain * sum * (1.0 / float(8 + 2 * n)) * s * r, 0.0, 1.0);\n"
+    "    return (-occ) + 1.0;\n"
+    "}\n"
+    "// ---- end TOTK_SSAO ----\n";
 /* shadow_store / shadow_call (TOTK): the sun's shadow term, the colour target's .x (traced to the five shadow-map
    sample_compare taps of fp_t_tcb_14, 2026-10-30; its own default is 1.0, lit): 1.0 while the shadows switch is off. */
 static const struct { const char *prefix; int slot; const char *helper, *store, *call, *shadow_store, *shadow_call; } k_ssao_keys[] = {
@@ -344,14 +485,105 @@ static const struct { const char *prefix; int slot; const char *helper, *store, 
     {"0eeb23f2b287a638", 3, k_ssao_helper_botw,
      "_302 = as_type<int>(_1051);",
      "_302 = as_type<int>(totk_ssao_botw(_1051, (*spvDescriptorSet0.fp_c1)._m0[3], (*spvDescriptorSet0.fp_c1)._m0[0], (*spvDescriptorSet0.fp_c1)._m0[1], (*spvDescriptorSet0.fp_c1)._m0[2], (*spvDescriptorSet0.fp_c3)._m0[16].x, spvDescriptorSet0.fp_t_tcb_20, spvDescriptorSet0.fp_t_tcb_20Smplr, _853, _851, _847, _849, _839, _78, _891, _893, _905, _909));", NULL, NULL},
+    /* Breath of the Wild NS2 (helper above): checked on both seed variants (-b7530f698e76_b and -8b961ecd903b_b) and compiled offline. */
+    {"9cdb346fa26cfe73", 8, k_ssao_helper_bw2,
+     "_294 = as_type<int>(_1687);",
+     "_294 = as_type<int>(bw2_ssao_ao(_1687, _1677, _1675, _1283, (*spvDescriptorSet0.fp_c4)._m0[64].w, (*spvDescriptorSet0.fp_c1)._m0[8], float2(_96, _98), float2(_1103, _1105), float2(_1181, _1183), float2((*spvDescriptorSet0.fp_c3)._m0[7].z, (*spvDescriptorSet0.fp_c3)._m0[8].z), float3(_179, _185, _191), float3(_277, _279, _281), (*spvDescriptorSet0.fp_c3)._m0[16].x, (*spvDescriptorSet0.fp_c3)._m0[14].x, spvDescriptorSet0.fp_t_tcb_22, spvDescriptorSet0.fp_t_tcb_22Smplr));", NULL, NULL},
 };
 static int ssao_entry(const char *key) {
     for (int i = 0; i < (int)(sizeof k_ssao_keys / sizeof *k_ssao_keys); i++) if (!strncmp(key, k_ssao_keys[i].prefix, 16)) return i;
     return -1;
 }
+/* Pure-C c1 slot safety verifier: rejects literal reads of `slot` AND rejects all dynamic `_c1)._m0[...]` indexing
+   unless the dynamic expression is mathematically proven from the preceding SPIRV-Cross 4x4 dither bitmask chain to stay
+   strictly within 0..7 (< slot). Any unproven, altered, or out-of-range dynamic index is rejected. */
+static int ssao_var_tok(const char *s, size_t n, char out[32]) {
+    if (!n || n >= 32 || s[0] != '_') return 0;
+    for (size_t i = 1; i < n; i++) if (s[i] < '0' || s[i] > '9') return 0;
+    memcpy(out, s, n); out[n] = 0; return 1;
+}
+static const char *ssao_find_def(const char *src, const char *limit, const char *type_prefix, const char *var) {
+    char pat[64]; snprintf(pat, sizeof pat, "%s %s = ", type_prefix, var);
+    size_t plen = strlen(pat);
+    for (const char *p = src; (p = strstr(p, pat)) && p < limit; p += plen) {
+        if (p == src || p[-1] == ' ' || p[-1] == '\n' || p[-1] == '\t') return p + plen;
+    }
+    return NULL;
+}
+static int ssao_prove_u4x4_fidx(const char *src, const char *limit, const char *uvar) {
+    /* Prove `uint uvar = uint(int(uint(svar) >> uint(2)));` where `svar = mvar << 3`, `mvar = hi | lo`,
+       `hi = 12 & ...` (0,4,8,12) and `lo = (-13) & avar`, `avar = ... & 3` (0..3) => mvar in 0..15, uvar in {0,2..30}. */
+    const char *rhs = ssao_find_def(src, limit, "uint", uvar);
+    if (!rhs || strncmp(rhs, "uint(int(uint(", 14)) return 0;
+    const char *s0 = rhs + 14, *s1 = strstr(s0, ") >> uint(2)));"); if (!s1) return 0;
+    char svar[32]; if (!ssao_var_tok(s0, (size_t)(s1 - s0), svar)) return 0;
+    const char *sr = ssao_find_def(src, rhs, "int", svar); if (!sr) return 0;
+    const char *m1 = strstr(sr, " << 3;"); if (!m1) return 0;
+    char mvar[32]; if (!ssao_var_tok(sr, (size_t)(m1 - sr), mvar)) return 0;
+    const char *mr = ssao_find_def(src, sr, "int", mvar); if (!mr) return 0;
+    const char *bar = strstr(mr, " | "), *semi = bar ? strchr(bar + 3, ';') : NULL; if (!bar || !semi) return 0;
+    char hivar[32], lovar[32];
+    if (!ssao_var_tok(mr, (size_t)(bar - mr), hivar) || !ssao_var_tok(bar + 3, (size_t)(semi - (bar + 3)), lovar)) return 0;
+    const char *hr = ssao_find_def(src, mr, "int", hivar), *lr = ssao_find_def(src, mr, "int", lovar);
+    if (!hr || !lr) return 0;
+    if (strncmp(hr, "12 & ", 5) != 0) return 0;
+    if (strncmp(lr, "(-13) & ", 8) != 0) return 0;
+    const char *lsemi = strchr(lr + 8, ';'); if (!lsemi) return 0;
+    char avar[32]; if (!ssao_var_tok(lr + 8, (size_t)(lsemi - (lr + 8)), avar)) return 0;
+    const char *ar = ssao_find_def(src, lr, "int", avar);
+    if (!ar) return 0;
+    const char *asemi = strchr(ar, ';'); if (!asemi || asemi - ar < 4 || strncmp(asemi - 4, " & 3", 4) != 0) return 0;
+    return 1;
+}
+static int ssao_prove_dyn_lt8(const char *src, const char *at, const char *expr, size_t elen) {
+    if (elen < 7 || strncmp(expr, "int(", 4) != 0 || expr[elen - 1] != ')') return 0;
+    char vvar[32]; if (!ssao_var_tok(expr + 4, elen - 5, vvar)) return 0;
+    const char *vr = ssao_find_def(src, at, "uint", vvar); if (!vr) return 0;
+    if (!strncmp(vr, "uint(int(uint(int(", 18)) {
+        const char *u0 = vr + 18, *u1 = strstr(u0, ")) >> uint(2)));");
+        char uvar[32];
+        return u1 && ssao_var_tok(u0, (size_t)(u1 - u0), uvar) && ssao_prove_u4x4_fidx(src, vr, uvar);
+    }
+    if (!strncmp(vr, "uint(int(uint(", 14)) {
+        const char *p0 = vr + 14, *p1 = strstr(p0, ") >> uint(2)));");
+        char pvar[32]; if (!p1 || !ssao_var_tok(p0, (size_t)(p1 - p0), pvar)) return 0;
+        const char *pr = ssao_find_def(src, vr, "int", pvar);
+        if (!pr || strncmp(pr, "int(", 4) != 0) return 0;
+        const char *u0 = pr + 4, *u1 = strstr(u0, ") + 1;");
+        char uvar[32];
+        return u1 && ssao_var_tok(u0, (size_t)(u1 - u0), uvar) && ssao_prove_u4x4_fidx(src, pr, uvar);
+    }
+    return 0;
+}
+static int ssao_c1_slot_safe(const char *src, int slot, const char **why) {
+    if (!src) { *why = "no MSL source"; return 0; }
+    for (const char *p = src; (p = strstr(p, "_c1)._m0[")); ) {
+        const char *idx_s = p + 9;
+        const char *rb = strchr(idx_s, ']');
+        if (!rb) { *why = "malformed c1 index expression"; return 0; }
+        size_t len = (size_t)(rb - idx_s);
+        char *end = NULL;
+        if (len > 0 && idx_s[0] >= '0' && idx_s[0] <= '9') {
+            unsigned long idx = strtoul(idx_s, &end, 10);
+            if (end && *end == 'u') end++;
+            if (end == rb) {
+                if (idx == (unsigned long)slot) { *why = "the stock source reads the parameter slot"; return 0; }
+                p = rb + 1; continue;
+            }
+        }
+        /* Dynamic index on c1: reject unless slot >= 8 and mathematically proven in 0..7. */
+        if (slot < 8 || !ssao_prove_dyn_lt8(src, p, idx_s, len)) {
+            *why = "the stock source indexes c1 dynamically";
+            return 0;
+        }
+        p = rb + 1;
+    }
+    return 1;
+}
 static NSString *ssao_patch_src(NvShader *o, NSString *src, int i, const char **why) {
     const int slot = k_ssao_keys[i].slot;
-    if ([src rangeOfString:[NSString stringWithFormat:@"_c1)._m0[%d]", slot]].location != NSNotFound) { *why = "the stock source reads the parameter slot"; return nil; }
+    if (!src) { *why = "no MSL source (a precompiled library)"; return nil; }
+    if (!ssao_c1_slot_safe(src.UTF8String, slot, why)) return nil;
     for (int b = 0; b < 16; b++) if (slot * 16 + b < o->rf.c1_len && o->rf.c1[slot * 16 + b]) { *why = "the parameter slot holds constant data"; return nil; }   // past c1_len reads 0
     NSString *entry = @"fragment main0_out main0(", *store = @(k_ssao_keys[i].store);
     if ([src componentsSeparatedByString:entry].count != 2) { *why = "the fragment entry is not there exactly once"; return nil; }
@@ -370,14 +602,19 @@ static NSString *ssao_patch_src(NvShader *o, NSString *src, int i, const char **
 
 /* shader_load, for a fragment shader with a c1 while TOTK_SSAO=1: one of k_ssao_keys gets its patched source compiled into
    o->fn and o->ssao_slot set, and the patched source is returned (the scans after it -- depth output, driver reads, stores,
-   c1 sharing -- and the variants made from it then see it); any other shader, or a failed patch, returns src. */
+   c1 sharing -- and the variants made from it then see it); any other shader, or a failed patch, returns src and records
+   g_ssao_failed_n so dm_gfx_ssao_live() surfaces the stock fallback to the settings UI. */
 static NSString *ssao_patch(NvShader *o, NSString *src, NSString *entry_name) {
     int i = ssao_entry(o->key); if (i < 0) return src;
     const char *why = "no MSL source (a precompiled library)"; NSError *pe = nil; uint64_t t0 = bp_now();
     NSString *ps = src ? ssao_patch_src(o, src, i, &why) : nil;
     id<MTLLibrary> pl = ps ? totk_msl_library(ps, &pe) : nil;   // not variant_library: never recorded into the packaged variants
-    id<MTLFunction> pf = pl ? [pl newFunctionWithName:entry_name] : nil;
-    if (!pf) { MLOG("【红】[ssao] %s: %s; this shader stays stock", o->key, ps ? (pe ? pe.localizedDescription.UTF8String : "no entry function") : why); return src; }
+    id<MTLFunction> pf = lib_fn(pl, entry_name);
+    if (!pf) {
+        atomic_fetch_add(&g_ssao_failed_n, 1);
+        MLOG("【红】[ssao] %s: %s; this shader stays stock (SSAO UI disabled)", o->key, ps ? (pe ? pe.localizedDescription.UTF8String : "no entry function") : why);
+        return src;
+    }
     o->fn = pf; o->ssao_slot = k_ssao_keys[i].slot;
     MLOG("[ssao] %s patched: parameters in c1[%d], compiled in %.0f ms", o->key, o->ssao_slot, (bp_now() - t0) / 1e6);
     return ps;

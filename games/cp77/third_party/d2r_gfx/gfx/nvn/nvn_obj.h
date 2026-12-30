@@ -80,7 +80,8 @@ FITS(win_t, NVNwindow);
 
 // Command records live in host memory; finished copies are owned by guest control memory.
 typedef struct {
-    uint32_t magic, recording;
+    uint32_t magic;
+    uint16_t recording; uint8_t ctl_cb_off, pad_rec;   // ctl_cb_off: SetControlMemoryCallbackEnabled(cb, false), written by games/totk's totk_nvn_ext.c; not read here
     uint8_t *cur;
     uint64_t guest_flags;                // +0x10: NVN 55 inline code writes the dirty flag here
     uint8_t *end;

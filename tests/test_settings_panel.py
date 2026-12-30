@@ -20,13 +20,23 @@ INBOX = Path(os.environ.get('SHADER_INBOX_DIR') or ROOT.parent / 'MacNativeGames
 HAS_INBOX = bool(shutil.which('node')) and (INBOX / 'node_modules/@electric-sql/pglite').is_dir()
 
 
-def build_probe(compiler, executable):
-    """tests/settings_panel_probe.m as the base game (Tears of the Kingdom 1.2.1), with ImageIO for the shared pictures."""
+def build_probe(compiler, executable, *, extra_flags=(), fixture_flags=()):
+    """Settings frontend plus a synthetic NS1 display fixture; row probes may select their Edition flags."""
     gfx = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn'
-    return subprocess.run([compiler, '-std=c11', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-Wno-deprecated-declarations',
+    fixture = ROOT / 'tests/settings_output_fixture.c'
+    if extra_flags:
+        # Row-only NS2 probes reuse an NS1 display fixture with the same getter interface.
+        # Its version flags stay separate from the settings frontend's Edition flags.
+        fixture = Path(executable).with_suffix('.output.o')
+        build = subprocess.run([compiler, *fixture_flags, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wno-deprecated-declarations',
+                                '-I' + str(gfx / 'include'), '-c', str(ROOT / 'tests/settings_output_fixture.c'),
+                                '-o', str(fixture)], capture_output=True, text=True, timeout=120)
+        if build.returncode:
+            return build
+    return subprocess.run([compiler, *extra_flags, '-std=c11', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-Wno-deprecated-declarations',
                            '-I' + str(gfx / 'include'), '-Wl,-undefined,dynamic_lookup', '-Wl,-dead_strip',
                            str(ROOT / 'tests/settings_panel_probe.m'), str(ROOT / 'games/totk/runtime/input_prompts.m'),
-                           '-framework', 'CoreText', '-framework', 'CoreGraphics', str(ROOT / 'tests/settings_output_fixture.c'),
+                           '-framework', 'CoreText', '-framework', 'CoreGraphics', str(fixture),
                            *[str(gfx / f) for f in ('totk_mfx.m', 'totk_mfx_up.m', 'totk_taa.m', 'fps_overlay.c')],
                            '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'MetalFX', '-framework', 'QuartzCore',
                            '-framework', 'CoreVideo', '-framework', 'ImageIO', '-o', str(executable)],
@@ -95,6 +105,13 @@ class OnePanel(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == 'darwin', 'AppKit requires macOS')
 class SettingsPanel(unittest.TestCase):
+    def test_tk2_and_bw2_row_counts(self):
+        """GAME_TOTK2 (43 rows, Auto aspect + Full screen around the notch) and GAME_BOTW2 (38 rows, no Auto + Full
+        screen around the notch) keep exact Display and total row counts and cross-display notch fallback."""
+        import test_notch_fullscreen
+        test_notch_fullscreen.run_edition_probe(self, 'tk2', ['-DGAME_TOTK2=1'])
+        test_notch_fullscreen.run_edition_probe(self, 'bw2', ['-DGAME_BOTW2=1'])
+
     def test_vr_rows_use_supported_game_features(self):
         compiler = shutil.which('clang')
         if not compiler:
@@ -330,3 +347,13 @@ class SettingsPanel(unittest.TestCase):
                     (settings / name).write_text(value)
                 run = subprocess.run([str(executable), 'corrupt'], env=env, capture_output=True, text=True, timeout=35)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                (settings / 'graphics-aspect.txt').write_text('auto\n')   # the aspect row's Auto, as it saves it
+                run = subprocess.run([str(executable), 'auto'], env=env, capture_output=True, text=True, timeout=35)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertIn('pass: settings persistence', run.stdout)
+
+    def test_botw2_key_binding_labels(self):
+        bindings = (ROOT / 'games/totk/runtime/bindings_game.h').read_text()
+        self.assertIn('#if defined(GAME_BOTW) || defined(GAME_BOTW2)\n  case KEYMAP_L:return settings_text("希卡石","Rune");', bindings)
+        settings = (ROOT / 'games/totk/runtime/settings_game.h').read_text()
+        self.assertIn('#if defined(GAME_BOTW) || defined(GAME_BOTW2)\n  {KEYMAP_L,"希卡石能力","Rune","L"},', settings)

@@ -27,6 +27,7 @@ C_TESTS = \
 	game_language \
 	audio_ramp \
 	bow_state \
+	auto_attach_state \
 	oot_bow_state \
 	trigger_ready \
 	link_moves \

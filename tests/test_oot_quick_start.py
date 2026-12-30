@@ -266,6 +266,17 @@ class ShaderMode(unittest.TestCase):
         self.assertIn("package_app(work,tree,app,'library' if folder else 'app',folder,shared=listfile,mode='full')", text)
 
 
+class ShadersLoadedAhead(unittest.TestCase):
+    """TOTK_SHADER_PREFETCH loads libraries the App carries; an App without them would compile thousands from source."""
+
+    def test_only_an_app_with_every_shader_turns_it_on(self):
+        text = (GAME / 'app/launcher.m').read_text()
+        self.assertEqual(text.count('"TOTK_SHADER_PREFETCH"'), 1)
+        line = next(l for l in text.splitlines() if '"TOTK_SHADER_PREFETCH"' in l)
+        self.assertIn('[shaders isEqualToString:@"full"]', line)
+        self.assertIn('setenv("TOTK_SHADER_PREFETCH", "1", 0)', line)   # 0: a value already set, such as =0, is kept
+
+
 class QuickAppContributesNothing(unittest.TestCase):
     def test_the_launcher_leaves_the_contribution_off_for_a_quick_app(self):
         # its lists hold only the title's rows: every pipeline would look new (2026-11-13: 165 of the list's own

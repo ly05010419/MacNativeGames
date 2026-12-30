@@ -76,6 +76,9 @@ def developer_tools(add):
     add('sdk', changes is not None,
         t(f'the macOS 26 SDK or later, with Metal 4 (the developer tools use: {sdk or "?"}{using})',
           f'macOS 26 或更新的 SDK，带 Metal 4（开发工具现在用的是：{sdk or "?"}{using}）'),
+        t(f'the developer tools {macos_sdk.unusable(sdk)[0]}: sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install',
+          f'开发工具{macos_sdk.unusable(sdk)[1]}：sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install')
+        if macos_sdk.major(sdk) >= macos_sdk.NEEDED else
         t('update Xcode from the App Store, or use the command line tools: sudo xcode-select -s /Library/Developer/CommandLineTools',
           '在 App Store 更新 Xcode，或改用命令行工具：sudo xcode-select -s /Library/Developer/CommandLineTools'))
     cxx = clang and _ok(['xcrun', 'clang++', '-std=c++11', '-x', 'c++', '-fsyntax-only', '-'], input=b'#include <string>\n',
@@ -96,10 +99,10 @@ def build_sdk(env):
     if changes is not None:
         return changes, None
     return {}, t(
-        f'this game is compiled on this Mac, and the developer tools have the macOS {sdk or "?"} SDK, which has no Metal 4 '
-        '(the build needs the macOS 26 SDK or later): install Xcode 26 from the App Store, or the command line tools for '
+        f'this game is compiled on this Mac, and the developer tools {macos_sdk.unusable(sdk)[0]}: '
+        'install Xcode 26 from the App Store, or the command line tools for '
         'macOS 26 (sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install). xcode-select -p and xcrun '
         '--show-sdk-version show what is used',
-        f'这个游戏要在这台 Mac 上编译，但开发工具里是 macOS {sdk or "?"} 的 SDK，没有 Metal 4（打包要 macOS 26 或更新的 SDK）：'
+        f'这个游戏要在这台 Mac 上编译，但开发工具{macos_sdk.unusable(sdk)[1]}：'
         '请从 App Store 安装 Xcode 26，或者装 macOS 26 的命令行工具（sudo rm -rf /Library/Developer/CommandLineTools && '
         'xcode-select --install）。xcode-select -p 和 xcrun --show-sdk-version 能看到现在用的是哪个')

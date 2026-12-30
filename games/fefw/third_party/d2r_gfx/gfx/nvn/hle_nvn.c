@@ -383,6 +383,7 @@ NVN(nvnMemoryPoolGetBufferAddress, NVNbufferAddress, const NVNmemoryPool *p) {
 }
 
 // Buffer objects reference their pool; they do not own the backing allocation.
+#include "nvn_buffer_storage.inc"
 typedef struct{NVNdevice *dev;pool_t *pool;int64_t off;uint64_t size;} totk_buffer_builder;
 typedef struct{uint32_t magic;pool_t *pool;int64_t off;uint64_t size;} totk_buffer;
 FITS(totk_buffer_builder,NVNbufferBuilder);FITS(totk_buffer,NVNbuffer);
@@ -394,15 +395,7 @@ NVN(nvnBufferInitialize, NVNboolean, NVNbuffer *b,const NVNbufferBuilder *builde
    if (nv2 < 60 && v->pool && v->pool->magic == MAGIC('P','O','O','L'))
     LOG("[nvvtx] buf #%lld pool=%p mem=%p poolsize=%#llx off=%+lld size=%#llx flags=%#x",
         (long long)nv2, (void *)v->pool, (void *)v->pool->mem, (unsigned long long)v->pool->size, (long long)v->off, (unsigned long long)v->size, v->pool->flags); }
-#ifdef GAME_BOTW
- /* Breath of the Wild creates a 256 KiB buffer at the start of a 144 KiB pool and never checks the result: the driver does
-    not compare the two (the buffer is an address and a size), so the buffer is made as asked and only its first part is
-    backed by the pool (botw.md). Refusing it left the game's NVNbuffer uninitialized; the first GetAddress read garbage. */
- if(v->pool&&v->pool->magic==MAGIC('P','O','O','L')&&v->off>=0&&(uint64_t)v->off<=v->pool->size&&v->size>v->pool->size-(uint64_t)v->off){
-  static int n;if(n++<8){LOG("[nvn] buffer of %llu bytes at offset %lld of a %llu-byte pool %p (mem %p, flags %#x): made as asked (the driver does not check)",(unsigned long long)v->size,(long long)v->off,(unsigned long long)v->pool->size,(void *)v->pool,(void *)v->pool->mem,v->pool->flags);guest_chain("oversized buffer");}
-  *(totk_buffer *)b=(totk_buffer){MAGIC('B','U','F',0),v->pool,v->off,v->size};return 1;}
-#endif
- if(!v->pool||v->pool->magic!=MAGIC('P','O','O','L')||v->off<0||(uint64_t)v->off>v->pool->size||v->size>v->pool->size-(uint64_t)v->off)return 0;pool_mark_addressed(v->pool);*(totk_buffer *)b=(totk_buffer){MAGIC('B','U','F',0),v->pool,v->off,v->size};return 1;}
+ if(!buffer_storage(v->pool,v->off,v->size))return 0;pool_mark_addressed(v->pool);*(totk_buffer *)b=(totk_buffer){MAGIC('B','U','F',0),v->pool,v->off,v->size};return 1;}
 NVN(nvnBufferFinalize, void, NVNbuffer *b){memset(b,0,sizeof(totk_buffer));}
 NVN(nvnBufferMap, void *, const NVNbuffer *b){const totk_buffer *v=(const void *)b;
     { static _Atomic long bmc; long bv = atomic_fetch_add(&bmc, 1);   // [bmap] which pools the game maps CPU-writable buffers in

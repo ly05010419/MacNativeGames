@@ -1,23 +1,7 @@
-// Anti-aliasing and sharpening (Mac, Breath of the Wild 1.9.0; the effects page's rows, as 1.4.3's totk_finish.h).
-// Game-specific and never needed to run the game; included by nvn_mtl.m right after totk_finish.h, on GAME_BOTW190 only.
-// The game's FXAA bd7ffdd4 (FXAA 3.11, as TOTK's 22a61cb1) is also its upscale: the one draw reads the finished picture
-// and writes the canvas (RGB only, mask 0x7), and the UI is drawn into the canvas after it. With MetalFX upscaling on and
-// a picture smaller than the canvas, mfxup_dock replaces the whole draw (MetalFX anti-aliases instead); at the native
-// sizes the picture is the canvas's size and the game's FXAA runs. So, unlike TOTK's, both act around that one draw:
-// - FXAA off: the draw is not encoded; our pass draws its source into the canvas instead, texel for texel when the sizes
-//   are equal, bilinear when they differ, RGB only (the alpha stays, as the game's mask leaves it; a clear still pending
-//   for the canvas is done by the pass). Only a plain full-canvas draw is taken (one colour target, no blending, RGB
-//   written and alpha not, the whole viewport and scissor); anything else keeps the game's own and is logged once.
-// - SMAA / FXAA Quality (1.4.3's totk_smaa.h / totk_fxaa_quality.h, unchanged): on the picture at its own size into a
-//   scratch image of its size and format, which the FXAA-off pass above then draws into the canvas. So the canvas's
-//   mask, pending clear and size are the pass's, as with FXAA off. Everything is prepared before the game's draw is
-//   dropped: a failed prepare keeps the game's FXAA, a failed encode draws the picture as FXAA off does.
-// - Sharpening: FSR 1's RCAS (totk_finish.h fin_pass) at 25 to 100 % on the canvas, once per frame, after the scene is
-//   in it (the draw above, ours, or MetalFX) and before the next draw that writes or reads the canvas: the first UI draw,
-//   or in a frame without UI the copy to the screen. So the UI is not sharpened, and key 2's scene copy, taken at that
-//   same UI draw, is the sharpened scene. Through a scratch image of the canvas's size, copied back.
-// All read totk_aa_config.h's and totk_finish.h's switches (dm_gfx_aa_method_*, dm_gfx_*_quality_*, dm_gfx_sharpen_*;
-// "flag aa_method", "flag smaa_quality", "flag fxaa_quality", "flag fxaa_off", "flag sharpen_pct").
+// Anti-aliasing, RCAS sharpening, and 3D LUT colour filter (Mac, BotW 1.9.0 / NS2; included by nvn_mtl.m after totk_finish.h).
+// Acts around the game's FXAA/upscale draw (1.9.0 bd7ffdd4, NS2 a2047493; RGB-only mask 0x7) on verified SDR frames only:
+// FXAA off / SMAA / FXAA Quality replace plain side-effect-free draws (encode failure keeps game FXAA); LUT + RCAS run on
+// the canvas before the first post-scene draw that writes or reads it. Uses totk_aa_config.h & totk_finish.h switches.
 static struct {
     int pending; uint64_t frame, canvas_ser, replaced_frame;
     id<MTLTexture> canvas, scratch, aa;
@@ -26,13 +10,7 @@ static struct {
     uint64_t off_n, sharp_n, declined, aa_n[2], aa_declined;
 } g_bfin;
 
-// - Colour filter (user 2026-12-10: a player's .cube for this game, "暮野鎏金"): a .cube 3D lookup table (cube_lut.h) on
-//   the canvas at the sharpening's place and time, before it (the filter, then RCAS on its result), so the UI keeps its
-//   colours. The file is color-filter.cube in the game's settings folder (next to controls.txt; TOTK_LUT=<path> for a
-//   test), read once at the first switch-on; graphics-lut.txt holds the strength (0 off, 50 / 75 / 100 % mixed with the
-//   game's colour; "flag lut_pct <0..100>"). The table is looked up with the colour as the screen shows it: on an _sRGB
-//   canvas (whose reads are linear) the colour is sRGB-encoded first and decoded after; a float canvas (HDR) is not
-//   filtered and logged once, as its values are not the screen's 0..1.
+// 3D .cube colour filter (cube_lut.h): runs before RCAS on verified SDR canvases only (color-filter.cube / TOTK_LUT).
 #include "cube_lut.h"
 static _Atomic int g_lut_pct, g_lut_state;   // state: 0 not read, 2 reading, 1 read, -1 refused (the reason logged)
 static cube_lut g_lut_data;                  // written once before g_lut_state turns 1, read only after
@@ -67,7 +45,11 @@ static int blut_pct(void) { int p = atomic_load_explicit(&g_lut_pct, memory_orde
 static int blut_format(MTLPixelFormat f) {
     switch (f) {
     case MTLPixelFormatRGBA8Unorm_sRGB: case MTLPixelFormatBGRA8Unorm_sRGB: return 1;
-    case MTLPixelFormatRGBA8Unorm: case MTLPixelFormatBGRA8Unorm: case MTLPixelFormatRGB10A2Unorm: case MTLPixelFormatBGR10A2Unorm: return 0;
+    case MTLPixelFormatRGBA8Unorm: case MTLPixelFormatBGRA8Unorm: case MTLPixelFormatRGB10A2Unorm: case MTLPixelFormatBGR10A2Unorm:
+#ifdef GAME_BOTW2
+    case MTLPixelFormatRG11B10Float:   // NS2 SDR canvas holds display-referred 0..1 colour (8df2e4b9)
+#endif
+        return 0;
     default: return -1;
     }
 }
@@ -143,9 +125,23 @@ static int blut_pass(id<MTLTexture> in, id<MTLTexture> out, int pct) {
     return 1;
 }
 
-/* The game's draw writes RGB and not alpha (mask 0x7, the first target's four bits): our pass writes RGB only, so only
-   such a draw is replaced; one that also writes alpha (0xf) keeps the game's own. */
 static inline int bfin_mask_rgb_only(uint32_t mask) { return (mask & 0xf) == 0x7; }
+/* Side-effect-free fullscreen RGB replacement predicate: no blend/logic-op/alpha-test, no A2C, and when a depth/stencil
+   target is attached, no stencil, no depth-write, no pending depth/stencil clears, no shader depth export, and depth test
+   either disabled or ALWAYS. Rejects unknown state. */
+static inline int bfin_state_ok(uint32_t blend_en, uint32_t logic_op, uint32_t alpha_func, uint32_t a2c,
+                                int has_depth, int dt, int dw, int df, int st, int clear_d, int clear_s, int fs_writes_depth) {
+    if ((blend_en & 1u) || logic_op != NVN_LOGIC_OP_COPY || (alpha_func && alpha_func != NVN_ALPHA_FUNC_ALWAYS) || a2c) return 0;
+    if (has_depth && (st || dw || clear_d || clear_s || fs_writes_depth || (dt && df != NVN_DEPTH_FUNC_ALWAYS))) return 0;
+    return 1;
+}
+/* SDR Finish isolation: 3D LUT (saturate) and RCAS/AA assume display-referred [0,1] SDR. Require verified SDR compose
+   domain (e.g. 8df2e4b9 on NS2, f7ee6fe1 on 1.9.0; includes BT.2446 over SDR game input), no native HDR shadow, and
+   non-FP16/FP32 HDR canvas format. Native/cached HDR (e1031201) or unknown domain bypasses Finish cleanly. */
+static inline int bfin_is_hdr_fmt(MTLPixelFormat f) { return f == MTLPixelFormatRGBA16Float || f == MTLPixelFormatRGBA32Float; }
+static inline int bfin_sdr_allowed(int domain, int hdr_draw_native, int hdr_fmt) {
+    return domain == BOTW_COLOR_SDR && !hdr_draw_native && !hdr_fmt;
+}
 /* The FXAA-off pass into format f: texel for texel (scale 0) or bilinear (scale 1), RGB written only. */
 static id<MTLRenderPipelineState> bfin_ps(MTLPixelFormat f, int scale) {
     for (int i = 0; i < 4; i++) if (g_bfin.ps[i] && g_bfin.ps_fmt[i] == f && g_bfin.ps_scale[i] == scale) return g_bfin.ps[i];
@@ -201,9 +197,6 @@ static id<MTLTexture> bfin_aa_prepare(id<MTLTexture> src, int smaa, unsigned slo
     }
     return (smaa ? smaa_prepare(src, t, slot) : fxaa_quality_prepare(src, t, slot)) ? t : nil;
 }
-/* At the FXAA / upscale draw (mfxup_draw): notes the canvas for the sharpening and, with the draw not replaced by
-   MetalFX (replaced 0) and a method other than the game's own FXAA (off, SMAA, FXAA Quality), draws our passes instead.
-   Returns 1 when the draw is not to be encoded. */
 static int botw_fin_upscale(__unsafe_unretained NvShader *fs, int replaced) {
     if (strncmp(fs->key, BOTW_MFXUP_KEY, 65)) return 0;
     uint64_t frame = atomic_load(&g_cur_frame);
@@ -218,39 +211,40 @@ static int botw_fin_upscale(__unsafe_unretained NvShader *fs, int replaced) {
     const view_t *cv = &R.rt.cview[0]; int hv = R.rt.has_cview[0];
     id<MTLTexture> dst = R.rt.n == 1 && R.rt.color[0] ? attachment_texture(R.rt.color[0], cv, hv) : nil;
     if (!dst || dst.textureType != MTLTextureType2D) return 0;
+    if (!bfin_sdr_allowed(botw_color_domain(frame), g_hdr_draw_native, bfin_is_hdr_fmt(dst.pixelFormat))) return 0;
     if (post) { g_bfin.pending = 1; g_bfin.frame = frame; g_bfin.canvas_ser = R.rt.color[0]->serial; g_bfin.canvas = dst; }
     if (replaced || !ours) return 0;
     int tid = (int)(S.tex[1][0] & 0xfffff);
     id<MTLTexture> src = tid > 0 ? (__bridge id<MTLTexture>)tex_fast_lk(tid) : nil;
-    int ok = src && src.textureType == MTLTextureType2D && src != dst && !(S.color.blend_en & 1) && bfin_mask_rgb_only(S.chmask.mask) &&
+    int ok = src && src.textureType == MTLTextureType2D && src != dst &&
+             !(S.color.blend_en & 1) && bfin_mask_rgb_only(S.chmask.mask) &&
+             bfin_state_ok(S.color.blend_en, S.color.logic_op, S.color.alpha_func, S.ms.a2c,
+                           R.rt.depth != NULL, S.ds.dt, S.ds.dw, S.ds.df, S.ds.st, R.clear_d, R.clear_s, fs->writes_depth) &&
              !(hv && ((cv->set_levels && cv->base_level) || (cv->set_layers && cv->min_layer))) &&
              !(S.has_vp && !(S.vp[0][0] == 0 && S.vp[0][1] == 0 && S.vp[0][2] == (float)dst.width && S.vp[0][3] == (float)dst.height)) &&
              scissor_full(R.rt.color[0], cv, hv);
-    if (!ok) { if (!g_bfin.declined++) MLOG("[fxaa] BotW: the FXAA draw is not a plain full-canvas draw (source %lux%lu -> canvas %lux%lu, blend %#x, mask %#x): the game's own kept",
-                                         (unsigned long)src.width, (unsigned long)src.height, (unsigned long)dst.width, (unsigned long)dst.height, (unsigned)S.color.blend_en, S.chmask.mask);
+    if (!ok) { if (!g_bfin.declined++) MLOG("[fxaa] BotW: non-plain FXAA draw (src %lux%lu -> dst %lux%lu, blend %#x, mask %#x, a2c %d, dt %d dw %d df %d st %d): keeping game FXAA",
+                                         (unsigned long)src.width, (unsigned long)src.height, (unsigned long)dst.width, (unsigned long)dst.height, (unsigned)S.color.blend_en, S.chmask.mask, (int)S.ms.a2c, (int)S.ds.dt, (int)S.ds.dw, (int)S.ds.df, (int)S.ds.st);
                return 0; }
     unsigned slot = (unsigned)(frame % 3);
     id<MTLTexture> aa = smaa || quality ? bfin_aa_prepare(src, smaa, slot) : nil;
     if ((smaa || quality) && !aa) {   // nothing encoded yet: the game's FXAA stands in
-        if (!g_bfin.aa_declined++) MLOG("[aa] BotW: %s could not be prepared (picture %lux%lu, format %lu): the game's FXAA kept",
+        if (!g_bfin.aa_declined++) MLOG("[aa] BotW: %s prepare failed (%lux%lu fmt %lu): keeping game FXAA",
                                         smaa ? "SMAA" : "FXAA Quality", (unsigned long)src.width, (unsigned long)src.height, (unsigned long)src.pixelFormat);
         return 0;
     }
     rp_end(); blit_close(); rs_sync();
     pt_mark(g_cb, 'F', nil);
-    int smoothed = aa && (smaa ? smaa_encode(g_cb, src, aa, slot) : fxaa_quality_encode(g_cb, src, aa, slot));
-    if (!bfin_pass(smoothed ? aa : src, dst, R.clear_c[0], R.cc[0])) return 0;   // a failed encode: the picture as with FXAA off
-    R.clear_c[0] = 0;   // done by the pass: still pending, it would wipe the picture when the UI opens the canvas's pass
-    /* The canvas holds the scene now, as after the game's upscale draw or MetalFX's (BOTW_MFXUP_DOCK_KEY): frame
-       interpolation copies it before the first UI draw. Without this the draw that marks it never ran, every frame
-       missed its scene and 60+60 fell to 60 with SMAA, FXAA Quality or FXAA off (#2485). */
+    int smoothed = 0;
+    if (aa) {
+        smoothed = smaa ? smaa_encode(g_cb, src, aa, slot) : fxaa_quality_encode(g_cb, src, aa, slot);
+        if (!smoothed) { if (!g_bfin.aa_declined++) MLOG("[aa] BotW: %s encode failed: keeping game FXAA", smaa ? "SMAA" : "FXAA Quality"); return 0; }
+    }
+    if (!bfin_pass(smoothed ? aa : src, dst, R.clear_c[0], R.cc[0])) return 0;
+    R.clear_c[0] = 0;
     botw_mfx_scene_ready();
-    if (smoothed) {
-        if (!g_bfin.aa_n[smaa]++) MLOG("[aa] BotW: %s on the picture %lux%lu (format %lu), drawn into the canvas %lux%lu %s", smaa ? "SMAA" : "FXAA Quality",
-                                       (unsigned long)src.width, (unsigned long)src.height, (unsigned long)src.pixelFormat, (unsigned long)dst.width, (unsigned long)dst.height,
-                                       src.width == dst.width && src.height == dst.height ? "texel for texel" : "bilinear");
-    } else if (!g_bfin.off_n++) MLOG("[fxaa] BotW: FXAA off, the picture %lux%lu drawn into the canvas %lux%lu %s", (unsigned long)src.width, (unsigned long)src.height,
-                              (unsigned long)dst.width, (unsigned long)dst.height, src.width == dst.width && src.height == dst.height ? "texel for texel" : "bilinear");
+    if (smoothed) { if (!g_bfin.aa_n[smaa]++) MLOG("[aa] BotW: %s %lux%lu -> %lux%lu", smaa ? "SMAA" : "FXAA Quality", (unsigned long)src.width, (unsigned long)src.height, (unsigned long)dst.width, (unsigned long)dst.height); }
+    else if (!g_bfin.off_n++) MLOG("[fxaa] BotW: FXAA off %lux%lu -> %lux%lu", (unsigned long)src.width, (unsigned long)src.height, (unsigned long)dst.width, (unsigned long)dst.height);
     return 1;
 }
 /* Before every draw (mfxup_draw): the first draw after the scene that writes or reads the canvas has the canvas sharpened
@@ -265,6 +259,7 @@ static void botw_fin_before(__unsafe_unretained NvShader *fs) {
     int pct = atomic_load_explicit(&g_fin_sharpen, memory_order_relaxed), lut = blut_pct();
     id<MTLTexture> c = g_bfin.canvas; g_bfin.pending = 0; g_bfin.canvas = nil;
     if ((!pct && !lut) || !c) return;
+    if (!bfin_sdr_allowed(botw_color_domain(g_bfin.frame), g_hdr_draw_native, bfin_is_hdr_fmt(c.pixelFormat))) return;
     if (!g_bfin.scratch || g_bfin.scratch.width != c.width || g_bfin.scratch.height != c.height || g_bfin.scratch.pixelFormat != c.pixelFormat) {
         if (g_bfin.scratch) defer_obj_release(g_bfin.scratch);
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:c.pixelFormat width:c.width height:c.height mipmapped:NO];

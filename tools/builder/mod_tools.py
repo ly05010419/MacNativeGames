@@ -21,12 +21,18 @@ games/oot/scripts for Ocarina of Time (version oot, 2026-12-04; SCRIPTS), each l
   named); when it holds the app's number too, the other ones are only noted (other_ignored). RULES stamps each stored
   validation, so mods checked by older rules are checked again (controller_mods)."""
 from dataclasses import dataclass
+import hashlib
+import inspect
+import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 SCRIPTS = 'games/totk/scripts'     # Tears of the Kingdom and Breath of the Wild
-GAME_SCRIPTS = {'oot': 'games/oot/scripts'}   # a game whose mod tools are its own copy, by version (its RomFS folder)
+GAME_SCRIPTS = {'oot': 'games/oot/scripts',          # a game whose mod tools are its own copy, by version (its RomFS folder)
+                'acnh121': 'games/acnh/scripts', 'acnh301': 'games/acnh/scripts', 'acnh303': 'games/acnh/scripts'}
+ACNH_VERSIONS = ('acnh121', 'acnh301', 'acnh303')
 RULES = 3                           # S5.5: the validation rules a stored validation was made with (3, 2026-12-14:
                                     # a mod's own heap table counts as a file it replaces, not as one the app takes)
 PRODUCT = re.compile(r'\.Product\.(\d{3})(?=\.)')
@@ -150,8 +156,8 @@ def code_check(repo, version, exefs):
     exefs = Path(exefs)
     if not exefs.is_dir():
         return 'none'
-    if version.startswith('botw'):
-        return 'not_for_game'                        # S9.2: code mods are merged for Tears of the Kingdom only
+    if version.startswith('botw') or version == 'bw2' or version in ACNH_VERSIONS:
+        return 'not_for_game'                        # S9.2: code mods are merged for Tears of the Kingdom and OoT only
     if (exefs / 'main').is_file():
         return 'whole_module'                        # S5.4 R3: mod_exefs refuses a whole replacement main
     key = main_key(repo) if version == 'v143' else other_key(repo, version)
@@ -168,14 +174,117 @@ def code_check(repo, version, exefs):
     return 'ok' if all(i[:32] == key for i in named) else 'other_build'
 
 
-def top_folders(repo, app, version):
-    """The app RomFS's top-level folder names (S5.4 C1: what a flat RomFS mod may hold), from its index."""
+_AOC_SHA_CACHE = {}   # (st_dev, st_ino, st_ctime_ns, st_mtime_ns, st_size) -> sha256_hex
+
+
+def _file_sha256_cached(path):
+    with open(path, 'rb') as f:
+        before = os.fstat(f.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError(f'{path} is not a regular file')
+        key = (before.st_dev, before.st_ino, before.st_ctime_ns, before.st_mtime_ns, before.st_size)
+        cached = _AOC_SHA_CACHE.get(key)
+        if cached is not None:
+            return cached
+        digest = hashlib.sha256()
+        for block in iter(lambda: f.read(8 << 20), b''):
+            digest.update(block)
+        after = os.fstat(f.fileno())
+        after_key = (after.st_dev, after.st_ino, after.st_ctime_ns, after.st_mtime_ns, after.st_size)
+        if after_key != key:
+            raise ValueError(f'{path} changed while verifying SHA-256')
+    out = digest.hexdigest()
+    if len(_AOC_SHA_CACHE) > 32:
+        _AOC_SHA_CACHE.clear()
+    _AOC_SHA_CACHE[key] = out
+    return out
+
+
+def verify_aocup(manifest_tool, app, version, required=True):
+    """Shared bw2 Upgrade Pack (aoc/3) validator used by both mod_botw and mod_tools: verifies index/image pair,
+    non-empty files, required build/game-data/bw2/aoc-config.txt presence, AOC3_IMAGE_SIZE, AOC3_INDEX_SHA256,
+    AOC3_IMAGE_SHA256 (cached by mtime+size), and strict RomFS index bounds against image_size."""
+    if version != 'bw2':
+        return None
+    aocup = Path(app) / 'Contents/Resources/totk/extracted' / version / 'aoc/3'
+    idx_path, img_path = aocup / 'runtime-index.bin', aocup / 'romfs.bin'
+    if not idx_path.is_file() or not img_path.is_file():
+        if not required and not idx_path.exists() and not img_path.exists():
+            return None
+        raise ValueError('the app has no complete Upgrade Pack (aoc/3) to merge with')
+    idx_size, img_size = idx_path.stat().st_size, img_path.stat().st_size
+    if idx_size == 0 or img_size == 0:
+        raise ValueError('the Upgrade Pack (aoc/3) index or image is empty')
+    cfg_path = Path(app) / 'Contents/Resources/totk/build/game-data' / version / 'aoc-config.txt'
+    if not cfg_path.is_file():
+        raise ValueError('the Upgrade Pack (aoc/3) config (aoc-config.txt) is missing')
+    kv = {}
+    for line in cfg_path.read_text(encoding='utf-8').splitlines():
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            raise ValueError('malformed aoc-config.txt line')
+        kv[parts[0]] = parts[1].strip()
+    try:
+        mask = int(kv['AOC_PRESENT_MASK'], 0)
+        want_size = int(kv['AOC3_IMAGE_SIZE'], 0)
+        want_idx_sha = kv['AOC3_INDEX_SHA256']
+        want_img_sha = kv['AOC3_IMAGE_SHA256']
+    except (KeyError, ValueError) as e:
+        raise ValueError(f'incomplete aoc-config.txt ({e})') from None
+    if not ((mask >> 2) & 1):
+        raise ValueError('aoc-config.txt does not list Upgrade Pack (aoc/3)')
+    if not re.fullmatch(r'[0-9a-f]{64}', want_idx_sha) or not re.fullmatch(r'[0-9a-f]{64}', want_img_sha):
+        raise ValueError('aoc-config.txt has invalid AOC3 SHA-256 record')
+    if img_size != want_size:
+        raise ValueError(f'the Upgrade Pack (aoc/3) image size ({img_size}) does not match aoc-config.txt ({want_size})')
+    if _file_sha256_cached(idx_path) != want_idx_sha:
+        raise ValueError('the Upgrade Pack (aoc/3) index does not match aoc-config.txt')
+    if _file_sha256_cached(img_path) != want_img_sha:
+        raise ValueError('the Upgrade Pack (aoc/3) image SHA-256 does not match aoc-config.txt')
+    return manifest_tool.read_index(idx_path, image_size=img_size), img_path
+
+
+def _call_read_index(manifest_tool, index_path, image_size=None):
+    params = inspect.signature(manifest_tool.read_index).parameters
+    if 'image_size' in params:
+        return manifest_tool.read_index(index_path, image_size=image_size)
+    return manifest_tool.read_index(index_path)
+
+
+def _read_volume_index(manifest_tool, index_path):
+    img = index_path.with_name('romfs.bin')
+    img_size = img.stat().st_size if img.is_file() else None
+    return _call_read_index(manifest_tool, index_path, image_size=img_size)
+
+
+def _read_aocup_index(manifest_tool, app, version):
+    """Read bw2's Upgrade Pack (aoc/3) index through the shared pairing validator."""
+    verified = verify_aocup(manifest_tool, app, version, required=False)
+    return verified[0] if verified is not None else None
+
+
+def _all_names(repo, app, version):
+    """Every path known to the app's read-only volumes (base RomFS plus bw2's aocup: Upgrade Pack)."""
     manifest_tool, _ = tools(repo, version)
     index = _app_romfs(app, version) / 'runtime-index.bin'
-    return {name.split('/', 1)[0] for name in manifest_tool.read_index(index)} if index.is_file() else set()
+    names = set(_read_volume_index(manifest_tool, index)) if index.is_file() else set()
+    aocup_idx = _read_aocup_index(manifest_tool, app, version)
+    if aocup_idx is not None:
+        names |= set(aocup_idx)
+    return names
+
+
+def top_folders(repo, app, version):
+    """The app RomFS's top-level folder names (S5.4 C1: what a flat RomFS mod may hold), from its index."""
+    return {name.split('/', 1)[0] for name in _all_names(repo, app, version)}
 
 
 def _app_romfs(app, version):
+    if version in ACNH_VERSIONS:
+        return Path(app) / 'Contents/Resources/game/romfs'
     return Path(app) / 'Contents/Resources/totk/extracted' / version / 'romfs'
 
 
@@ -188,7 +297,7 @@ def _found(repo, app, version, folder):
     """make_mod_manifest's Manifest for folder against the app, built as its main() does for --check."""
     manifest_tool, _ = tools(repo, version)
     romfs = _app_romfs(app, version)
-    index = manifest_tool.read_index(romfs / 'runtime-index.bin')
+    index = _read_volume_index(manifest_tool, romfs / 'runtime-index.bin')
     replaced = manifest_tool.app_overlays(Path(app), version)
     _, patches = manifest_tool.build_patches(romfs)
     merged = {}
@@ -248,7 +357,7 @@ def _spell_folders(root, parts):
         folder.mkdir(exist_ok=True)
 
 
-SPELLING_FIXED = re.compile(r'^(v\d{3}|botw\d{3})$')   # Tears of the Kingdom; Breath of the Wild (user 2026-12-05)
+SPELLING_FIXED = re.compile(r'^(v\d{3}|botw\d{3}|bw2)$')   # Tears of the Kingdom; Breath of the Wild (user 2026-12-05) and NS2 Edition
 
 
 def spelling_fixed(version):
@@ -266,7 +375,7 @@ def game_spelling(repo, app, version, mod_romfs):
     two files differing only in case (Tears of the Kingdom 1.4.3: 0 of 304,243; such a name is left as it is). The
     (old, new) paths renamed."""
     mod_romfs = Path(mod_romfs)
-    index = tools(repo, version)[0].read_index(_app_romfs(app, version) / 'runtime-index.bin')
+    index = _all_names(repo, app, version)
     folded = {}
     for name in index:
         folded.setdefault(name.lower(), []).append(name)
@@ -302,9 +411,19 @@ def validate(repo, app, version, mod_dir):
         return Validation(False, 'no_app_romfs', code=code, rules=RULES)
     found = _found(repo, app, version, romfs)
     # the heap table a mod changes counts as a file it replaces: the game loads its sizes (make_mod_manifest heap_tables)
-    added, replaced = len(found.added), len(found.lines) - len(found.added) + bool(getattr(found, 'heap', None))
-    taken, misspelt = tuple(sorted(found.taken)), tuple(name for name, _ in found.misspelt)
-    names = tools(repo, version)[0].read_index(index)
+    manifest_tool = tools(repo, version)[0]
+    names = _read_volume_index(manifest_tool, index)
+    aocup_idx = _read_aocup_index(manifest_tool, app, version)
+    aocup_names = set(aocup_idx) if aocup_idx is not None else set()
+    aocup_folded = {}
+    for p in aocup_names:
+        aocup_folded.setdefault(p.lower(), []).append(p)
+    aocup_replaced = sum(1 for p in found.added if p in aocup_names)
+    aocup_misspelt = [p for p in found.added if p not in aocup_names and p.lower() in aocup_folded]
+    added = len(found.added) - aocup_replaced - len(aocup_misspelt)
+    replaced = len(found.lines) - len(found.added) + aocup_replaced + bool(getattr(found, 'heap', None))
+    taken = tuple(sorted(found.taken))
+    misspelt = tuple(name for name, _ in found.misspelt) + tuple(aocup_misspelt)
     versions, ignored = other_versions(romfs, names)
     unread = tuple(unread_on(version, names, (line.split('\t', 1)[0] for line in found.lines
                                               if line.split('\t', 1)[0] not in found.added)))

@@ -39,8 +39,10 @@ def ports():
 
 
 def builds():
-    """[(name, game, -D flags)]: every port as it is compiled, and Breath of the Wild from games/totk."""
-    return [(game, game, game_define(game)) for game in ports()] + [('botw', 'totk', [*game_define('totk'), '-DGAME_BOTW=1'])]
+    """[(name, game, -D flags)]: every port as it is compiled, plus Breath of the Wild Switch 1 & NS2 from games/totk."""
+    return ([(game, game, game_define(game)) for game in ports()]
+            + [('botw', 'totk', [*game_define('totk'), '-DGAME_BOTW=1']),
+               ('bw2', 'totk', [*game_define('totk'), '-DGAME_BOTW2=1', '-DGAME_NS2=1'])])
 
 
 def libvpx():
@@ -110,6 +112,39 @@ class MovieDecoderEveryPort(unittest.TestCase):
         for game in linked:
             target = os.readlink(ROOT / 'games' / game / 'runtime/movie_host.c')
             self.assertEqual(target, '../../../shared/runtime/movie_host.c', game)
+
+    def test_movie_pace_default_for_botw_and_bw2(self):
+        """Breath of the Wild (Switch 1 and Switch 2 Edition) defaults MOVIE_PACE_DEFAULT to 0 so late frames
+        are never dropped while runtime_game_fps_limit() holds 30 fps; TotK and TotK NS2 keep default 1."""
+        text = SHARED_HOST.read_text()
+        tail = text[text.rindex('#if defined(GAME_BOTW) || defined(GAME_BOTW2)'):]
+        snippet = tail[:tail.index('static Movie *g_movies')]
+        source = (
+            '#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n'
+            + snippet
+            + '\nint main(void) { printf("%d %d\\n", MOVIE_PACE_DEFAULT, pace_on()); return 0; }\n'
+        )
+        cases = (
+            ('totk', [], '1 1', '1 0', '1 1'),
+            ('tk2', ['-DGAME_TOTK2=1', '-DGAME_NS2=1'], '1 1', '1 0', '1 1'),
+            ('botw', ['-DGAME_BOTW=1', '-DGAME_BOTW190=1'], '0 0', '0 0', '0 1'),
+            ('bw2', ['-DGAME_BOTW2=1', '-DGAME_NS2=1'], '0 0', '0 0', '0 1'),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'pace_default.c'
+            exe = Path(tmp) / 'pace_default'
+            src.write_text(source)
+            for name, flags, want_unset, want_zero, want_one in cases:
+                with self.subTest(game=name):
+                    subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                                    *flags, str(src), '-o', str(exe)], check=True, capture_output=True, text=True)
+                    base_env = {k: v for k, v in os.environ.items() if k != 'TOTK_MOVIE_PACE'}
+                    for env_val, want in ((None, want_unset), ('0', want_zero), ('1', want_one)):
+                        env = dict(base_env)
+                        if env_val is not None:
+                            env['TOTK_MOVIE_PACE'] = env_val
+                        out = subprocess.run([str(exe)], env=env, check=True, capture_output=True, text=True).stdout.strip()
+                        self.assertEqual(out, want, f'{name} TOTK_MOVIE_PACE={env_val!r}')
 
     def test_both_formats_play_in_every_port(self):
         prefix = libvpx()

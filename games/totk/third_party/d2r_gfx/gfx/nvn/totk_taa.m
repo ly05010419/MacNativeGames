@@ -207,6 +207,8 @@ static int layer_on(void) {
            keep their picture unless TOTK_TAA_LAYER=1 asks for it. TOTK_TAA_LAYER=0 turns it off for A/B. */
 #if defined(GAME_BOTW190) && !TARGET_OS_IPHONE
         int def = 1;
+#elif defined(GAME_BOTW2) && !TARGET_OS_IPHONE
+        int def = 1;
 #else
         int def = 0;
 #endif
@@ -694,7 +696,7 @@ int tup_enabled(void) {
     int on = atomic_load_explicit(&g_up_on, memory_order_relaxed);
     if (on < 0) {
         const char *e = getenv("TOTK_MFX_TEMPORAL"); on = e && strcmp(e, "0");
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
         if (on) TLOG("MetalFX temporal upscaling (TOTK_MFX_TEMPORAL) is wired for Tears of the Kingdom's upscale draw only");
         on = 0;
 #endif
@@ -706,7 +708,7 @@ int tup_enabled(void) {
 /* flag mfx_temporal: taken at the next frame end, like key 5 (a frame is jittered for one temporal pass or none). */
 void tup_set(int on) {
     (void)tup_enabled();
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     on = 0;
 #endif
     atomic_store(&g_up_on, !!on); TLOG("[flag] mfx_temporal = %d", !!on);

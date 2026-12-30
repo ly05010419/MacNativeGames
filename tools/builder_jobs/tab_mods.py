@@ -66,9 +66,11 @@ TEXT = {
               '或它的压缩包（.zip、.7z、.rar）。'),
     'changed': ('The app changed since the mods were applied: Apply mods again before playing.',
                 '应用模组之后 App 变了：玩之前再“应用模组”一次。'),
-    # Tears of the Kingdom has a texture pack beside the mods (docs/mods.md, "Large texture packs"), merged with their size table
+    # Tears of the Kingdom (and its Switch 2 Edition) has a texture pack beside the mods (docs/mods.md, "Large texture packs"), merged with their size table
     'changed.totk': ('The app or the texture pack changed since the mods were applied: Apply mods again before playing.',
                      '应用模组之后，App 或材质包变了：玩之前再“应用模组”一次。'),
+    'changed.tk2': ('The app or the texture pack changed since the mods were applied: Apply mods again before playing.',
+                    '应用模组之后，App 或材质包变了：玩之前再“应用模组”一次。'),
     'not_applied': ('Not applied: the game holds the mods of the last Apply, not these. Apply mods again.',
                     '还没应用：游戏里是上次应用的模组，不是现在这些。再“应用模组”一次。'),
     'code_pending': ('This app was built with other code mods than the ones switched on: build it again to apply them.',
@@ -131,8 +133,8 @@ TEXT = {
     'code.ok': ('Code patches for 1.4.3: switch on "its code" and build again to merge them.',
                 '有给 1.4.3 的代码补丁：打开“代码合进下次打包”，再打包才会合进去。'),
     'code.other_build': ('Code patches for another build of the game: not usable here.', '代码补丁是给游戏另一个版本的：这里用不了。'),
-    'code.not_for_game': ('Code patches (exefs/) are not supported for Breath of the Wild: only the romfs/ part is used.',
-                          '旷野之息不支持代码补丁（exefs/）：只用 romfs/ 部分。'),
+    'code.not_for_game': ('Code patches (exefs/) are not supported for Breath of the Wild or Animal Crossing: only the romfs/ part is used.',
+                          '旷野之息和动物森友会不支持代码补丁（exefs/）：只用 romfs/ 部分。'),
     'unread': ('The game reads its own version of these files, not these: {paths}', '游戏读的是这些文件它自己的版本，不读这些：{paths}'),
     'unread.tk2': ("The Nintendo Switch 2 Edition reads its own version of these files, not the Switch 1 game's: they do nothing "
                    'there: {paths}', 'NS2 版读的是这些文件它自己的版本，不读 Switch 1 版的：在这里不起作用：{paths}'),

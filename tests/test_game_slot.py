@@ -27,6 +27,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 GAMES = ('totk', 'oot')
 SHARED = 'Library/Application Support/MacNativeGames/TOTK/game-slot'
+BUILDS = 'Library/Application Support/MacNativeGames/build-slot'
 
 
 def load_slot(game):
@@ -79,8 +80,36 @@ class DefaultFolder(unittest.TestCase):
                                                              TOTK_GAME_SLOT_TEST_IGNORE_LEGACY='1'), clear=True):
                     self.assertTrue(slot.test_ignores_legacy(slot.slot_dir()), game)
 
+    def test_a_packaging_step_never_takes_a_games_slot(self):
+        """Report 2076 (2026-12-28): the player opened Tears of the Kingdom while Ocarina of Time was being packaged, and the
+        game stopped the shader translation that held its slot. The Apps out there keep that rule, so the steps stay out of
+        every game's folder."""
+        for game in ('totk', 'oot', 'fefw', 'cp77', 'ark'):
+            slot = load_slot(game)
+            with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, environment(home), clear=True):
+                step = slot.GameSlot(owner='build', purpose='translation')
+                self.assertEqual(step.dir, (Path(home) / BUILDS).resolve(), game)
+                self.assertEqual(slot.GameSlot(owner='claude').dir, (Path(home) / SHARED).resolve(), game)
+        for path in sorted(ROOT.glob('games/*/scripts/*.py')) + sorted(ROOT.glob('games/*/build.py')):
+            source = path.read_text(encoding='utf-8', errors='replace')
+            if "owner='build'" in source:
+                self.assertNotIn('TOTK_GAME_SLOT_DIR', source, path.relative_to(ROOT))
+
+    def test_a_test_game_waits_for_a_packaging_step(self):
+        slot = load_slot('totk')
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, environment(home), clear=True), \
+                mock.patch.object(slot, 'legacy_games', return_value=[]):
+            said = []
+            with slot.GameSlot(owner='build', purpose='translation'):
+                test = slot.GameSlot(owner='claude', log=said.append)
+                with mock.patch.object(slot.time, 'sleep', side_effect=InterruptedError), self.assertRaises(InterruptedError):
+                    test.acquire()
+            self.assertIn('正在打包', said[0])
+            with slot.GameSlot(owner='claude', log=said.append):
+                self.assertEqual(len(said), 1, 'the step is over: the test goes ahead')
+
     def test_the_packaging_step_and_the_probes_take_the_default_slot(self):
-        """Neither names a folder of its own: they get the scripts' default, the game's folder."""
+        """Neither names a folder of its own: they get the scripts' default (the packaging's own, the game's folder)."""
         source = (ROOT / 'games/oot/build.py').read_text(encoding='utf-8')
         self.assertIn("GameSlot(owner='build',purpose='OOT offline pipelines'", source)
         self.assertNotIn('TOTK_GAME_SLOT_DIR', source)
@@ -211,6 +240,45 @@ class SeveralGames(unittest.TestCase):
             with self.subTest(copy=str(path.relative_to(ROOT))):
                 self.assertNotIn('ignore_legacy = test_ignores_legacy();', source)
                 self.assertGreater(source.count('ignore_legacy = user || test_ignores_legacy();'), 0)
+
+    def test_the_users_game_leaves_a_packaging_step_alone(self):
+        """The real runtime/game_slot.c on both sides: a step's program that is a game by its name, held by scripts/dev's
+        GameSlot, and the player's game starting in Tears of the Kingdom's own slot. A step in that slot is stopped."""
+        compiler = shutil.which('clang')
+        if not compiler:
+            self.skipTest('clang is required')
+        slot = load_slot('oot')
+        with tempfile.TemporaryDirectory() as work:
+            exe = Path(work) / 'totk-native-step'
+            build = subprocess.run([compiler, '-std=c11', '-Wno-unused-function', '-DGAME_SLOT_C="../games/totk/runtime/game_slot.c"',
+                                    str(ROOT / 'tests/game_slot_probe.c'), '-o', str(exe)], capture_output=True, text=True, timeout=120)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            for folder, stopped in ((None, False), (SHARED, True)):
+                extra = {'TOTK_GAME_SLOT_DIR': str(Path(work) / folder)} if folder else {}
+                base = {k: v for k, v in os.environ.items() if not k.startswith('TOTK_')}
+                with self.subTest(slot=folder or BUILDS), mock.patch.dict(os.environ, dict(base, HOME=work, **extra), clear=True), \
+                        mock.patch.object(slot, 'legacy_games', return_value=[]), \
+                        slot.GameSlot(owner='build', purpose='translation', expect_seconds=60) as step:
+                    child = step.popen([str(exe), 'watch', '-1', '6'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    try:
+                        deadline = time.monotonic() + 10
+                        while slot.num(slot.kv_read(step.dir / 'holder'), 'game_pid') != child.pid and time.monotonic() < deadline:
+                            time.sleep(0.05)
+                        game = subprocess.Popen([str(exe), 'watch', '-1', '0.5'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                                env=dict(base, HOME=work, TOTK_SLOT_OWNER='user', TOTK_GAME_SLOT_DIR=str(Path(work) / SHARED)))
+                        if stopped:
+                            self.assertEqual(child.wait(timeout=10), -15)
+                            game.kill()
+                            game.communicate()
+                        else:
+                            out, err = game.communicate(timeout=5)
+                            self.assertIn('no close by', out, err)
+                            self.assertIsNone(child.poll(), 'the step goes on')
+                    finally:
+                        for proc in (child, locals().get('game')):
+                            if proc and proc.poll() is None:
+                                proc.kill()
+                                proc.wait()
 
     def test_the_users_game_starts_beside_another_and_a_test_game_waits(self):
         compiler = shutil.which('clang')

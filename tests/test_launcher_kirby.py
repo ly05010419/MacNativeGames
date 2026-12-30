@@ -106,8 +106,11 @@ class Wiring(unittest.TestCase):
         spec.loader.exec_module(package)
         self.assertEqual(package.update_record(None, None), {})
         record = package.update_record(Path('/w/kirby'), Path('/py'))
+        number = package.bundle.code_number.number_of(ROOT)
         self.assertEqual(record, {'MNGSourceRepo': str(ROOT), 'MNGWorkFolder': str(Path('/w/kirby').resolve()),
-                                  'MNGBuildPython': '/py', 'MNGSourceCommit': package.bundle.source_commit(ROOT)})
+                                  'MNGBuildPython': '/py', 'MNGSourceCommit': package.bundle.source_commit(ROOT),
+                                  # none in a clone without the whole history (GitHub's)
+                                  **({'MNGCodeNumber': str(number)} if number else {})})
 
 
 class Adapter(unittest.TestCase):

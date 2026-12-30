@@ -150,8 +150,11 @@ static void patch_splr_display(Module *m) {
 /* Tears of the Kingdom NS2: the real-time frame step and the high-frame-rate fixes it needs (tk2_patches.h). */
 #include "tk2_patches.h"
 #elif defined(GAME_BOTW2)
-/* Breath of the Wild NS2: the same for 1.9.0's code built again (bw2_patches.h). */
+/* Breath of the Wild NS2: the same for 1.9.0's code built again (bw2_patches.h), and runtime TOTK_PCHTXT (pchtxt.h). */
 #include "bw2_patches.h"
+#include "pchtxt.h"
+#include "bw2_pchtxt_sites.h"
+static void patch_pchtxt(Module *m) { pchtxt_apply(m, "botw", g_pchtxt_reserved, sizeof g_pchtxt_reserved / sizeof *g_pchtxt_reserved); }
 #endif
 #if defined(GAME_TOTK2) || defined(GAME_BOTW2)
 /* What the input file's "framestep" command (shared/runtime/input_file.h) and the present path (hle_nvn.c) call. */
@@ -455,6 +458,10 @@ float runtime_aspect_start(void) {
     return 0;
 #endif
 }
+void runtime_aspect_fullscreen(int on) { (void)on; }   /* Auto: Tears of the Kingdom only (aspect_patch.h) */
+int runtime_aspect_set_auto(void) { return 0; }
+int runtime_aspect_auto(void) { return 0; }
+int runtime_aspect_auto_available(void) { return 0; }
 #endif
 
 /* Exclusive loads with acquire (TOTK_EXCL_ACQUIRE=0: as shipped): every plain ldxr / ldxp that opens a real exclusive window
@@ -1422,8 +1429,10 @@ static void patch_pokopia_display(Module *m) {
 
 void runtime_game_patches(Module *m) {
     if (strcmp(m->name, "main")) runtime_fail("game patches expect the main module");
+#ifndef GAME_BOTW2
     if (getenv("TOTK_PCHTXT") || getenv("TOTK_ASPECT"))
         fprintf(stderr, "[totk] %s: TOTK_PCHTXT and TOTK_ASPECT are not supported; ignored\n", GAME_NAME);
+#endif
 #ifdef GAME_DKB
     patch_output_parameters(m);
 #elif defined(GAME_POKOPIA)
@@ -1431,6 +1440,7 @@ void runtime_game_patches(Module *m) {
 #elif defined(GAME_TOTK2)
     tk2_patches(m);
 #elif defined(GAME_BOTW2)
+    patch_pchtxt(m);   /* first: bw2_patches() checks the original words it replaces */
     bw2_patches(m);
 #elif defined(GAME_SPLR)
     patch_splr_display(m);
@@ -1448,5 +1458,8 @@ void runtime_game_patches(Module *m) {
     } else fprintf(stderr, "[totk] exclusive loads as shipped (TOTK_EXCL_ACQUIRE=0)\n");
 }
 
-/* The game paces itself (its own present interval and frame-rate controller): no host frame limit. */
+/* The game paces itself (its own present interval and frame-rate controller): no host frame limit.
+   Breath of the Wild NS2 (GAME_BOTW2) defines runtime_game_fps_limit() in bw2_patches.h (30 fps hold for movies). */
+#ifndef GAME_BOTW2
 int runtime_game_fps_limit(void) { return 0; }
+#endif
