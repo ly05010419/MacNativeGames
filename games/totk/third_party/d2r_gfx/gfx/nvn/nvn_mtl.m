@@ -21406,6 +21406,28 @@ static void oot_bar_before_draw(NvProg *pr) {
 static void oot_bar_note_draw(NvProg *pr) {
     if (g_oot_bar_mode) g_oot_bar_writes |= oot_bar_shader_writes(pr);
 }
+#ifdef GAME_WONDER2
+/* Texture handles the shaders read from their uniform blocks (nvn_refl.h utex), put into their slots before a draw or a
+   dispatch reads them: memory plus pending inline updates, as for SBUFU. From games/wonder's utex_fill. */
+static void utex_fill(NvProg *pr) {
+    for (int i = 0; i < 6; i++) {
+        __unsafe_unretained NvShader *sh = pr->sh[i];
+        if (!sh || !sh->rf.nutex || sh->stage < 0 || sh->stage >= 6) continue;
+        int st = sh->stage, n = sh->rf.nutex; uint64_t h[NVN_UTEX_MAX] = {0};
+        for (int k = 0; k < n; k++) {
+            unsigned reg = sh->rf.utex[k].reg, off = sh->rf.utex[k].off; const p_bind_buf *u = &S.ubo[st][reg]; uint32_t w = 0;
+            if (u->addr && u->size >= (uint64_t)off + 4) pend_read(u->addr + off, &w, 4, 0);
+            else { static unsigned c; if (c++ < 4) MLOG("[utex] shader %.16s: uniform slot %u (stage %d) is unbound or too short", sh->key, reg, st); }
+            h[k] = w;
+            { static unsigned c; if (c++ < 8) MLOG("[utex] shader %.16s stage %d: handle %#x from uniform slot %u+%u", sh->key, st, w, reg, off); }
+        }
+        if (!memcmp(&S.tex[st][NVN_UTEX_SLOT0], h, 8 * (size_t)n) && !memcmp(&S.samp[st][NVN_UTEX_SLOT0], h, 8 * (size_t)n)) continue;
+        memcpy(&S.tex[st][NVN_UTEX_SLOT0], h, 8 * (size_t)n); memcpy(&S.samp[st][NVN_UTEX_SLOT0], h, 8 * (size_t)n);
+        TEX_CHANGED(st); args_dirty_stage(st);
+        if (NVN_UTEX_SLOT0 + n > g_tex_hi[st]) g_tex_hi[st] = NVN_UTEX_SLOT0 + n;
+    }
+}
+#endif
 static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
     if (!g_mtk.on) mtk_pass_plain_draw();   // OOT_MESH_PASS_SPLIT=2: an ordinary draw after mesh draws starts a pass
     NSUInteger native_output_width=0,native_output_height=0;
@@ -21430,6 +21452,9 @@ static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
         draw_skipped(); return; }   // TOTK (iOS): a stage is not translated yet; Mac (async shaders): still in the background
     /* vertex c0+0x644, the draw's base instance (driver_bank_fill, nvn_refl.h NVN_C0_BASE_INSTANCE). An indirect draw's
        is in its GPU record, which the CPU does not read here: a vertex shader that reads it gets 0, and is named */
+#ifdef GAME_WONDER2
+    if (pr) utex_fill(pr);
+#endif
     g_draw_binst = (uint32_t)(dw ? dw->base_instance : di ? di->base_instance : 0);
     if (pr && pr->sh[0] && pr->sh[0]->rf.drv_binst && ((dw && dw->ind) || (di && di->ind)))
         RED_ONCE(212, "间接绘制的顶点着色器 %s 读起始实例号（c0+0x644）：值在 GPU 记录里，这里给的是 0", pr->sh[0]->key);
@@ -22527,6 +22552,9 @@ static void dispatch(const p_dispatch *dp) {
     g_prog_for_draw = 1; __unsafe_unretained NvProg *cpr = prog_get(cp); g_prog_for_draw = 0;
     if (cpr->missing && async_shaders()) { shader_predict_maybe(); prog_resolve(cpr, 0); }   // Mac: a dispatch waits for its urgent job, never skipped
     if (cpr->missing) { static uint64_t n; if (!n++) MLOG("[shader-miss] 计算着色器还没翻译：跳过这个派发（以后同类不再提示）"); return; }
+#ifdef GAME_WONDER2
+    utex_fill(cpr);
+#endif
     NvShader *cs = cpr->sh[5];
     if (!cs) { RED_ONCE(28, "派发的程序没有计算着色器（或未映射）"); return; }
     if (!g_defer_replaying && netbp_dispatch(cs)) return;   // OOT_NET_BYPASS (oot_net_bypass.inc)

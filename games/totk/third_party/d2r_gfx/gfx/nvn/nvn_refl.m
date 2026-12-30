@@ -30,6 +30,23 @@ static int refl_rw(NSDictionary *b) {
     NSString *t = b[@"msl_type"]; if (![t isKindOfClass:[NSString class]]) return 0;
     return [t containsString:@"access::write"] || [t containsString:@"access::read_write"];
 }
+#ifdef GAME_WONDER2
+/* A texture whose combined handle (texture id | sampler id << 20) the shader loads from a user uniform block instead of the
+   driver's handle table. The translator names it <stage>_t..._cb<N>_<HEX>[Smplr]: N the constant buffer, HEX the word
+   offset. From games/wonder's copy of this file. -1: not such a name; -2: one this runtime cannot bind (reason in err). */
+static int utex_slot(nvn_refl *o, NSString *name, char *err, int errlen) {
+    const char *s = [name isKindOfClass:[NSString class]] ? name.UTF8String : NULL, *t = s ? strstr(s, "_t") : NULL, *c;
+    if (!t || t == s) return -1;
+    unsigned cb; unsigned long h; int n = 0;
+    if (!(c = strstr(t, "_cb")) || sscanf(c, "_cb%u_%lx%n", &cb, &h, &n) != 2 || (c[n] && strcmp(c + n, "Smplr"))) return -1;
+    if (cb < 3 || cb > 16 || (h >> 28)) { snprintf(err, errlen, "binding %s: unsupported uniform texture handle", s); return -2; }
+    unsigned reg = cb - 3, off = (unsigned)(h & 0x3fff) * 4;
+    for (int i = 0; i < o->nutex; i++) if (o->utex[i].reg == reg && o->utex[i].off == off) return NVN_UTEX_SLOT0 + i;
+    if (o->nutex >= NVN_UTEX_MAX) { snprintf(err, errlen, "binding %s: more than %d uniform textures", s, NVN_UTEX_MAX); return -2; }
+    o->utex[o->nutex].reg = (uint8_t)reg; o->utex[o->nutex].off = (uint16_t)off;
+    return NVN_UTEX_SLOT0 + o->nutex++;
+}
+#endif
 int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
     memset(o, 0, sizeof *o);
     #define FAIL(...) do { free(o->c1); o->c1 = NULL; o->c1_len = 0; o->has_c1 = 0; snprintf(err, errlen, __VA_ARGS__); return 1; } while (0)
@@ -105,6 +122,13 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
                and, for shaders that store or do atomics there, the write log. Their reflection names no NVN slot; the read-only one
                is the table, the writable one the log (caches from before the service named them gmem_map / gmem_log). */
             if (r->kind == NVN_RB_SBUFP && reg < 0) { r->kind = r->rw ? NVN_RB_GMEML : NVN_RB_GMEM; r->reg = 0; o->nb++; continue; }
+#endif
+#ifdef GAME_WONDER2
+            if ((r->kind == NVN_RB_TEX || r->kind == NVN_RB_SAMPT || r->kind == NVN_RB_SAMP) && reg < 0) {
+                int u = utex_slot(o, b[@"msl_name"], err, errlen);
+                if (u == -2) { free(o->c1); o->c1 = NULL; return 1; }
+                if (u >= 0) r->reg = (uint16_t)(reg = u);
+            }
 #endif
             if ((r->kind == NVN_RB_CBUF || r->kind == NVN_RB_SAMP || r->kind == NVN_RB_SAMPT || r->kind == NVN_RB_TEX || r->kind == NVN_RB_IMG || r->kind == NVN_RB_TBUF || r->kind == NVN_RB_SBUFP || r->kind == NVN_RB_UBOP || r->kind == NVN_RB_SBUFU) && reg < 0)
                 FAIL("B 绑定 %s 没解出槽号", [b[@"msl_name"] UTF8String]);
