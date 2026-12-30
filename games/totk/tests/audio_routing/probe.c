@@ -52,8 +52,8 @@ void *audio_system_spatial_open(int rate, int channels, unsigned block, int lead
     (void)rate; (void)channels; (void)lead_ms; (void)gain;
     if (!g_fake_spatial_avail) return NULL;
     Mixer *m = ctx;
-    if (!atomic_load_explicit(&m->consumer, memory_order_acquire))
-        g_fake_close_consumer_violation = 1;   /* consumer must be 1 before feeder starts */
+    if (!atomic_load_explicit(&m->consumer, memory_order_acquire) || !m->spatial_routing || m->out_ch != 6)
+        g_fake_close_consumer_violation = 1;   /* consumer, spatial_routing and out_ch must be set before feeder starts */
     FakeSystemSpatial *fs = calloc(1, sizeof *fs);
     fs->read = read; fs->on_fail = on_fail; fs->ctx = ctx; fs->block = block;
     g_fake_spatial_opens++;
@@ -386,6 +386,7 @@ static int mock_query_output(AudioObjectID *id, char *name, size_t name_size, Au
 }
 static int mock_open_direct(Mixer *m, int out_ch) {
     if (!g_mock_direct_ok) return 0;
+    if (!m->spatial_routing) g_fake_close_consumer_violation = 1;   /* spatial_routing must be set before consumer starts */
     m->out_ch = out_ch;
     consumer_activate(m);
     return 1;
@@ -515,15 +516,19 @@ static int spatial_output(void) {
 
     /* 4. VR audio tap compatibility: legacy 6-ch retain & mute + spatial fold across stereo, surround, speaker-spatial and system-spatial. */
     atomic_store_explicit(&runtime_audio_tap, probe_vr_tap, memory_order_release);
-    /* Legacy 6-ch: folds 5.1 -> stereo for the tap; retain preserves all 6 channels, mute zeroes all 6/6 channels. */
-    m->route = AUDIO_ROUTE_LEGACY; m->channels = 6; m->out_ch = 6; io.mBuffers[0].mNumberChannels = 6;
+    /* Legacy 6-ch: folds 5.1 -> stereo for the tap; retain preserves all 6 channels, mute zeroes all 6/6 channels,
+       and !spatial_routing does not schedule a spatial route rebuild. */
+    m->spatial_routing = 0; m->route = AUDIO_ROUTE_LEGACY; m->channels = 6; m->out_ch = 6; io.mBuffers[0].mNumberChannels = 6;
+    atomic_store(&m->tap_rebuilt, 0);
     m->ready = 0; atomic_store(&m->rd, atomic_load(&m->wr));
     for (int n = 0; n < 8; n++) output_push(m, six, 240);
     g_tap_calls = 0; g_tap_mute = 0;
     pull(m, NULL, NULL, 0, 240, &io);
     if (g_tap_calls != 1 || g_tap_frames != 240 || g_tap_rate != 48000 ||
-        fabsf(g_tap_first[0] - l) > 1e-6f || fabsf(g_tap_first[1] - rr) > 1e-6f) {
-        fprintf(stderr, "VR tap legacy 6ch fold failed (calls=%d first=%g,%g)\n", g_tap_calls, g_tap_first[0], g_tap_first[1]);
+        fabsf(g_tap_first[0] - l) > 1e-6f || fabsf(g_tap_first[1] - rr) > 1e-6f ||
+        atomic_load(&m->tap_rebuilt)) {
+        fprintf(stderr, "VR tap legacy 6ch fold failed (calls=%d first=%g,%g rebuilt=%d)\n",
+                g_tap_calls, g_tap_first[0], g_tap_first[1], atomic_load(&m->tap_rebuilt));
         failed = 1;
     }
     for (int k = 0; k < 240 * 6; k++) if (fabsf(out[k] - six[k]) > 1e-6f) {
@@ -535,7 +540,7 @@ static int spatial_output(void) {
         fprintf(stderr, "VR tap legacy 6ch mute left sample %d nonzero\n", k); failed = 1; break;
     }
     /* Spatial stereo route: folded stereo passed to tap, mute zeroes output. */
-    m->route = AUDIO_ROUTE_STEREO; m->out_ch = 2; io.mBuffers[0].mNumberChannels = 2;
+    m->spatial_routing = 1; m->route = AUDIO_ROUTE_STEREO; m->out_ch = 2; io.mBuffers[0].mNumberChannels = 2;
     for (int n = 0; n < 8; n++) output_push(m, six, 240);
     g_tap_calls = 0; g_tap_mute = 1;
     pull(m, NULL, NULL, 0, 240, &io);

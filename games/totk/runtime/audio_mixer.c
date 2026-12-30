@@ -62,8 +62,10 @@ typedef struct Mixer {
     float tap_scratch[MAX_SLICE * 2];
 #if AUDIO_HAS_SPATIAL
     /* Spatial audio (audio_route.h): the route of the current output, the width it sends (out_ch; = channels when legacy),
-       whether anything consumes the ring (an AudioUnit or the AVSampleBufferAudioRenderer feeder), the AUSpatialMixer of
-       the speaker route, the system renderer of the headphone route, the game's downmix for the stereo fold. */
+       whether spatial routing owns this mixer (spatial_routing, fixed before any consumer starts), whether anything
+       consumes the ring (an AudioUnit or the AVSampleBufferAudioRenderer feeder), the AUSpatialMixer of the speaker route,
+       the system renderer of the headphone route, the game's downmix for the stereo fold. */
+    int spatial_routing;
     AudioRoute route; uint32_t device; int spatial_blocked;
     AudioComponentInstance spatial_unit; int spatial_ok; void *system_spatial;
     _Atomic int spatial_dead, tap_rebuilt;
@@ -447,7 +449,7 @@ static void audio_tap_6ch(Mixer *m, float *buf6, UInt32 frames, RuntimeAudioTap 
         done += chunk;
     }
 #if AUDIO_HAS_SPATIAL
-    if (m->route != AUDIO_ROUTE_LEGACY && !atomic_exchange_explicit(&m->tap_rebuilt, 1, memory_order_relaxed) && g_route_queue)
+    if (m->spatial_routing && !atomic_exchange_explicit(&m->tap_rebuilt, 1, memory_order_relaxed) && g_route_queue)
         dispatch_async_f(g_route_queue, NULL, output_route_changed);
 #endif
 }
@@ -531,11 +533,11 @@ static void output_open_legacy(Mixer *m, int rate) {
         fprintf(stderr, "[totk-audio] 【红】CoreAudio output setup failed: mixing without sound\n");
         AudioComponentInstanceDispose(m->unit);
         m->unit = NULL;
-        m->channels = 2;
+        m->channels = 2; m->out_ch = 2;
         consumer_deactivate(m);
         return;
     }
-    m->unit_ok = 1; m->out_ch = m->channels;
+    m->unit_ok = 1;
     atomic_store(&g_active_channels, m->channels);
     fprintf(stderr, "[totk-audio] CoreAudio output %d Hz %s (%d channels)\n", rate, m->channels == 6 ? "5.1 surround" : "stereo", m->channels);
 }
@@ -775,6 +777,7 @@ static void output_close_route(Mixer *m) {
 static void output_open_route(Mixer *m, const char *why) {
     AudioObjectID id; char name[128];
     AudioDeviceInfo dev = query_default_output(&id, name, sizeof name);
+    m->spatial_routing = 1;   /* fixed before any consumer starts; immutable while callbacks or feeder run */
     atomic_store_explicit(&m->tap_rebuilt, atomic_load_explicit(&runtime_audio_tap, memory_order_acquire) != NULL, memory_order_relaxed);
     AudioRoute want = route_for(m, &dev), got = want;
     int ok = 0;
@@ -804,7 +807,7 @@ static void output_route_changed(void *unused) {
     pthread_mutex_lock(&g_out_mu);
     for (int i = 0; i < 4; i++) {
         Mixer *m = g_out[i];
-        if (!m || m->route == AUDIO_ROUTE_LEGACY) continue;
+        if (!m || !m->spatial_routing) continue;
         int dead = atomic_exchange_explicit(&m->spatial_dead, 0, memory_order_acquire);
         AudioObjectID id; char name[128];
         AudioDeviceInfo dev = query_default_output(&id, name, sizeof name);
@@ -838,14 +841,15 @@ static void route_listener_install(void) {   /* once, for the process */
 /* The output for a mixer: the spatial routes when spatial audio is on (macOS), else as before. */
 static void output_open(Mixer *m, int rate) {
 #if AUDIO_HAS_SPATIAL
-    if (spatial_on()) { m->rate = rate; route_listener_install(); output_open_route(m, "renderer opened"); return; }
+    if (spatial_on()) { m->spatial_routing = 1; m->rate = rate; route_listener_install(); output_open_route(m, "renderer opened"); return; }
+    m->spatial_routing = 0;
     m->route = AUDIO_ROUTE_LEGACY;
 #endif
     output_open_legacy(m, rate);
 }
 static void output_close(Mixer *m) {
 #if AUDIO_HAS_SPATIAL
-    if (m->route != AUDIO_ROUTE_LEGACY) { output_close_route(m); return; }
+    if (m->spatial_routing) { output_close_route(m); return; }
 #endif
     if (m->unit_ok) { AudioComponentInstance u = m->unit; m->unit_ok = 0; m->unit = NULL; AudioOutputUnitStop(u); AudioUnitUninitialize(u); AudioComponentInstanceDispose(u); }
     consumer_deactivate(m);
