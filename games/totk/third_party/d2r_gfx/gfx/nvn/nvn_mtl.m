@@ -4588,6 +4588,9 @@ void dm_gfx_set_flag(const char *name, int v) {
     if (!strcmp(name, "mfx_interp")) { mfx_set(v); return; }
     if (!strcmp(name, "state_reporting")) { totk_sr_set(v); return; }   // TOTK_STATE_REPORTING while playing (A/B in one session)
     if (!strcmp(name, "mfx_mv_dyn")) { mfx_set_mv_dyn(v); return; }
+#if defined(GAME_OOT) && TARGET_OS_OSX
+    extern void front_range_hold_set(int v); if (!strcmp(name, "range_hold")) { front_range_hold_set(v); return; }   // the screen's HDR range kept while the game is in full screen (frontend.m)
+#endif
     if (!strcmp(name, "present_direct")) { atomic_store(&g_direct_set, v != 0); return; }
     if (!strcmp(name, "present_repeat")) { atomic_store(&g_present_repeat, v != 0); return; }
     if (!strcmp(name, "own_clock")) { void nvn_own_clock_set(int); nvn_own_clock_set(v); return; }

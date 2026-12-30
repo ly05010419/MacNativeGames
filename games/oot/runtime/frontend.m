@@ -205,6 +205,23 @@ static _Atomic int windowDisplayVariable;   /* the window's display can vary its
 int front_display_variable(void){return atomic_load(&windowDisplayVariable);}
 static _Atomic int windowFullscreen;   /* between "did enter" and "will exit" full screen */
 int front_fullscreen(void){return atomic_load(&windowFullscreen);}
+/* In full screen the game asks macOS to keep the screen's HDR range at 1.2, though its picture stays SDR. macOS's own pop-ups
+   (volume bar, Dock and menu bar, screenshot tools) raise the range to 1.2, and it is lowered about 16 s after they go, over 2 s:
+   pictures going straight to the display came up unevenly then (25 / 8 ms, 2026-12-30). OOT_RANGE_HOLD=0 or "flag range_hold 0": off. */
+static _Atomic int rangeHold=-1;
+static void front_range_hold(void){   /* main thread */
+ if(!metalLayer)return;
+ int v=atomic_load(&rangeHold);
+ if(v<0){const char *e=getenv("OOT_RANGE_HOLD");v=!(e&&*e=='0');atomic_store(&rangeHold,v);}
+ BOOL on=v&&front_fullscreen()&&window.screen.maximumPotentialExtendedDynamicRangeColorComponentValue>=1.2;
+ if(metalLayer.wantsExtendedDynamicRangeContent==on)return;
+ [CATransaction begin];[CATransaction setDisableActions:YES];
+ metalLayer.wantsExtendedDynamicRangeContent=on;
+ if(@available(macOS 26.0,*))metalLayer.contentsHeadroom=on?1.2:0;
+ [CATransaction commit];
+ fprintf(stderr,"[range] the screen's HDR range is %s (now %.3f)\n",on?"kept at 1.2":"left to macOS",(double)window.screen.maximumExtendedDynamicRangeColorComponentValue);
+}
+void front_range_hold_set(int v){atomic_store(&rangeHold,v!=0);dispatch_async(dispatch_get_main_queue(),^{front_range_hold();});}
 static int screen_holds_80(NSScreen *s){
  double lo=s.minimumRefreshInterval,hi=s.maximumRefreshInterval,step=s.displayUpdateGranularity;
  if(!s||step<=0||hi<=lo||0.0125<lo-1e-5||0.0125>hi+1e-5)return 0;
@@ -628,9 +645,9 @@ void runtime_front_resize_aspect(double ratio){
 }
 -(void)windowDidResize:(NSNotification *)n{(void)n;front_sync_drawable();}
 -(void)windowWillExitFullScreen:(NSNotification *)n{(void)n;atomic_store(&windowFullscreen,0);}
--(void)windowDidEnterFullScreen:(NSNotification *)n{(void)n;atomic_store(&windowFullscreen,1);[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:window.isKeyWindow];front_sr_view();window_diag_fullscreen(window,YES);}
--(void)windowDidExitFullScreen:(NSNotification *)n{(void)n;atomic_store(&windowFullscreen,0);[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];front_sr_view();window_diag_fullscreen(window,NO);}
--(void)windowDidChangeScreen:(NSNotification *)n{(void)n;note_window_screen();front_sr_view();front_hdr_update();}
+-(void)windowDidEnterFullScreen:(NSNotification *)n{(void)n;atomic_store(&windowFullscreen,1);front_range_hold();[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:window.isKeyWindow];front_sr_view();window_diag_fullscreen(window,YES);}
+-(void)windowDidExitFullScreen:(NSNotification *)n{(void)n;atomic_store(&windowFullscreen,0);front_range_hold();[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];front_sr_view();window_diag_fullscreen(window,NO);}
+-(void)windowDidChangeScreen:(NSNotification *)n{(void)n;note_window_screen();front_range_hold();front_sr_view();front_hdr_update();}
 /* Whether any part of the window can be seen (TOTK, 2026-10-16 night): macOS stops the display link's callbacks for a
    fully covered window, so presents stop and per-picture measurements of that stretch are void; a test session's log
    says when (the user working in other apps covered the test windows of the frame interpolation tests). */
