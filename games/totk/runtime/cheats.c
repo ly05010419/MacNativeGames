@@ -1,6 +1,5 @@
 /* Atmosphère cheat files (cheat_vm.c runs their programs) for this game's build, switched on and off in the settings
-   panel's 金手指 page (cheat_tab.h; user 2026-12-04: "设置页面 添加一个新tab 叫 金手指"). Mac only: the Makefile builds
-   this file into the Mac binaries of Tears of the Kingdom, and the loader reaches it through weak references.
+   panel's 金手指 page (cheat_tab.h). Mac only: the game's Makefile builds this file into its runtime.
 
    The app's own cheats for 1.4.3 (cheats_mng.h, written by scripts/make_mng_cheats.py; user 2026-12-11: "金手指 做完")
    come first, then the player's file: <data>/cheats/<build id>.txt, the first 16 hex digits of main's build id in
@@ -22,11 +21,21 @@
    is not set up yet fails instead of crashing the game. The cheats run about 60 times a second on their own thread. */
 #include <TargetConditionals.h>
 #if !TARGET_OS_IPHONE
+#ifdef CHEATS_RUNTIME_HEADER
+#include CHEATS_RUNTIME_HEADER
+#else
 #include "runtime.h"
+#endif
 #include "cheat_vm.h"
 #include "cheat_names_zh.h"
 #include "cheats_mng.h"
+#ifndef CHEATS_GAME_DIR
 #include "game_version.h"
+#define CHEATS_GAME_DIR TOTK_GAME_DIR
+#endif
+#ifndef CHEATS_WORDS_PATH
+#define CHEATS_WORDS_PATH "extracted/" CHEATS_GAME_DIR "/exefs/main.rewritten-words"
+#endif
 #include <copyfile.h>
 #include <errno.h>
 #include <libkern/OSCacheControl.h>
@@ -70,7 +79,7 @@ static int started;
 /* --- paths ------------------------------------------------------------------------------------------------------- */
 static int read_build_id(void) {
     char path[256], hex[41] = "";
-    snprintf(path, sizeof path, "extracted/%s/exefs/main.build-id", TOTK_GAME_DIR);
+    snprintf(path, sizeof path, "extracted/%s/exefs/main.build-id", CHEATS_GAME_DIR);
     FILE *f = fopen(path, "r");
     if (!f) return 0;
     int ok = fscanf(f, "%40[0-9A-Fa-f]", hex) == 1 && strlen(hex) >= 16;
@@ -118,7 +127,7 @@ static int is_owned(uint64_t off) { return off < ro_size && owned[off >> 5] >> (
    (u32, ascending), all little-endian (scripts/rewritten_words.py). */
 static int read_rewritten_words(void) {
     char path[256], digest[65] = "";
-    snprintf(path, sizeof path, "extracted/%s/exefs/main.rewritten-words", TOTK_GAME_DIR);
+    snprintf(path, sizeof path, "%s", CHEATS_WORDS_PATH);
     FILE *f = fopen(path, "rb");
     if (!f) { fprintf(stderr, "[cheats] no %s: cheats do not write main's code (update the app once)\n", path); return 0; }
     char magic[8]; uint32_t count = 0;
@@ -137,7 +146,7 @@ static int read_rewritten_words(void) {
 
 /* The loader calls these two around runtime_game_patches (main only, a game start only). */
 void runtime_cheats_snapshot(Module *m) {
-    if (!read_build_id()) { fprintf(stderr, "[cheats] off: no extracted/%s/exefs/main.build-id (update the app once)\n", TOTK_GAME_DIR); return; }
+    if (!read_build_id()) { fprintf(stderr, "[cheats] off: no extracted/%s/exefs/main.build-id (update the app once)\n", CHEATS_GAME_DIR); return; }
     if (!find_data_dir()) { fprintf(stderr, "[cheats] off: no TOTK_PROFILE_DIR (the app's launcher sets it)\n"); return; }
     main_base = m->base; main_size = m->key_off; main_digest = m->digest;   /* the game's own image: not the key page, the patch area or the runtime's veneers */
     ro_size = m->data_off & ~3ull;

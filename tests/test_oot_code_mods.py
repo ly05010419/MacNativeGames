@@ -6,9 +6,11 @@ site this runtime patches stops the start with the patch file and the address in
 An express update keeps a merged main only when it is the recorded rewrite of the merge made by this rewriter. No game
 data: a synthetic NSO, a temporary work tree."""
 import importlib.util
+import hashlib
 import unittest.mock
 import json
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -18,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 GAME = ROOT / 'games/oot'
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_mod_exefs import BUILD_ID, TEXT, nso_bytes, pchtxt  # noqa: E402  the synthetic NSO of TOTK's merge test
+from test_mod_exefs import BUILD_ID, TEXT, lz4, nso_bytes, pchtxt  # noqa: E402  the synthetic NSO of TOTK's merge test
 
 OOT_BUILD_ID = 'e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348'
 sys.path.insert(0, str(GAME / 'third_party/d2r'))   # nso_decode, as the merge imports it
@@ -29,6 +31,23 @@ def oot_build():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+class AppBuildId(unittest.TestCase):
+    def test_app_build_id_writer_uses_the_extracted_main_header(self):
+        build = oot_build()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            main = root/'tree/extracted/oot/exefs/main'
+            main.parent.mkdir(parents=True)
+            build_id = BUILD_ID.ljust(20, b'\0')
+            main.write_bytes(b'NSO0' + bytes(0x3c) + build_id + bytes(0x100))
+            app_data = root/'app/Contents/Resources/totk'
+
+            build.write_app_main_build_id(root/'tree', app_data)
+
+            target = app_data/'extracted/oot/exefs/main.build-id'
+            self.assertEqual(target.read_text(), build_id.hex().upper() + '\n')
 
 
 class Merge(unittest.TestCase):
@@ -109,6 +128,42 @@ class SwitchTwoModule(unittest.TestCase):
         self.assertEqual(bytes(nso.image()[:len(TEXT)]), TEXT)
         out = merge.Nso(nso.encode(nso.image()))
         self.assertEqual(out.flags & (0b111 | 0x80), 0)     # uncompressed, no ZBIC selector left for the rewriter
+
+
+class RewrittenWords(unittest.TestCase):
+    def test_record_uses_oots_zbic_reader_and_binds_the_rewritten_image(self):
+        helper_spec = importlib.util.spec_from_file_location('oot_rewritten_words', GAME/'scripts/rewritten_words.py')
+        helper = importlib.util.module_from_spec(helper_spec)
+        helper_spec.loader.exec_module(helper)
+        import nso_decode
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            retail = folder/'main'
+            raw = bytearray(nso_bytes(compress=True, digests=False))
+            raw[0x0c] |= 0x80
+            retail.write_bytes(raw)
+            decoded_flags = []
+
+            def decompress(payload, flags, expected):
+                decoded_flags.append(flags)
+                return lz4.block.decompress(payload, uncompressed_size=expected)
+
+            with unittest.mock.patch.object(nso_decode, 'decompress_segment', side_effect=decompress):
+                image = bytearray(helper.Nso(bytes(raw)).image())
+                struct.pack_into('<I', image, 0x10, 0x14000040)
+                patched = folder/'main.patched.bin'
+                patched.write_bytes(image)
+                record = folder/'main.rewritten-words'
+                count = helper.write(retail, patched, record)
+
+            data = record.read_bytes()
+            self.assertEqual(decoded_flags, [0x87, 0x87, 0x87, 0x87, 0x87, 0x87])
+            self.assertEqual(data[:8], b'MNGWORD1')
+            self.assertEqual(data[8:72].decode(), hashlib.sha256(image).hexdigest())
+            n = struct.unpack_from('<I', data, 72)[0]
+            self.assertEqual(count, n)
+            self.assertEqual(struct.unpack_from(f'<{n}I', data, 76), (0x10,))
 
 
 def oot_merge_module():

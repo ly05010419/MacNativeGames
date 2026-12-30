@@ -77,8 +77,9 @@ class TheTwoZeldaGames(unittest.TestCase):
                 self.assertIn(flag, part)
         self.assertIn('SETTINGS_GAMEBANANA_GAME 6386', botw)              # the Switch game (5866 is Wii U)
         for other in ROOT.glob('games/*/runtime/settings_game.h'):
-            if other.parent.parent.name != 'totk':
+            if other.parent.parent.name not in ('totk', 'oot'):
                 self.assertNotIn('SETTINGS_HAS_CHEATS', game_text(other), other)
+        self.assertIn('#define SETTINGS_HAS_CHEATS 1', game_text(ROOT/'games/oot/runtime/settings_game.h'))
 
     def test_the_download_names_the_build(self):
         """One source per binary: the build id once, every other % doubled; Breath of the Wild's name the binary's version."""
