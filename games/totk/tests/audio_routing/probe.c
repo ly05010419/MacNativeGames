@@ -566,12 +566,12 @@ static int spatial_output(void) {
     for (int k = 0; k < 240 * 6; k++) if (out[k] != 0.0f) { fprintf(stderr, "VR tap surround did not mute sample %d\n", k); failed = 1; break; }
     /* Spatial speaker-spatial route (spatial_in_pull): folds 5.1 -> stereo for tap; mute zeroes all 6 buses. */
     float bus_buf[6][240];
-    AudioBufferList spk_io = {.mNumberBuffers = 6};
+    struct { UInt32 mNumberBuffers; AudioBuffer mBuffers[6]; } spk_io = {.mNumberBuffers = 6};
     for (int c = 0; c < 6; c++) spk_io.mBuffers[c] = (AudioBuffer){1, sizeof bus_buf[c], bus_buf[c]};
     m->route = AUDIO_ROUTE_SPEAKER_SPATIAL; m->out_ch = 6;
     for (int n = 0; n < 8; n++) output_push(m, six, 240);
     g_tap_calls = 0; g_tap_mute = 1;
-    spatial_in_pull(m, NULL, NULL, 0, 240, &spk_io);
+    spatial_in_pull(m, NULL, NULL, 0, 240, (AudioBufferList *)&spk_io);
     if (g_tap_calls != 1 || fabsf(g_tap_first[0] - l) > 1e-6f || fabsf(g_tap_first[1] - rr) > 1e-6f) {
         fprintf(stderr, "VR tap speaker-spatial fold failed\n"); failed = 1;
     }
@@ -700,6 +700,90 @@ static int spatial_output(void) {
     g_test_query_output = NULL;
     g_test_open_direct = NULL;
     g_fake_spatial_avail = 0;
+
+    /* 5. Route open & spatial flush/rebuild transition smoothness:
+       (a) newly activated route smoothly drops spin-up backlog down to prefill on first read with 0 trims/overruns
+           and holds device pacing on wall-clock until the first real read;
+       (b) mid-playback stall after ready==1 still counts backlog trims;
+       (c) spatial priming / flush-rebuild transition drain (frames==0) prevents overruns across >2x RING_FRAMES of
+           spin-up / debounce and resumes on fresh audio with 0 overruns, 0 trims, and 0 underruns. */
+    float stale6[240 * 6], fresh6[240 * 6], fresh6_b[240 * 6];
+    for (int k = 0; k < 240 * 6; k++) { stale6[k] = 0.25f; fresh6[k] = 0.75f; fresh6_b[k] = 0.875f; }
+    m->channels = 6; m->out_ch = 6; m->route = AUDIO_ROUTE_SPEAKER_SPATIAL;
+    atomic_store(&m->playing, 1);
+    atomic_store(&m->period, 240u);
+    consumer_activate(m);
+    if (!atomic_load(&m->transition) || audio_mixer_pace(&r) != 0) {
+        fprintf(stderr, "route transition: expected transition=1 and wall-clock pacing before first read\n");
+        failed = 1;
+    }
+    uint64_t trims0 = atomic_load(&m->trims), trimmed0 = atomic_load(&m->trimmed_frames);
+    uint64_t over0 = atomic_load(&m->overruns), under0 = atomic_load(&m->underruns);
+    for (int n = 0; n < 20; n++) output_push(m, stale6, 240);   /* 100 ms stale spin-up backlog */
+    for (int n = 0; n < 4; n++) output_push(m, fresh6, 240);    /* 20 ms fresh prefill */
+    io.mBuffers[0].mNumberChannels = 6;
+    pull(m, NULL, NULL, 0, 240, &io);
+    if (!m->ready || atomic_load(&m->transition) != 0 || fabsf(out[0] - 0.75f) > 1e-6f ||
+        atomic_load(&m->wr) - atomic_load(&m->rd) != 720 ||
+        atomic_load(&m->trims) != trims0 || atomic_load(&m->trimmed_frames) != trimmed0 ||
+        atomic_load(&m->overruns) != over0 || atomic_load(&m->underruns) != under0) {
+        fprintf(stderr, "route open transition smooth reset failed: ready=%d trans=%d out0=%g backlog=%llu trims=%llu->%llu over=%llu->%llu\n",
+                m->ready, atomic_load(&m->transition), out[0],
+                (unsigned long long)(atomic_load(&m->wr) - atomic_load(&m->rd)),
+                (unsigned long long)trims0, (unsigned long long)atomic_load(&m->trims),
+                (unsigned long long)over0, (unsigned long long)atomic_load(&m->overruns));
+        failed = 1;
+    }
+    /* Real mid-playback stall while ready==1 and transition==0 must still count backlog trims. */
+    for (int n = 0; n < 24; n++) output_push(m, stale6, 240);
+    pull(m, NULL, NULL, 0, 240, &io);
+    if (atomic_load(&m->trims) != trims0 + 1 || atomic_load(&m->trimmed_frames) <= trimmed0) {
+        fprintf(stderr, "mid-playback stall failed to record trim: trims=%llu->%llu\n",
+                (unsigned long long)trims0, (unsigned long long)atomic_load(&m->trims));
+        failed = 1;
+    }
+    /* Spatial spin-up & flush-rebuild transition drain across >2x RING_FRAMES (160 x 240 = 38400 frames). */
+    m->route = AUDIO_ROUTE_SYSTEM_SPATIAL;
+    consumer_activate(m);
+    trims0 = atomic_load(&m->trims); trimmed0 = atomic_load(&m->trimmed_frames);
+    over0 = atomic_load(&m->overruns); under0 = atomic_load(&m->underruns);
+    for (int n = 0; n < 160; n++) {
+        output_push(m, stale6, 240);
+        if (system_spatial_read(m, out, 0) != 0) failed = 1;
+        if (audio_mixer_pace(&r) != 0) {
+            fprintf(stderr, "spatial spin-up drain must keep wall-clock pacing\n");
+            failed = 1; break;
+        }
+    }
+    for (int n = 0; n < 4; n++) output_push(m, fresh6, 240);
+    system_spatial_read(m, out, 240);
+    if (!m->ready || atomic_load(&m->transition) != 0 || fabsf(out[0] - 0.75f) > 1e-6f ||
+        atomic_load(&m->overruns) != over0 || atomic_load(&m->trims) != trims0 ||
+        atomic_load(&m->trimmed_frames) != trimmed0 || atomic_load(&m->underruns) != under0) {
+        fprintf(stderr, "spatial spin-up drain failed: ready=%d trans=%d out0=%g over=%llu->%llu trims=%llu->%llu under=%llu->%llu\n",
+                m->ready, atomic_load(&m->transition), out[0],
+                (unsigned long long)over0, (unsigned long long)atomic_load(&m->overruns),
+                (unsigned long long)trims0, (unsigned long long)atomic_load(&m->trims),
+                (unsigned long long)under0, (unsigned long long)atomic_load(&m->underruns));
+        failed = 1;
+    }
+    /* Mid-playback automatic flush rebuild transition drain across 120 blocks (> RING_FRAMES) resumes on fresh audio. */
+    for (int n = 0; n < 120; n++) {
+        output_push(m, stale6, 240);
+        (void)system_spatial_read(m, out, 0);
+    }
+    for (int n = 0; n < 4; n++) output_push(m, fresh6_b, 240);
+    system_spatial_read(m, out, 240);
+    if (!m->ready || atomic_load(&m->transition) != 0 || fabsf(out[0] - 0.875f) > 1e-6f ||
+        atomic_load(&m->overruns) != over0 || atomic_load(&m->trims) != trims0 ||
+        atomic_load(&m->trimmed_frames) != trimmed0 || atomic_load(&m->underruns) != under0) {
+        fprintf(stderr, "spatial flush-rebuild drain failed: ready=%d trans=%d out0=%g over=%llu->%llu trims=%llu->%llu\n",
+                m->ready, atomic_load(&m->transition), out[0],
+                (unsigned long long)over0, (unsigned long long)atomic_load(&m->overruns),
+                (unsigned long long)trims0, (unsigned long long)atomic_load(&m->trims));
+        failed = 1;
+    }
+    consumer_deactivate(m);
 
     atomic_store(&m->playing, 0);
     if (audio_mixer_pace(&r) != 0) { fprintf(stderr, "pacing: stopped renderer -> wall clock\n"); failed = 1; }

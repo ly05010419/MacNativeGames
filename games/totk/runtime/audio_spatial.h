@@ -1,7 +1,9 @@
 /* The system Spatial Audio output (audio_spatial.m, macOS): AVSampleBufferAudioRenderer fed from the mixer's ring. */
 #pragma once
 
-/* Fills dst with `frames` interleaved frames (zero-filled on an underrun); called on the feeder thread. */
+/* Fills dst with `frames` interleaved frames (zero-filled on an underrun); called on the feeder thread.
+   When frames == 0 (dst is non-NULL), the renderer is spinning up or rebuilding after an automatic flush: the callback
+   may smoothly trim stale transition backlog from its ring without consuming audio. */
 typedef unsigned (*AudioSpatialRead)(void *ctx, float *dst, unsigned frames);
 /* Called once on the feeder thread when the renderer gives up after repeated consecutive failures (never when closed by
    the caller); must not call audio_system_spatial_close synchronously from the feeder thread. */

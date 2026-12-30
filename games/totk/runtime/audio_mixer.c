@@ -58,6 +58,7 @@ typedef struct Mixer {
     SplitInfo *split; int nsplit; SplitDest *dest; int ndest;
     AudioComponentInstance unit; int unit_ok, rate, channels;   /* channels: the mix and ring width (6 whenever spatial is on) */
     int out_ch; _Atomic int consumer; _Atomic unsigned push_inflight;
+    _Atomic int transition;                        /* 1 while a newly opened or rebuilt consumer is spinning up */
     _Atomic float fold[3];
     float tap_scratch[MAX_SLICE * 2];
 #if AUDIO_HAS_SPATIAL
@@ -307,10 +308,13 @@ static void consumer_activate(Mixer *m) {
     while (atomic_load_explicit(&m->push_inflight, memory_order_seq_cst) != 0)
         sched_yield();
     m->ready = 0;
+    atomic_store_explicit(&m->transition, 1, memory_order_seq_cst);
     atomic_store_explicit(&m->rd, atomic_load_explicit(&m->wr, memory_order_acquire), memory_order_seq_cst);
+    pace_wake(m);
 }
 static void consumer_deactivate(Mixer *m) {
     m->ready = 0;
+    atomic_store_explicit(&m->transition, 0, memory_order_seq_cst);
     atomic_store_explicit(&m->consumer, 0, memory_order_seq_cst);
 }
 static void mixer_fold_coefs(Mixer *m, float coef[3]) {
@@ -356,6 +360,11 @@ static void ring_read(Mixer *m, float *out, UInt32 frames, int out_ch) {
         /* prefill_blocks() 5-ms blocks (default four, 20 ms) of scheduling headroom for the producer.
            A real underrun still counts and requires a fresh prefill. */
         if(have<prefill){memset(out,0,(size_t)frames*(size_t)out_ch*sizeof(float));return;}
+        if(atomic_exchange_explicit(&m->transition,0,memory_order_acq_rel)){
+            /* Smoothly drop stale transition backlog accumulated while a newly opened or rebuilt output was spinning up,
+               without recording it as a mid-playback stall trim. */
+            if(have>prefill){rd=wr-prefill;have=prefill;}
+        }
         m->ready=1;
     }
     /* After a device stall (Bluetooth, CoreAudio) the producer, paced by the wall clock, keeps the backlog it built up:
@@ -735,8 +744,37 @@ static int open_speaker_spatial(Mixer *m) {
     }
     return 1;
 }
+/* Consumer-thread transition drain (called from the spatial feeder thread while spinning up, debouncing an automatic
+   flush, or rebuilding): keeps at most prefill frames in the ring so output_push never overflows into overruns and
+   playback resumes on fresh audio with no backlog trim burst, while m->transition keeps device pacing on wall-clock so
+   the producer never fast-forwards. Strictly single-writer on m->rd (consumer thread owns m->rd while consumer == 1). */
+static void ring_drain_transition(Mixer *m) {
+    unsigned epoch = atomic_load_explicit(&m->stop_epoch, memory_order_acquire);
+    uint64_t rd = atomic_load(&m->rd), wr = atomic_load_explicit(&m->wr, memory_order_acquire);
+    if (epoch != m->callback_epoch) {
+        uint64_t until = atomic_load_explicit(&m->flush_until, memory_order_acquire);
+        if (until > rd) { rd = until < wr ? until : wr; atomic_store_explicit(&m->rd, rd, memory_order_seq_cst); }
+        m->callback_epoch = epoch;
+        m->ready = 0;
+    }
+    atomic_store_explicit(&m->transition, 1, memory_order_seq_cst);
+    m->ready = 0;
+    if (!atomic_load_explicit(&m->playing, memory_order_acquire) || atomic_load_explicit(&g_audio_hold, memory_order_acquire)) {
+        if (rd != wr) atomic_store_explicit(&m->rd, wr, memory_order_seq_cst);
+        pace_wake(m);
+        return;
+    }
+    uint64_t prefill = audio_prefill_frames((uint64_t)m->frame * (uint64_t)prefill_blocks(), (uint64_t)m->frame, RING_FRAMES);
+    if (wr - rd > prefill)
+        atomic_store_explicit(&m->rd, wr - prefill, memory_order_seq_cst);
+    pace_wake(m);
+}
 static unsigned system_spatial_read(void *ctx, float *dst, unsigned frames) {
     Mixer *m = ctx;
+    if (frames == 0 || !dst) {
+        ring_drain_transition(m);
+        return 0;
+    }
     ring_read(m, dst, frames, 6);
     RuntimeAudioTap tap = atomic_load_explicit(&runtime_audio_tap, memory_order_acquire);
     if (tap) audio_tap_6ch(m, dst, frames, tap);
@@ -1597,6 +1635,7 @@ int audio_mixer_pace(AudioRenderer *r) {
     Mixer *m = r ? r->mixer : NULL;
     if (!m || !m->paced || !m->pace_sem_ok) return 0;
 #define PACE_OFF() (!atomic_load_explicit(&m->consumer, memory_order_seq_cst) || \
+                    atomic_load_explicit(&m->transition, memory_order_seq_cst) || \
                     !atomic_load_explicit(&m->playing, memory_order_seq_cst) || \
                     atomic_load_explicit(&g_audio_hold, memory_order_seq_cst))
     if (PACE_OFF()) { m->pace.timeouts = 0; m->pace.stalled = 0; return 0; }

@@ -6,9 +6,11 @@
    A feeder thread (not the real-time thread) keeps the renderer about TOTK_SPATIAL_LEAD_MS (default 150; #2650: 100 and
    80 stutter) ahead of the synchronizer's clock: it reads 5-ms blocks from the mixer's ring (the read callback zero-fills
    an underrun, so the timeline never breaks), wraps each in a CMSampleBuffer with the MPEG 5.1 A layout (L R C LFE Ls Rs
-   = the Switch's FL FR C LFE RL RR) and enqueues it. The synchronizer is anchored once; a late feeder or an automatic
-   flush (output configuration change) moves the timestamps forward instead of re-anchoring (re-anchoring made start-up
-   unlistenable in #2650). The renderer follows the default output device by itself (audioOutputDeviceUniqueID nil). */
+   = the Switch's FL FR C LFE RL RR) and enqueues it. On an automatic flush (e.g., toggling Spatial Audio Off / Fixed /
+   Head Tracked in macOS Control Center) macOS can leave a reused renderer+synchronizer silent even while status stays
+   Rendering, so both renderer and synchronizer are torn down and rebuilt cleanly after a brief burst debounce. A late
+   feeder advances timestamps without re-anchoring (re-anchoring made start-up unlistenable in #2650). The renderer
+   follows the default output device by itself (audioOutputDeviceUniqueID nil). */
 #include <TargetConditionals.h>
 #if !TARGET_OS_IPHONE
 #import <AVFoundation/AVFoundation.h>
@@ -22,8 +24,18 @@
 
 #include "audio_spatial.h"
 
+#define FLUSH_DEBOUNCE_NS 20000000ull    /* 20 ms settle window to coalesce rapid Control Center toggles */
+#define FLUSH_MAX_WAIT_NS 80000000ull    /* 80 ms cap so continuous flush storms still trigger a rebuild */
+
+static uint64_t monotonic_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
 #ifdef AUDIO_SPATIAL_TEST
 static Class g_test_renderer_class, g_test_sync_class;
+static pthread_mutex_t g_test_mu = PTHREAD_MUTEX_INITIALIZER;
 void audio_system_spatial_test_set_classes(Class renderer_cls, Class sync_cls) {
     g_test_renderer_class = renderer_cls;
     g_test_sync_class = sync_cls;
@@ -40,7 +52,9 @@ void audio_system_spatial_test_set_classes(Class renderer_cls, Class sync_cls) {
     AudioSpatialRead read; AudioSpatialFailed on_fail; void *ctx;
     float *buf;
     int64_t enqueued;                  /* frames enqueued so far = the next block's timestamp, in frames */
+    int priming;                       /* 1 after start_renderer until the first real block is read */
     _Atomic int stop, flushed, gaveUp;
+    _Atomic uint64_t flushTimeNs;
     pthread_t thread; int threadStarted;
     unsigned consecutiveFailures;
     unsigned long long late, flushes, failures, blocks;
@@ -50,6 +64,24 @@ static void clear_flush_observer(TOTKSystemSpatial *s) {
     id obs = s->flushObserver;
     s->flushObserver = nil;
     if (obs) [NSNotificationCenter.defaultCenter removeObserver:obs];
+}
+static void stop_renderer(TOTKSystemSpatial *s) {
+    clear_flush_observer(s);
+#ifdef AUDIO_SPATIAL_TEST
+    pthread_mutex_lock(&g_test_mu);
+#endif
+    AVSampleBufferRenderSynchronizer *old_sync = s->sync;
+    AVSampleBufferAudioRenderer *old_renderer = s->renderer;
+    s->renderer = nil;
+    s->sync = nil;
+#ifdef AUDIO_SPATIAL_TEST
+    pthread_mutex_unlock(&g_test_mu);
+#endif
+    if (old_sync) [old_sync setRate:0];
+    if (old_renderer) {
+        [old_renderer flush];
+        if (old_sync) [old_sync removeRenderer:old_renderer atTime:kCMTimeInvalid completionHandler:nil];
+    }
 }
 @implementation TOTKSystemSpatial
 - (void)dealloc {
@@ -63,7 +95,28 @@ static void clear_flush_observer(TOTKSystemSpatial *s) {
 void *audio_system_spatial_test_renderer(void *handle) {
     if (!handle) return NULL;
     TOTKSystemSpatial *s = (__bridge TOTKSystemSpatial *)handle;
-    return (__bridge void *)s->renderer;
+    pthread_mutex_lock(&g_test_mu);
+    id r = s->renderer;
+    pthread_mutex_unlock(&g_test_mu);
+    return (void *)CFBridgingRetain(r);
+}
+void *audio_system_spatial_test_sync(void *handle) {
+    if (!handle) return NULL;
+    TOTKSystemSpatial *s = (__bridge TOTKSystemSpatial *)handle;
+    pthread_mutex_lock(&g_test_mu);
+    id sy = s->sync;
+    pthread_mutex_unlock(&g_test_mu);
+    return (void *)CFBridgingRetain(sy);
+}
+void audio_system_spatial_test_stats(void *handle, unsigned long long *flushes, unsigned long long *failures,
+                                     unsigned *consecutive_failures) {
+    if (!handle) return;
+    TOTKSystemSpatial *s = (__bridge TOTKSystemSpatial *)handle;
+    pthread_mutex_lock(&g_test_mu);
+    if (flushes) *flushes = s->flushes;
+    if (failures) *failures = s->failures;
+    if (consecutive_failures) *consecutive_failures = s->consecutiveFailures;
+    pthread_mutex_unlock(&g_test_mu);
 }
 #endif
 
@@ -93,34 +146,50 @@ static int64_t clock_frames(TOTKSystemSpatial *s) {
     if (!CMTIME_IS_NUMERIC(t)) return 0;
     return (int64_t)(CMTimeGetSeconds(t) * s->rate);
 }
-/* (Re)creates the renderer and anchors the synchronizer at 0 after one lead of silence: at the start, and after the
-   renderer failed (an output it cannot play any more). */
+/* (Re)creates BOTH the synchronizer and renderer and anchors at 0 after one lead of silence: at start-up, after an
+   automatic flush (Control Center Spatial Audio mode toggle), and after the renderer fails. */
 static int start_renderer(TOTKSystemSpatial *s) {
-    if (s->renderer) {
-        clear_flush_observer(s);
-        [s->sync setRate:0];
-        [s->renderer flush];
-        [s->sync removeRenderer:s->renderer atTime:kCMTimeInvalid completionHandler:nil];
-        s->renderer = nil;
-    }
+    stop_renderer(s);
+    atomic_store_explicit(&s->flushed, 0, memory_order_relaxed);
+    Class scls = [AVSampleBufferRenderSynchronizer class];
     Class rcls = [AVSampleBufferAudioRenderer class];
 #ifdef AUDIO_SPATIAL_TEST
+    if (g_test_sync_class) scls = g_test_sync_class;
     if (g_test_renderer_class) rcls = g_test_renderer_class;
 #endif
-    s->renderer = [[rcls alloc] init];
-    if (!s->renderer) return 0;
-    if (@available(macOS 12.0, *)) s->renderer.allowedAudioSpatializationFormats = AVAudioSpatializationFormatMonoStereoAndMultichannel;
-    [s->sync addRenderer:s->renderer];
+    AVSampleBufferRenderSynchronizer *new_sync = [[scls alloc] init];
+    if (!new_sync) return 0;
+    AVSampleBufferAudioRenderer *new_renderer = [[rcls alloc] init];
+    if (!new_renderer) return 0;
+    if (@available(macOS 12.0, *)) new_renderer.allowedAudioSpatializationFormats = AVAudioSpatializationFormatMonoStereoAndMultichannel;
+    [new_sync addRenderer:new_renderer];
+#ifdef AUDIO_SPATIAL_TEST
+    pthread_mutex_lock(&g_test_mu);
+#endif
+    s->sync = new_sync;
+    s->renderer = new_renderer;
+#ifdef AUDIO_SPATIAL_TEST
+    pthread_mutex_unlock(&g_test_mu);
+#endif
     __weak TOTKSystemSpatial *weak = s;
     s->flushObserver = [NSNotificationCenter.defaultCenter addObserverForName:AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification
         object:s->renderer queue:nil usingBlock:^(NSNotification *note) {
             (void)note;
             TOTKSystemSpatial *strong = weak;
-            if (strong) atomic_store_explicit(&strong->flushed, 1, memory_order_release);
+            if (strong) {
+                atomic_store_explicit(&strong->flushTimeNs, monotonic_ns(), memory_order_relaxed);
+                atomic_store_explicit(&strong->flushed, 1, memory_order_release);
+            }
         }];
     s->enqueued = 0;
+    s->priming = 1;
     memset(s->buf, 0, (size_t)s->block * (size_t)s->channels * sizeof(float));
-    while (s->enqueued < s->leadFrames) if (!enqueue_block(s, s->buf, s->block)) return 0;
+    while (s->enqueued < s->leadFrames) {
+        if (!enqueue_block(s, s->buf, s->block)) {
+            stop_renderer(s);
+            return 0;
+        }
+    }
     [s->sync setRate:1.0 time:kCMTimeZero];
     return 1;
 }
@@ -130,30 +199,106 @@ static void *feeder(void *p) {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     const struct timespec tick = {0, 2000000};   /* 2 ms */
     int gave_up = 0;
+    uint64_t flush_seen_ns = 0;
     while (!atomic_load(&s->stop)) {
         @autoreleasepool {
-            if (s->renderer.status == AVQueuedSampleBufferRenderingStatusFailed) {
+            if (!s->renderer || !s->sync) {
+                flush_seen_ns = 0;
+                (void)s->read(s->ctx, s->buf, 0);
+                if (!start_renderer(s)) {
+#ifdef AUDIO_SPATIAL_TEST
+                    pthread_mutex_lock(&g_test_mu);
+#endif
+                    s->failures++;
+                    s->consecutiveFailures++;
+                    unsigned cf = s->consecutiveFailures;
+                    unsigned long long tot = s->failures;
+#ifdef AUDIO_SPATIAL_TEST
+                    pthread_mutex_unlock(&g_test_mu);
+#endif
+                    fprintf(stderr, "[totk-audio] spatial renderer rebuild failed: retrying (%u/20, %llu total)\n", cf, tot);
+                    if (cf >= 20) {
+                        fprintf(stderr, "[totk-audio] 【红】spatial renderer gave up after %u consecutive failures: falling back to stereo\n", cf);
+                        gave_up = 1;
+                        break;
+                    }
+                }
+            } else if (s->renderer.status == AVQueuedSampleBufferRenderingStatusFailed) {
+                flush_seen_ns = 0;
+#ifdef AUDIO_SPATIAL_TEST
+                pthread_mutex_lock(&g_test_mu);
+#endif
                 s->failures++;
                 s->consecutiveFailures++;
+                unsigned cf = s->consecutiveFailures;
+                unsigned long long tot = s->failures;
+#ifdef AUDIO_SPATIAL_TEST
+                pthread_mutex_unlock(&g_test_mu);
+#endif
                 fprintf(stderr, "[totk-audio] spatial renderer failed (%s): starting it again (%u/20, %llu total)\n",
-                        s->renderer.error.localizedDescription.UTF8String ?: "?", s->consecutiveFailures, s->failures);
-                if (s->consecutiveFailures >= 20 || !start_renderer(s)) {
-                    fprintf(stderr, "[totk-audio] 【红】spatial renderer gave up after %u consecutive failures: falling back to stereo\n",
-                            s->consecutiveFailures);
+                        s->renderer.error.localizedDescription.UTF8String ?: "?", cf, tot);
+                if (cf >= 20) {
+                    fprintf(stderr, "[totk-audio] 【红】spatial renderer gave up after %u consecutive failures: falling back to stereo\n", cf);
                     gave_up = 1;
                     break;
                 }
+                (void)s->read(s->ctx, s->buf, 0);
+                (void)start_renderer(s);
+            } else if (atomic_load_explicit(&s->flushed, memory_order_acquire)) {
+                uint64_t now_ns = monotonic_ns();
+                if (!flush_seen_ns) flush_seen_ns = now_ns;
+                uint64_t last_ns = atomic_load_explicit(&s->flushTimeNs, memory_order_acquire);
+                int quiet = now_ns >= last_ns && (now_ns - last_ns) >= FLUSH_DEBOUNCE_NS;
+                int expired = now_ns >= flush_seen_ns && (now_ns - flush_seen_ns) >= FLUSH_MAX_WAIT_NS;
+                (void)s->read(s->ctx, s->buf, 0);
+                if ((quiet || expired) && atomic_exchange_explicit(&s->flushed, 0, memory_order_acquire)) {
+                    flush_seen_ns = 0;
+#ifdef AUDIO_SPATIAL_TEST
+                    pthread_mutex_lock(&g_test_mu);
+#endif
+                    s->flushes++;
+                    unsigned long long fl = s->flushes;
+#ifdef AUDIO_SPATIAL_TEST
+                    pthread_mutex_unlock(&g_test_mu);
+#endif
+                    fprintf(stderr, "[totk-audio] spatial renderer flushed automatically (#%llu): rebuilding renderer\n", fl);
+                    if (!start_renderer(s)) {
+#ifdef AUDIO_SPATIAL_TEST
+                        pthread_mutex_lock(&g_test_mu);
+#endif
+                        s->failures++;
+                        s->consecutiveFailures++;
+                        unsigned cf = s->consecutiveFailures;
+                        unsigned long long tot = s->failures;
+#ifdef AUDIO_SPATIAL_TEST
+                        pthread_mutex_unlock(&g_test_mu);
+#endif
+                        fprintf(stderr, "[totk-audio] spatial renderer rebuild after flush failed (%u/20, %llu total)\n", cf, tot);
+                        if (cf >= 20) {
+                            fprintf(stderr, "[totk-audio] 【红】spatial renderer gave up after %u consecutive failures: falling back to stereo\n", cf);
+                            gave_up = 1;
+                            break;
+                        }
+                    } else {
+                        (void)s->read(s->ctx, s->buf, 0);
+                    }
+                }
             } else {
+                flush_seen_ns = 0;
                 int64_t now = clock_frames(s);
-                if (now > 0 && s->renderer.status == AVQueuedSampleBufferRenderingStatusRendering)
+                if (now > 0 && s->renderer.status == AVQueuedSampleBufferRenderingStatusRendering) {
+#ifdef AUDIO_SPATIAL_TEST
+                    pthread_mutex_lock(&g_test_mu);
+#endif
                     s->consecutiveFailures = 0;
-                /* After an automatic flush (the header's advice: go on from the timebase's current time) or a late feeder,
-                   the next block starts one lead minus one block ahead of the clock: the gap plays as silence, the anchor
-                   stays, and the ring is read at the device's pace again at once (no burst of reads that would underrun it). */
-                if (atomic_exchange_explicit(&s->flushed, 0, memory_order_acquire)) { s->flushes++; s->enqueued = now + s->leadFrames - s->block; }
-                else if (s->enqueued < now) { s->late++; s->enqueued = now + s->leadFrames - s->block; }
+#ifdef AUDIO_SPATIAL_TEST
+                    pthread_mutex_unlock(&g_test_mu);
+#endif
+                }
+                if (s->enqueued < now) { s->late++; s->enqueued = now + s->leadFrames - s->block; }
                 int n = 0;
                 while (s->enqueued - now < s->leadFrames && s->renderer.isReadyForMoreMediaData && n++ < 64) {
+                    s->priming = 0;
                     unsigned got = s->read(s->ctx, s->buf, s->block);
                     (void)got;
                     if (s->gain != 1.0f) {
@@ -162,6 +307,7 @@ static void *feeder(void *p) {
                     }
                     if (!enqueue_block(s, s->buf, s->block)) break;
                 }
+                if (s->priming) (void)s->read(s->ctx, s->buf, 0);
             }
         }
         nanosleep(&tick, NULL);
@@ -194,23 +340,14 @@ void *audio_system_spatial_open(int rate, int channels, unsigned block, int lead
         if (CMAudioFormatDescriptionCreate(kCFAllocatorDefault, &asbd, sizeof layout, &layout, 0, NULL, NULL, &s->format) != noErr) {
             free(s->buf); return NULL;
         }
-        Class scls = [AVSampleBufferRenderSynchronizer class];
-#ifdef AUDIO_SPATIAL_TEST
-        if (g_test_sync_class) scls = g_test_sync_class;
-#endif
-        s->sync = [[scls alloc] init];
-        if (!s->sync || !start_renderer(s)) {
+        if (!start_renderer(s)) {
             fprintf(stderr, "[totk-audio] 【红】spatial renderer could not start\n");
-            clear_flush_observer(s);
-            if (s->renderer) { [s->sync setRate:0]; [s->renderer flush]; s->renderer = nil; }
-            s->sync = nil;
+            stop_renderer(s);
             CFRelease(s->format); s->format = NULL; free(s->buf); s->buf = NULL; return NULL;
         }
         void *handle = (void *)CFBridgingRetain(s);
         if (pthread_create(&s->thread, NULL, feeder, handle)) {
-            clear_flush_observer(s);
-            [s->sync setRate:0]; [s->renderer flush];
-            s->renderer = nil; s->sync = nil;
+            stop_renderer(s);
             CFRelease(s->format); s->format = NULL; free(s->buf); s->buf = NULL; CFBridgingRelease(handle); return NULL;
         }
         s->threadStarted = 1;
@@ -224,15 +361,9 @@ void audio_system_spatial_close(void *handle) {
         TOTKSystemSpatial *s = CFBridgingRelease(handle);
         atomic_store(&s->stop, 1);
         if (s->threadStarted) pthread_join(s->thread, NULL);
-        clear_flush_observer(s);
-        [s->sync setRate:0];
-        if (s->renderer) {
-            [s->renderer flush];
-            [s->sync removeRenderer:s->renderer atTime:kCMTimeInvalid completionHandler:nil];
-        }
+        stop_renderer(s);
         fprintf(stderr, "[totk-audio] spatial renderer closed: %llu blocks, %llu late, %llu automatic flushes, %llu failures\n",
                 s->blocks, s->late, s->flushes, s->failures);
-        s->renderer = nil; s->sync = nil;
         if (s->format) CFRelease(s->format);
         s->format = NULL;
         free(s->buf); s->buf = NULL;
