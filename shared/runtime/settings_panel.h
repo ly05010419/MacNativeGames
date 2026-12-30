@@ -668,7 +668,11 @@ static NSString *contrib_tab_pseudonym(NSString *path) { (void)path; return nil;
 #include "shot_tab.h"   /* the 截图分享 page */
 #endif
 #if SETTINGS_HAS_CHEATS
+#ifdef GAME_WONDER2
+#include "wonder_cheat_tab.h"   /* games/totk/runtime: a memory search, no cheat file for that build */
+#else
 #include "cheat_tab.h"   /* the 金手指 page */
+#endif
 #endif
 #if SETTINGS_HAS_CHARACTERS
 static void settings_show(int open);   /* below: 重启游戏 closes the panel first */

@@ -112,6 +112,9 @@
 #define SETTINGS_HAS_BOARD 1
 #define SETTINGS_HAS_SHOTS 1
 #define SETTINGS_HAS_VR 1
+#ifdef GAME_WONDER2
+#define SETTINGS_HAS_CHEATS 1   /* runtime/wonder_cheat_tab.h */
+#endif
 #if defined(GAME_TOTK)
 /* Tears of the Kingdom: the 金手指 page (runtime/cheats.c runs Atmosphère cheat files) and the 角色替换 page (user
    2026-12-04). 下载 fetches this build's file from MyNXCheats, the one public collection with 1.4.3's (277178B7DBA1B6D4,
