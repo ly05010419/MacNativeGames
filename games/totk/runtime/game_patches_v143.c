@@ -1136,6 +1136,10 @@ void runtime_game_patches(Module *m) {
     /* the effects page's LOD, render distance, field of view (after aspect_install: Vert+ may hold the same load), shadow
        resolution and depth of field, after the benchmark camera's stub (128 bytes) */
     effects_install(m, &V143_EFFECTS, ((m->file_size + 15) & ~15ULL) + 128, PAD_V143_BASE(m), (m->file_size + 0x3fff) & ~0x3fffULL);
+#if !TARGET_OS_IPHONE
+    _Static_assert(128 + EFFECTS_STUB_BYTES <= PAD_V143_AUTO_ATTACH, "1.4.3 tail: effects stubs overlap auto-attach");
+    runtime_auto_attach_install(m, ((m->file_size + 15) & ~15ULL) + PAD_V143_AUTO_ATTACH);
+#endif
     const char *enabled = getenv("TOTK_FPS60");
     if (enabled && !strcmp(enabled, "0")) {
         fprintf(stderr, "[totk] 1.4.3 shipping frame controller (TOTK_FPS60=0)\n");

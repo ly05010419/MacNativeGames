@@ -1724,6 +1724,8 @@ int main(int argc, const char **argv) { @autoreleasepool {
 #endif
 #ifdef GAME_TOTK2
         const NSUInteger inputBase=16;   /* includes the Edition's button-prompt row */
+#elif defined(TOTK_GAME_V143)
+        const NSUInteger inputBase=17;   /* includes button prompts and Link's moves rumble */
 #else
         const NSUInteger inputBase=15;
 #endif
