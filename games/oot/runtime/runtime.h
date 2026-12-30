@@ -167,6 +167,7 @@ void runtime_input_clear(void);
 void runtime_input_clear_window(void);   /* focus loss: release window keys/mouse, keep physical controller input */
 uint64_t runtime_input_trace_next(void); /* defaultoff OOT_INPUT_TRACE / flag input_trace; bounded diagnostic row sequence */
 uint64_t runtime_keyboard_buttons(void);   /* runtime/input.c: the Switch buttons the held keys drive now (no lock) */
+uint64_t runtime_input_buttons(void);      /* runtime/input.c: the buttons the game read last, for Atmosphère key masks */
 struct KeyMap;   /* runtime/keyboard_map.h */
 void runtime_keymap_get(struct KeyMap *out);       /* runtime/input.c: the keyboard and mouse layout in force */
 void runtime_keymap_set(const struct KeyMap *map); /* in force at once, saved in keyboard.txt (the settings panel) */
@@ -178,6 +179,10 @@ void *runtime_ns2_codec_override(const char *name);
 void *runtime_ns2_audio_out_override(const char *name);
 void *runtime_ns2_opus_ms_override(const char *name);   /* nn::codec Opus multistream (runtime/ns2_opus_ms.c, GAME_NS2) */   /* nn::audio AudioOut (runtime/ns2_audio_out.c, GAME_NS2) */   /* nn::codec video and sync point events (runtime/ns2_codec.c, GAME_NS2) */   /* Switch 2 SDK calls (runtime/ns2_host.c, GAME_NS2 builds only) */
 int runtime_handheld_mode(void);   /* TOTK_OPERATION_MODE=handheld (runtime/services.c) */
+void runtime_guest_regions(uint64_t base[3],uint64_t size[3]); /* runtime/services.c: heap, alias and ASLR regions */
+void runtime_cheats_snapshot(Module *main_module);
+void runtime_cheats_patched(Module *main_module);
+void runtime_cheats_start(void);
 void *runtime_input_override(const char *name);
 typedef struct { uint64_t buttons; int32_t lx,ly,rx,ry; int connected; } RuntimeGamepadState;
 void runtime_gamepad_start(void);

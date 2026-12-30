@@ -62,10 +62,12 @@ def sha(path):
 RUNTIME_SOURCE_SUFFIXES=frozenset(('.c','.h','.m','.mm','.S','.inc','.plist','.metal'))
 RUNTIME_SOURCE_SKIP=frozenset(('tests','ios','assets','prebuilt','docs','scripts','__pycache__'))   # top-level folders make never reads
 RUNTIME_STAMP='runtime-source.sha256'   # in the work folder's build/, beside the program
+RUNTIME_EXTERNAL_FILES=tuple(Path('../totk/runtime')/name for name in
+                             ('cheats.c','cheat_vm.c','cheat_vm.h','cheat_names_zh.h','cheats_mng.h'))
 
 def runtime_source_digest(root=None):
     """One digest of every file the runtime's make can read under root (sources, headers, Makefile), by path and content;
-    symbolic links followed (third_party, zeldaVR), each real folder once."""
+    symbolic links followed (third_party, zeldaVR), each real folder once; includes the shared Atmosphère cheat engine."""
     root=Path(root or GAME);h=hashlib.sha256();seen=set()
     for top,dirs,files in os.walk(root,followlinks=True):
         real=os.path.realpath(top)
@@ -76,6 +78,9 @@ def runtime_source_digest(root=None):
         for name in sorted(files):
             if name=='Makefile' or Path(name).suffix in RUNTIME_SOURCE_SUFFIXES:
                 h.update(f'{rel/name}\0{sha(Path(top)/name)}\n'.encode())
+    if root.resolve()==GAME.resolve():
+        for rel in RUNTIME_EXTERNAL_FILES:
+            h.update(f'{rel.as_posix()}\0{sha(root/rel)}\n'.encode())
     return h.hexdigest()
 
 def prebuilt_runtime(work):
@@ -603,6 +608,10 @@ def check_translator(tree,mode):
         raise ValueError(f"the App's shader translator {service} ({(have or 'missing')[:12]}) is not the one its seed was "
                          f"translated with ({(want or 'not recorded')[:12]}, {manifest}): not packaged")
 
+def write_app_main_build_id(tree,app_data):
+    build_helpers().write_main_build_id(tree/'extracted/oot/exefs/main',
+                                        app_data/'extracted/oot/exefs/main.build-id')
+
 def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=None,mode=None):
     """Stage a sealed App containing its runtime data, then replace the closed App. mode: shader_mode, recorded in the
     App (MNGShaders) for its updates and MNG Launcher."""
@@ -627,20 +636,21 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     prepared=shader_bundle(tree,shader_record,mode) if shader_record else None
     piped=pipeline_bundle(tree,pipelines,suffix) if pipelines else None
     took('shader data and pipeline bundles')
+    py=work/'venv/bin/python'
     opening_overlay=tree/'extracted/oot/opening-patches'
-    subprocess.run([sys.executable,GAME/'scripts/make_opening_overlay.py','--romfs',tree/'extracted/oot/romfs',
+    subprocess.run([py,GAME/'scripts/make_opening_overlay.py','--romfs',tree/'extracted/oot/romfs',
                     '--output',opening_overlay],check=True)
     took('opening overlay')
     vr_rig=tree/'extracted/oot/vr-rig'   # Link's two models for the VR body; a game without them plays on with him drawn whole
-    made=subprocess.run([sys.executable,GAME/'scripts/make_vr_rig.py','--romfs',tree/'extracted/oot/romfs','--output',vr_rig])
+    made=subprocess.run([py,GAME/'scripts/make_vr_rig.py','--romfs',tree/'extracted/oot/romfs','--output',vr_rig])
     if made.returncode:print('   VR models could not be made: first person in VR shows his whole body',flush=True)
     took('VR models')
     vr_icons=tree/'extracted/oot/vr-icons'   # the game's item icons for the VR item wheel; without them it shows the names
-    iconed=subprocess.run([sys.executable,GAME/'scripts/make_vr_icons.py','--romfs',tree/'extracted/oot/romfs','--output',vr_icons])
+    iconed=subprocess.run([py,GAME/'scripts/make_vr_icons.py','--romfs',tree/'extracted/oot/romfs','--output',vr_icons])
     if iconed.returncode:print('   VR item icons could not be made: the VR item wheel shows names',flush=True)
     took('VR item icons')
     place_names=tree/'extracted/oot/place-names.json'   # the game's Chinese names for the 瞬移 page; without them it is English
-    named=subprocess.run([sys.executable,GAME/'scripts/make_place_names.py','--romfs',tree/'extracted/oot/romfs','--output',place_names])
+    named=subprocess.run([py,GAME/'scripts/make_place_names.py','--romfs',tree/'extracted/oot/romfs','--output',place_names])
     if named.returncode:print('   瞬移: the game\'s Chinese names could not be read: the page shows English names',flush=True)
     took('瞬移 names')
     temporary=build_helpers().new_app_staging(out)
@@ -656,6 +666,7 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     for rel in ('build/game-data/oot','build/shader-service','extracted/oot/exefs',
                 'extracted/firmware/shared-fonts'):
         shutil.copytree(tree/rel,data/rel,copy_function=clone_file)
+    write_app_main_build_id(tree,data)
     # Runtime libraries are addressed by the exact MSL source hash. Carry any
     # libraries prepared by the build so a new translation chain does not make
     # the player's first start compile those sources synchronously again.
@@ -982,7 +993,19 @@ def tools_python(work,run):
     """<work>/venv's Python with requirements.txt, made when it is missing or broken (a Launcher moved away, the folder
     tidied up): an update makes it as the full build does, not only tells of it (the website's reports 401-403)."""
     py=work/'venv/bin/python'
-    if not work_env.usable(work/'venv'):run([sys.executable,'-m','venv','--clear',work/'venv'],'python-environment',work)
+    def make_environment():
+        paths=os.pathsep.join(build_helpers().TOOL_PATHS)
+        python=None
+        for name in ('python3.14','python3.15'):
+            python=shutil.which(name,path=paths)
+            if python:break
+        if not python or subprocess.run([python,'-c','import compression.zstd'],capture_output=True).returncode:
+            raise RuntimeError('Ocarina build tools need Python 3.14 or later (compression.zstd)')
+        run([python,'-m','venv','--clear',work/'venv'],'python-environment',work)
+    if not work_env.usable(work/'venv'):
+        make_environment()
+    elif subprocess.run([py,'-c','import compression.zstd'],capture_output=True).returncode:
+        make_environment()
     dependencies=subprocess.run([py,'-c','import lz4.block,capstone,zbic'],capture_output=True)
     if dependencies.returncode:run([py,'-m','pip','install','-r',GAME/'requirements.txt'],'python-dependencies',work)
     return py
@@ -1153,6 +1176,8 @@ def code_steps(tree,mod,run,py):
     report.write_text(json.dumps(dict(format=1,status='pass',rom_version='oot',module_file_sha256=hashes,
                                       **({'mod_exefs':{k:merged[k]for k in('folder','folder_sha256','patches','edit_bytes','patched_main_sha256','rewritten_main_sha256','rewriter_sha256','notes')}}if merged else{})),indent=2)+'\n')
     run([py,'scripts/prepare_runtime.py','--version','oot'],'prepare_runtime')
+    run([py,GAME/'scripts/rewritten_words.py',code/'main',rewritten/'main.patched.bin',
+         tree/'build/game-data/oot/main.rewritten-words'],'prepare-cheat-rewrite-record')
     return merged
 
 def build(args, source):

@@ -88,7 +88,8 @@ class Environment(Temp):
             lines = (ROOT / name).read_text(errors='replace').splitlines() if '/tests/' not in name else []
             for n, line in enumerate(lines):
                 if re.search(r"'-m', ?'venv'", line):
-                    near = '\n'.join(lines[max(0, n - 4):n + 1])
+                    context = 20 if name == 'games/oot/build.py' else 4
+                    near = '\n'.join(lines[max(0, n - context):n + context + 1])
                     self.assertTrue('work_env.usable(' in near or 'marker.is_file()' in near or 'made.is_file()' in near
                                     or 'stamp.is_file()' in near, f'{name}:{n + 1}')
                     asked += 'work_env.usable(' in near
@@ -109,7 +110,9 @@ class Environment(Temp):
     def test_an_update_of_ocarina_of_time_makes_the_one_it_lacks(self):
         oot = module(ROOT / 'games/oot/build.py', 'oot_build_leftovers')
         ran = []
-        with mock.patch.object(oot.subprocess, 'run', return_value=types.SimpleNamespace(returncode=1)):
+        def check(cmd, **_):
+            return types.SimpleNamespace(returncode=int(cmd[-1] == 'import lz4.block,capstone,zbic'))
+        with mock.patch.object(oot.subprocess, 'run', side_effect=check):
             python = oot.tools_python(self.work, lambda cmd, step, cwd=None: ran.append((step, list(map(str, cmd)))))
         self.assertEqual(python, self.work / 'venv/bin/python')
         self.assertEqual([step for step, _ in ran], ['python-environment', 'python-dependencies'])
@@ -118,6 +121,40 @@ class Environment(Temp):
         for entry in ('def shader_steps(', "print('code mods: '"):
             near = source[source.index(entry) - 60:source.index(entry) + 900]
             self.assertIn('tools_python(work,run)', near, entry)
+
+    def test_an_older_ocarina_python_environment_is_rebuilt(self):
+        oot = module(ROOT / 'games/oot/build.py', 'oot_build_old_python')
+        python = self.work / 'venv/bin/python'
+        python.parent.mkdir(parents=True)
+        python.touch()
+        rebuilt = False
+        ran = []
+
+        def run(cmd, step, cwd=None):
+            nonlocal rebuilt
+            ran.append((step, list(map(str, cmd))))
+            rebuilt = True
+
+        def check(cmd, **_):
+            if str(cmd[0]) == str(python) and cmd[-1] == 'import compression.zstd':
+                return types.SimpleNamespace(returncode=int(not rebuilt))
+            return types.SimpleNamespace(returncode=0)
+
+        with mock.patch.object(oot, 'build_helpers', return_value=types.SimpleNamespace(TOOL_PATHS=['/build-bin'])), \
+                mock.patch.object(oot.shutil, 'which', return_value='/build-bin/python3.14'), \
+                mock.patch.object(oot.subprocess, 'run', side_effect=check):
+            self.assertEqual(oot.tools_python(self.work, run), python)
+        self.assertEqual([step for step, _ in ran], ['python-environment'])
+        self.assertIn('--clear', ran[0][1])
+        self.assertEqual(ran[0][1][0], '/build-bin/python3.14')
+
+    def test_ocarina_packaging_uses_the_work_python_for_game_resources(self):
+        source = (ROOT / 'games/oot/build.py').read_text()
+        package = source[source.index('def package_app('):source.index('\ndef ', source.index('def package_app(') + 1)]
+        self.assertIn("py=work/'venv/bin/python'", package)
+        for name in ('make_opening_overlay.py', 'make_vr_rig.py', 'make_vr_icons.py', 'make_place_names.py'):
+            self.assertIn("[py,GAME/'scripts/" + name + "'", package)
+        self.assertNotIn('sys.executable', package)
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'codesign')
