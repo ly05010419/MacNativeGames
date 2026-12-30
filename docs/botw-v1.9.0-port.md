@@ -101,6 +101,13 @@ compare-and-swap loops that retry inside the window. `prepare_runtime.py`, `prep
   also checks the patch guards and padding. The original angle loses small turns when w rounds to 1.
   The PR author reported Link standing still on a tilting Medoh at 60+60 and uncapped. `TOTK_KF_ANGLE=0` keeps the shipped
   angle.
+- Motion for MetalFX (Mac, frame interpolation and edge smoothing; `totk_moving.h`): both made their motion vectors from
+  the first G-buffer draw's camera. Inside a Divine Beast the rooms are drawn with a second camera, in the beast's own
+  space, so while Vah Naboris walked the interpolated frames showed the rooms at two heights. Link, enemies and horses
+  were put where the land behind them was, and smeared. Now each pixel keeps the reprojection (first camera, second
+  camera, or one of up to eight moving objects) that meets the previous frame's depth best. An object's step is rigid:
+  swinging arms and legs are not followed. `TOTK_MFX_CAM_PICK=0` leaves out the second camera, `TOTK_MFX_OBJ=0` the
+  objects.
 - Docked play renders at 1920x1080, as upstream's 1.6.0 port does: the display-mode routine main+0x1266074, `movk` at
   main+0x12660c8. `TOTK_RENDER_RES=900` keeps 1600x900.
 - While a movie plays (movie player instance main+0x1e565a8), the pacing holds 30 fps. Every movie frame is shown
