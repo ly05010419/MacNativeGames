@@ -6280,13 +6280,14 @@ static void hid_report(void *ctx, IOReturn result, void *sender, IOHIDReportType
     }
 }
 static void hid_close_now(void);
+static void hid_release_idle_for_open(void);
 static void hid_buttons_yield(GCController *c);
 /* product: 0x2009 a Switch Pro Controller (motion or rumble), 0x2007 the right Joy-Con of a paired set (motion, PR #889).
    Rumble and motion may belong to two controllers (FEEDBACK_KEEP_FIRST, or a pad with haptics beside a Switch one): the
    open device is shared only by the controller that has it (games/odyssey). */
 static IOReturn hid_open(GCController *c, int product) {   /* main queue */
     hid_out_queue();
-    if (hidDevice && !hidRumble && !hidMotion && !hidButtons) hid_close_now();   /* a device still closing (hid_close_unused) may be another pad's or a stopped IMU pad's */
+    hid_release_idle_for_open();   /* close idle device, or detach it if its neutral rumble packet is still flushing */
     if (hidDevice) {
         SwitchHidOwnership own = {
             .has_device = 1, .product = hidProduct, .has_imu_profile = imuProfile != NULL,
@@ -6329,19 +6330,58 @@ static IOReturn hid_open(GCController *c, int product) {   /* main queue */
     if (r != kIOReturnSuccess) { CFRelease(hidManager); hidManager = NULL; return r; }
     hidDevice = (IOHIDDeviceRef)CFRetain(d);
     hidProduct = product;
+    hidRumbleCloseGen++;
     IOHIDDeviceScheduleWithRunLoop(hidDevice, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
     IOHIDDeviceRegisterInputReportCallback(hidDevice, hidReport, sizeof hidReport, hid_report, hidDevice);
     return kIOReturnSuccess;
 }
+static void hid_close_handle(IOHIDDeviceRef dev, IOHIDManagerRef mgr) {   /* main queue */
+    if (!dev) {
+        if (mgr) CFRelease(mgr);
+        return;
+    }
+    IOHIDDeviceRegisterInputReportCallback(dev, hidReport, sizeof hidReport, NULL, NULL);
+    IOHIDDeviceRegisterInputReportWithTimeStampCallback(dev, hidReport, sizeof hidReport, NULL, NULL);   /* hid_imu_start's (PR #309) */
+    IOHIDDeviceUnscheduleFromRunLoop(dev, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
+    IOHIDDeviceClose(dev, kIOHIDOptionsTypeNone);
+    if (hidOut) hid_count_forget(dev);
+    CFRelease(dev);
+    if (mgr) CFRelease(mgr);
+}
 static void hid_close_now(void) {   /* main queue */
     if (!hidDevice || hidMotion || hidRumble || hidButtons) return;
-    IOHIDDeviceRegisterInputReportCallback(hidDevice, hidReport, sizeof hidReport, NULL, NULL);
-    IOHIDDeviceRegisterInputReportWithTimeStampCallback(hidDevice, hidReport, sizeof hidReport, NULL, NULL);   /* hid_imu_start's (PR #309) */
-    IOHIDDeviceUnscheduleFromRunLoop(hidDevice, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
-    IOHIDDeviceClose(hidDevice, kIOHIDOptionsTypeNone);
-    hid_count_forget(hidDevice); CFRelease(hidDevice); hidDevice = NULL;
-    CFRelease(hidManager); hidManager = NULL; imuProfile = NULL; hidProduct = 0; hidRumblePending = NO;
+    IOHIDDeviceRef dev = hidDevice;
+    IOHIDManagerRef mgr = hidManager;
+    hidDevice = NULL; hidManager = NULL; imuProfile = NULL; hidProduct = 0;
+    hidRumblePending = NO; hidRumbleCloseGen++;
     runtime_gamepad_hid_battery(0, -1);
+    hid_close_handle(dev, mgr);
+}
+/* Detach an idle hidDevice whose neutral rumble packet is still flushing on rumbleQueue -> hidOut,
+   freeing the global slot for an incoming controller while keeping the old handle open until its
+   neutral 0x10 report has been written. */
+static void hid_detach_pending_close(void) {   /* main queue */
+    if (!hidDevice || hidMotion || hidRumble || hidButtons) return;
+    IOHIDDeviceRef oldDev = hidDevice;
+    IOHIDManagerRef oldMgr = hidManager;
+    IOHIDDeviceRegisterInputReportCallback(oldDev, hidReport, sizeof hidReport, NULL, NULL);
+    IOHIDDeviceRegisterInputReportWithTimeStampCallback(oldDev, hidReport, sizeof hidReport, NULL, NULL);
+    IOHIDDeviceUnscheduleFromRunLoop(oldDev, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
+    hidDevice = NULL; hidManager = NULL; imuProfile = NULL; hidProduct = 0;
+    hidRumblePending = NO; hidRumbleCloseGen++;
+    runtime_gamepad_hid_battery(0, -1);
+    dispatch_queue_t out = hid_out_queue();
+    dispatch_async(rumbleQueue ?: out, ^{ dispatch_async(out, ^{ dispatch_async(dispatch_get_main_queue(), ^{
+        IOHIDDeviceClose(oldDev, kIOHIDOptionsTypeNone);
+        hid_count_forget(oldDev);
+        CFRelease(oldDev);
+        if (oldMgr) CFRelease(oldMgr);
+    }); }); });
+}
+static void hid_release_idle_for_open(void) {   /* main queue */
+    if (!hidDevice || hidMotion || hidRumble || hidButtons) return;
+    if (hidRumblePending) hid_detach_pending_close();
+    else hid_close_now();
 }
 /* Close the device once nothing uses it. When a neutral rumble packet was just queued, defer closing until
    rumbleQueue -> hidOut has written it so the controller does not keep its last rumble; otherwise close synchronously
@@ -6353,9 +6393,11 @@ static void hid_close_unused(void) {   /* main queue */
         return;
     }
     dispatch_queue_t out = hid_out_queue();   /* not hidOut: a pad opened by hid_imu_start never made it, and a nil queue crashed here */
+    IOHIDDeviceRef targetDev = hidDevice;
     uint64_t gen = hidRumbleCloseGen;
     dispatch_async(rumbleQueue ?: out, ^{ dispatch_async(out, ^{ dispatch_async(dispatch_get_main_queue(), ^{
-        if (hidRumbleCloseGen == gen) hidRumblePending = NO;
+        if (!switch_hid_close_matches(hidDevice, targetDev, hidRumbleCloseGen, gen)) return;
+        hidRumblePending = NO;
         hid_close_now();
     }); }); });
 }
@@ -6581,10 +6623,11 @@ static BOOL hid_imu_start(GCController *c) {   /* main queue: c has no GCMotion,
         if (found) fprintf(stderr, "[gyro] %s: HID device %04x:%04x found but did not open (0x%x): no motion from it\n", name, vendor, product, r);
         CFRelease(m); return NO;
     }
-    hid_motion_stop(); hid_buttons_yield(c); hid_close_now();   /* the shared device (PR #920): close it now unless rumble uses it */
+    hid_motion_stop(); hid_buttons_yield(c); hid_release_idle_for_open();   /* the shared device (PR #920): close or detach pending rumble unless still in use */
     if (hidDevice) { fprintf(stderr, "[gyro] %s: the Switch HID device is in use for rumble: no motion from %04x:%04x\n", name, vendor, product); IOHIDDeviceClose(d, kIOHIDOptionsTypeNone); CFRelease(m); return NO; }
     motion_release(c);   /* c feeds the fusion from here */
     hidManager = m; hidDevice = (IOHIDDeviceRef)CFRetain(d); imuProfile = found; hidMotion = YES;
+    hidRumbleCloseGen++;
     IOHIDDeviceScheduleWithRunLoop(hidDevice, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
     imuLast = 0;
     IOHIDDeviceRegisterInputReportWithTimeStampCallback(hidDevice, hidReport, sizeof hidReport, hid_imu_report, hidDevice);

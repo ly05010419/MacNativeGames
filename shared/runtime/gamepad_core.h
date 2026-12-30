@@ -156,6 +156,16 @@ static inline int switch_hid_can_share(SwitchHidOwnership s, const void *control
     return 1;
 }
 
+static inline int switch_buttons_is_fresh(uint64_t at, uint64_t now) {
+    return at != 0 && now >= at && now - at <= SWITCH_BUTTONS_STALE_NS;
+}
+
+/* Deferred hid_close_unused completion guard: only close when both device pointer and generation match. */
+static inline int switch_hid_close_matches(const void *cur_dev, const void *target_dev,
+                                           uint64_t cur_gen, uint64_t target_gen) {
+    return cur_dev != NULL && cur_dev == target_dev && cur_gen == target_gen;
+}
+
 /* Select a physical Switch HID device from a candidate set when opening 057e:2009:
    returns -1 when empty, 0 for a single device, the unique matching index when multiple devices
    have distinct non-empty product names and exactly one matches controller_name, or -2 when ambiguous. */
@@ -340,23 +350,44 @@ static int32_t stronger_axis(int32_t a, int32_t b) {
    and names its bad line in the log (games/acnh; the panel writes it again at the next change, and games/totk's launcher
    names the line in an alert before the game starts). The game's own lines (gamepad_game_layout_text) come from the
    same file. */
+static void controller_map_publish(const uint16_t map[CONTROLLER_BUTTONS], const uint8_t modes[CONTROLLER_BUTTONS]) {
+    pthread_mutex_lock(&gamepadLock);
+    memcpy(controllerMap, map, sizeof controllerMap);
+    memcpy(controllerModes, modes, sizeof controllerModes);
+    pthread_mutex_unlock(&gamepadLock);
+}
+
 static void load_controller_map(void) {
-    controller_map_default(controllerMap, controllerModes);
+    uint16_t map[CONTROLLER_BUTTONS]; uint8_t modes[CONTROLLER_BUTTONS];
+    controller_map_default(map, modes);
     const char *path = getenv("TOTK_CONTROLS");
     FILE *f = path && *path ? fopen(path, "rb") : NULL;
-    if (!f) { fprintf(stderr, "[totk-input] controller layout: default\n"); gamepad_game_layout(controllerMap); return; }
+    if (!f) {
+        controller_map_publish(map, modes);
+        fprintf(stderr, "[totk-input] controller layout: default\n");
+        gamepad_game_layout(map);
+        return;
+    }
     char text[16384]; size_t n = fread(text, 1, sizeof text - 1, f); int whole = feof(f); fclose(f);
-    if (!whole) { fprintf(stderr, "[totk-input] %s: too large; using the default controller layout\n", path); gamepad_game_layout(controllerMap); return; }
+    if (!whole) {
+        controller_map_publish(map, modes);
+        fprintf(stderr, "[totk-input] %s: too large; using the default controller layout\n", path);
+        gamepad_game_layout(map);
+        return;
+    }
     text[n] = 0;
-    const char *error = NULL; int line = controller_map_parse(text, controllerMap, controllerModes, &error);
-    if (line) fprintf(stderr, "[totk-input] %s line %d: %s; using the default controller layout\n", path, line, error);
-    else {
+    const char *error = NULL; int line = controller_map_parse(text, map, modes, &error);
+    if (line) {
+        controller_map_default(map, modes);
+        fprintf(stderr, "[totk-input] %s line %d: %s; using the default controller layout\n", path, line, error);
+    } else {
         uint16_t defaults[CONTROLLER_BUTTONS]; uint8_t defaultModes[CONTROLLER_BUTTONS]; controller_map_default(defaults, defaultModes);
-        int changed = 0; for (int i = 0; i < CONTROLLER_BUTTONS; i++) changed += controllerMap[i] != defaults[i];
+        int changed = 0; for (int i = 0; i < CONTROLLER_BUTTONS; i++) changed += map[i] != defaults[i];
         fprintf(stderr, "[totk-input] controller layout: %s (%d buttons changed)\n", path, changed);
     }
+    controller_map_publish(map, modes);
     if ((line = gamepad_game_layout_text(text, &error))) fprintf(stderr, "[totk-input] %s line %d: %s; ignored\n", path, line, error);
-    gamepad_game_layout(controllerMap);
+    gamepad_game_layout(map);
 }
 
 /* macOS normally routes controllers to the frontmost app. Opting in also lets a foreground app receive the same
@@ -420,10 +451,12 @@ void runtime_gamepad_focus(int on) {
 /* The settings panel's key bindings (main thread, as refresh_gamepads): the layout in force, a new one (saved in the
    TOTK_CONTROLS file with only what differs from the default), or the default (the file removed). */
 void runtime_controller_map_get(uint16_t *map, uint8_t *modes) {
+    pthread_mutex_lock(&gamepadLock);
     memcpy(map, controllerMap, sizeof controllerMap); memcpy(modes, controllerModes, sizeof controllerModes);
+    pthread_mutex_unlock(&gamepadLock);
 }
-static void controller_map_changed(void) {
-    gamepad_game_layout(controllerMap);
+static void controller_map_changed(const uint16_t map[CONTROLLER_BUTTONS]) {
+    gamepad_game_layout(map);
     gamepad_mapping_reset();
     pthread_mutex_lock(&gamepadLock);
     screenshotHold = (ControllerHold){0};
@@ -432,15 +465,19 @@ static void controller_map_changed(void) {
     refresh_gamepads();
 }
 void runtime_controller_map_set(const uint16_t *map, const uint8_t *modes) {
-    memcpy(controllerMap, map, sizeof controllerMap); memcpy(controllerModes, modes, sizeof controllerModes);
-    controller_map_changed();
+    uint16_t nextMap[CONTROLLER_BUTTONS]; uint8_t nextModes[CONTROLLER_BUTTONS];
+    memcpy(nextMap, map, sizeof nextMap); memcpy(nextModes, modes, sizeof nextModes);
+    controller_map_publish(nextMap, nextModes);
+    controller_map_changed(nextMap);
     const char *path = getenv("TOTK_CONTROLS"); char text[8192];
-    if (path && *path && controller_map_format(controllerMap, controllerModes, text, sizeof text) > 0) file_write(path, text, "controller layout");
+    if (path && *path && controller_map_format(nextMap, nextModes, text, sizeof text) > 0) file_write(path, text, "controller layout");
     fprintf(stderr, "[totk-input] controller layout: changed in the settings panel\n");
 }
 void runtime_controller_map_reset(void) {
-    controller_map_default(controllerMap, controllerModes);
-    controller_map_changed();
+    uint16_t nextMap[CONTROLLER_BUTTONS]; uint8_t nextModes[CONTROLLER_BUTTONS];
+    controller_map_default(nextMap, nextModes);
+    controller_map_publish(nextMap, nextModes);
+    controller_map_changed(nextMap);
     const char *path = getenv("TOTK_CONTROLS");
     if (path && *path) unlink(path);
     fprintf(stderr, "[totk-input] controller layout: default (reset)\n");
@@ -471,7 +508,10 @@ static int face_by_position(GCController *controller) {
 static void gamepad_options_gesture(GCExtendedGamepad *pad) {
     GCControllerButtonInput *button = pad.buttonOptions;
     if (!button) return;
-    int used = controllerMap[11] != 0 || atomic_load(&settingsButton) == 11 || atomic_load(&screenshotButton) == 11;
+    pthread_mutex_lock(&gamepadLock);
+    uint16_t optMapped = controllerMap[11];
+    pthread_mutex_unlock(&gamepadLock);
+    int used = optMapped != 0 || atomic_load(&settingsButton) == 11 || atomic_load(&screenshotButton) == 11;
     GCSystemGestureState wanted = used ? GCSystemGestureStateDisabled : GCSystemGestureStateEnabled;
     if (button.preferredSystemGestureState == wanted) return;
     button.preferredSystemGestureState = wanted;

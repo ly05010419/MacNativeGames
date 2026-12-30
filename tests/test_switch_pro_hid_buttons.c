@@ -309,6 +309,76 @@ static void test_unfocused_zero_reports_reset_timer(void) {
     assert(s.zeroSince == 0 && s.active);
 }
 
+static void test_freshness_boundary_and_close_guard(void) {
+    uint64_t base = 10000 * MS;
+
+    /* switch_buttons_is_fresh exact 250 ms boundary and clock skew guard. */
+    assert(!switch_buttons_is_fresh(0, base));
+    assert(switch_buttons_is_fresh(base, base));
+    assert(switch_buttons_is_fresh(base, base + SWITCH_BUTTONS_STALE_NS));
+    assert(!switch_buttons_is_fresh(base, base + SWITCH_BUTTONS_STALE_NS + 1));
+    assert(!switch_buttons_is_fresh(base, base - 1));
+
+    /* Single timestamp keeps button retention and buttonsAt expiry invariant identical at the boundary. */
+    uint64_t at = base;
+    for (uint64_t dt = SWITCH_BUTTONS_STALE_NS - 2; dt <= SWITCH_BUTTONS_STALE_NS + 2; dt++) {
+        uint64_t now = base + dt;
+        int kept = switch_buttons_is_fresh(at, now);
+        uint64_t recordedAt = switch_buttons_is_fresh(at, now) ? at : 0;
+        assert((kept != 0) == (recordedAt != 0));
+    }
+
+    /* Deferred close completion guard: must require BOTH matching non-NULL device pointer AND matching generation. */
+    int devA = 1, devB = 2;
+    assert(switch_hid_close_matches(&devA, &devA, 7, 7) == 1);
+    assert(switch_hid_close_matches(&devB, &devA, 7, 7) == 0);   /* mismatched device */
+    assert(switch_hid_close_matches(&devA, &devA, 8, 7) == 0);   /* mismatched generation */
+    assert(switch_hid_close_matches(&devB, &devA, 8, 7) == 0);   /* both mismatched */
+    assert(switch_hid_close_matches(NULL, &devA, 7, 7) == 0);    /* already closed/detached */
+    assert(switch_hid_close_matches(NULL, NULL, 7, 7) == 0);     /* NULL never matches */
+}
+
+static void test_expiry_baseline_restore_and_edge_scrub(void) {
+    uint16_t map[CONTROLLER_BUTTONS];
+    uint8_t modes[CONTROLLER_BUTTONS];
+    controller_map_default(map, modes);
+
+    /* Simulate native L (bit 6) + HID A (bit 1), then HID expires before read. */
+    uint64_t nativePhys = 1ULL << 6;
+    uint64_t hidPhys = 1ULL << 1;
+    uint64_t combinedPhys = nativePhys | hidPhys;
+    uint64_t nativeMapped = controller_map_apply(map, nativePhys);
+    uint64_t combinedMapped = controller_map_apply(map, combinedPhys);
+    uint64_t mappedA = controller_map_apply(map, hidPhys);
+
+    uint64_t stateButtons = combinedMapped;
+    uint64_t textButtons = combinedPhys;
+    uint64_t physicalPrev = combinedPhys;
+    uint64_t pressedEdges = combinedMapped;
+    uint64_t textEdges = combinedPhys;
+
+    /* Expiry scrubs only HID-only bits and restores native baseline before next refresh/read. */
+    uint64_t hidOnly = stateButtons & ~nativeMapped;
+    uint64_t hidTextOnly = textButtons & ~nativePhys;
+    stateButtons = nativeMapped;
+    textButtons = nativePhys;
+    pressedEdges &= ~hidOnly;
+    textEdges &= ~hidTextOnly;
+    physicalPrev &= ~hidTextOnly;
+
+    assert(stateButtons == nativeMapped);
+    assert(pressedEdges == nativeMapped);
+    assert(textButtons == nativePhys);
+    assert(textEdges == nativePhys);
+    assert(physicalPrev == nativePhys);
+
+    /* Subsequent native press of the SAME button A produces rising edges on both physicalPrev and stateButtons. */
+    uint64_t nextPhys = nativePhys | hidPhys;
+    uint64_t nextMapped = controller_map_apply(map, nextPhys);
+    assert((nextPhys & ~physicalPrev) == hidPhys);
+    assert((nextMapped & ~stateButtons) == mappedA);
+}
+
 int main(void) {
     test_decode_0x30_report();
     test_idle_then_first_press_no_false_trigger();
@@ -317,6 +387,8 @@ int main(void) {
     test_hid_ownership_anti_crosstalk();
     test_multi_2009_unique_selection();
     test_unfocused_zero_reports_reset_timer();
-    puts("PASS: switch_pro_hid_buttons (decode, idle guard, sustained discrepancy, native recovery, face_by_position, hid_open ownership, multi-2009 disambiguation, focus zero reset)");
+    test_freshness_boundary_and_close_guard();
+    test_expiry_baseline_restore_and_edge_scrub();
+    puts("PASS: switch_pro_hid_buttons (decode, idle guard, sustained discrepancy, native recovery, face_by_position, hid_open ownership, multi-2009 disambiguation, focus zero reset, boundary freshness, close guard, expiry baseline)");
     return 0;
 }

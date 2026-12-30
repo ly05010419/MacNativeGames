@@ -29,6 +29,8 @@ OBJC_PROBE = r'''
 /* Controllable fake IOKit HID layer so hid_open/hid_buttons_start/hid_close_now/hid_close_unused execute real code paths. */
 static CFStringRef fakeDeviceTokens[4];
 static CFStringRef fakeDeviceNames[4];
+static int fakeDeviceVendors[4];
+static int fakeDeviceProducts[4];
 static int fakeDeviceCount = 1;
 static int fakeHidAvailable = 1;
 static int fakeGyroEnabled = 0;
@@ -38,12 +40,24 @@ static IOHIDDeviceRef fakeOpenedDevice = NULL;
 static _Atomic int fakeEventSeq = 0;
 static _Atomic int fakeNeutralRumbleSeq = 0;
 static _Atomic int fakeCloseSeq = 0;
+static _Atomic int fakeNeutralRumbleSeqByIdx[4];
+static _Atomic int fakeCloseSeqByIdx[4];
+static _Atomic int fakeCloseCountByIdx[4];
+
+static int fake_dev_index(IOHIDDeviceRef d) {
+    for (int i = 0; i < 4; i++) {
+        if (fakeDeviceTokens[i] && d == (IOHIDDeviceRef)fakeDeviceTokens[i]) return i;
+    }
+    return -1;
+}
 
 static IOHIDManagerRef fake_mgr_create(CFAllocatorRef a, IOOptionBits o) {
     (void)a; (void)o;
     return (IOHIDManagerRef)CFRetain(CFSTR("fake-hid-mgr"));
 }
 static void fake_mgr_match(IOHIDManagerRef m, CFDictionaryRef d) { (void)m; (void)d; }
+static void fake_mgr_match_multi(IOHIDManagerRef m, CFArrayRef a) { (void)m; (void)a; }
+static IOReturn fake_mgr_open(IOHIDManagerRef m, IOOptionBits o) { (void)m; (void)o; return kIOReturnSuccess; }
 static CFSetRef fake_mgr_copy(IOHIDManagerRef m) {
     (void)m;
     if (!fakeHidAvailable || fakeDeviceCount <= 0) return NULL;
@@ -52,10 +66,16 @@ static CFSetRef fake_mgr_copy(IOHIDManagerRef m) {
     return CFSetCreate(kCFAllocatorDefault, vals, fakeDeviceCount, &kCFTypeSetCallBacks);
 }
 static CFTypeRef fake_dev_get_prop(IOHIDDeviceRef d, CFStringRef key) {
+    int idx = fake_dev_index(d);
+    if (idx < 0 || idx >= fakeDeviceCount) return NULL;
     if (CFStringCompare(key, CFSTR(kIOHIDProductKey), 0) == kCFCompareEqualTo) {
-        for (int i = 0; i < fakeDeviceCount; i++) {
-            if (d == (IOHIDDeviceRef)fakeDeviceTokens[i]) return fakeDeviceNames[i];
-        }
+        return fakeDeviceNames[idx];
+    }
+    if (CFStringCompare(key, CFSTR(kIOHIDVendorIDKey), 0) == kCFCompareEqualTo && fakeDeviceVendors[idx]) {
+        return (__bridge CFTypeRef)@(fakeDeviceVendors[idx]);
+    }
+    if (CFStringCompare(key, CFSTR(kIOHIDProductIDKey), 0) == kCFCompareEqualTo && fakeDeviceProducts[idx]) {
+        return (__bridge CFTypeRef)@(fakeDeviceProducts[idx]);
     }
     return NULL;
 }
@@ -66,9 +86,15 @@ static IOReturn fake_dev_open(IOHIDDeviceRef d, IOOptionBits o) {
     return kIOReturnSuccess;
 }
 static IOReturn fake_dev_close(IOHIDDeviceRef d, IOOptionBits o) {
-    (void)d; (void)o;
+    (void)o;
     fakeCloseCalls++;
-    atomic_store(&fakeCloseSeq, atomic_fetch_add(&fakeEventSeq, 1) + 1);
+    int seq = atomic_fetch_add(&fakeEventSeq, 1) + 1;
+    atomic_store(&fakeCloseSeq, seq);
+    int idx = fake_dev_index(d);
+    if (idx >= 0) {
+        atomic_store(&fakeCloseSeqByIdx[idx], seq);
+        atomic_fetch_add(&fakeCloseCountByIdx[idx], 1);
+    }
     return kIOReturnSuccess;
 }
 static void fake_dev_sched(IOHIDDeviceRef d, CFRunLoopRef rl, CFStringRef mode) { (void)d; (void)rl; (void)mode; }
@@ -80,15 +106,20 @@ static void fake_dev_reg_ts_cb(IOHIDDeviceRef d, uint8_t *r, CFIndex l, IOHIDRep
     (void)d; (void)r; (void)l; (void)cb; (void)ctx;
 }
 static IOReturn fake_dev_set_report(IOHIDDeviceRef d, IOHIDReportType t, CFIndex id, const uint8_t *r, CFIndex l) {
-    (void)d; (void)t; (void)r; (void)l;
+    (void)t; (void)r; (void)l;
     if (id == 0x10) {
-        atomic_store(&fakeNeutralRumbleSeq, atomic_fetch_add(&fakeEventSeq, 1) + 1);
+        int seq = atomic_fetch_add(&fakeEventSeq, 1) + 1;
+        atomic_store(&fakeNeutralRumbleSeq, seq);
+        int idx = fake_dev_index(d);
+        if (idx >= 0) atomic_store(&fakeNeutralRumbleSeqByIdx[idx], seq);
     }
     return kIOReturnSuccess;
 }
 
 #define IOHIDManagerCreate fake_mgr_create
 #define IOHIDManagerSetDeviceMatching fake_mgr_match
+#define IOHIDManagerSetDeviceMatchingMultiple fake_mgr_match_multi
+#define IOHIDManagerOpen fake_mgr_open
 #define IOHIDManagerCopyDevices fake_mgr_copy
 #define IOHIDDeviceGetProperty fake_dev_get_prop
 #define IOHIDDeviceOpen fake_dev_open
@@ -104,6 +135,8 @@ static IOReturn fake_dev_set_report(IOHIDDeviceRef d, IOHIDReportType t, CFIndex
 
 #undef IOHIDManagerCreate
 #undef IOHIDManagerSetDeviceMatching
+#undef IOHIDManagerSetDeviceMatchingMultiple
+#undef IOHIDManagerOpen
 #undef IOHIDManagerCopyDevices
 #undef IOHIDDeviceGetProperty
 #undef IOHIDDeviceOpen
@@ -319,7 +352,195 @@ int main(void) { @autoreleasepool {
     int closeSeq = atomic_load(&fakeCloseSeq);
     assert(neutralSeq > 0 && closeSeq > neutralSeq);
 
-    puts("PASS: objc feedback ownership, multi-2009 disambiguation, Joy-Con takeover, IMU sync close, and neutral rumble flush");
+    /* 15. [R2 #5] New controller takeover via hid_open while old controller has hidRumblePending:
+           old handle is detached (NOT synchronously closed!) so its neutral 0x10 report flushes
+           on rumbleQueue -> hidOut BEFORE old handle closes, while new pad opens immediately. */
+    CFStringRef dev0Tok = CFSTR("fake-switch-pro-device-0");
+    CFStringRef dev1Tok = CFSTR("fake-joycon-or-imu-device-1");
+    fakeDeviceTokens[0] = dev0Tok;
+    fakeDeviceTokens[1] = dev1Tok;
+    fakeDeviceNames[0] = CFSTR("Pro Controller");
+    fakeDeviceCount = 1;
+    fakeGyroEnabled = 0; fakeRumbleEnabled = 1;
+    for (int i = 0; i < 4; i++) {
+        atomic_store(&fakeNeutralRumbleSeqByIdx[i], 0);
+        atomic_store(&fakeCloseSeqByIdx[i], 0);
+        atomic_store(&fakeCloseCountByIdx[i], 0);
+    }
+    atomic_store(&fakeEventSeq, 0);
+    runtime_feedback_attach((GCController *)pro1);
+    assert(hidRumble && hidButtons && hidDevice == (IOHIDDeviceRef)dev0Tok && hidProduct == 0x2009);
+
+    /* Pause rumbleQueue so takeover occurs deterministically BEFORE neutral 0x10 flushes. */
+    dispatch_semaphore_t pauseTakeover = dispatch_semaphore_create(0);
+    dispatch_async(rumbleQueue, ^{ dispatch_semaphore_wait(pauseTakeover, DISPATCH_TIME_FOREVER); });
+
+    /* Switch visible HID device to dev1Tok for incoming Joy-Con takeover. */
+    fakeDeviceTokens[0] = dev1Tok;
+    fakeDeviceTokens[1] = dev0Tok;
+    fakeDeviceNames[0] = CFSTR("Joy-Con (R)");
+    runtime_feedback_attach((GCController *)joycon);
+    /* New Joy-Con opened dev1Tok immediately; old Pro dev0Tok (now at index 1) MUST NOT be closed yet! */
+    assert(hidRumble && hidRumblePad == (GCController *)joycon && hidDevice == (IOHIDDeviceRef)dev1Tok && hidProduct == 0x2007);
+    assert(atomic_load(&fakeCloseSeqByIdx[1]) == 0);
+
+    dispatch_semaphore_signal(pauseTakeover);
+    dispatch_sync(rumbleQueue, ^{});
+    dispatch_sync(hid_out_queue(), ^{});
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    /* Old Pro dev0Tok received neutral 0x10 BEFORE closing; new Joy-Con dev1Tok stayed open! */
+    assert(atomic_load(&fakeNeutralRumbleSeqByIdx[1]) > 0);
+    assert(atomic_load(&fakeCloseSeqByIdx[1]) > atomic_load(&fakeNeutralRumbleSeqByIdx[1]));
+    assert(atomic_load(&fakeCloseCountByIdx[0]) == 0 && hidDevice == (IOHIDDeviceRef)dev1Tok);
+    runtime_feedback_detach((GCController *)joycon);
+    dispatch_sync(rumbleQueue, ^{});
+    dispatch_sync(hid_out_queue(), ^{});
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    assert(!hidDevice && !hidRumblePending);
+
+    /* 16. [R2 #5] hid_imu_start takeover while old Switch Pro has hidRumblePending:
+           old Pro handle is detached to finish neutral 0x10 before close while IMU pad opens immediately. */
+    fakeDeviceTokens[0] = dev0Tok;
+    fakeDeviceTokens[1] = dev1Tok;
+    fakeDeviceNames[0] = CFSTR("Pro Controller");
+    fakeDeviceVendors[0] = 0; fakeDeviceProducts[0] = 0;
+    fakeDeviceCount = 1;
+    for (int i = 0; i < 4; i++) {
+        atomic_store(&fakeNeutralRumbleSeqByIdx[i], 0);
+        atomic_store(&fakeCloseSeqByIdx[i], 0);
+        atomic_store(&fakeCloseCountByIdx[i], 0);
+    }
+    atomic_store(&fakeEventSeq, 0);
+    assert(hid_rumble_start((GCController *)pro1));
+    assert(hidRumble && hidDevice == (IOHIDDeviceRef)dev0Tok);
+
+    dispatch_semaphore_t pauseImu = dispatch_semaphore_create(0);
+    dispatch_async(rumbleQueue, ^{ dispatch_semaphore_wait(pauseImu, DISPATCH_TIME_FOREVER); });
+    hid_rumble_stop();
+    assert(!hidRumble && hidRumblePending && hidDevice == (IOHIDDeviceRef)dev0Tok);
+
+    /* Present DS4 HID IMU device at index 0 (dev1Tok), keep dev0Tok at index 1 for tracking. */
+    FakePad *ds4 = [FakePad new];
+    ds4.vendorName = @"DUALSHOCK 4 Wireless Controller";
+    ds4.productCategory = @"DualShock 4";
+    fakeDeviceTokens[0] = dev1Tok;
+    fakeDeviceTokens[1] = dev0Tok;
+    fakeDeviceNames[0] = CFSTR("DUALSHOCK 4");
+    fakeDeviceVendors[0] = hid_imu_profiles[0].vendor;
+    fakeDeviceProducts[0] = hid_imu_profiles[0].product;
+    assert(hid_imu_start((GCController *)ds4));
+    assert(hidMotion && motionPad == (GCController *)ds4 && imuProfile == &hid_imu_profiles[0]);
+    assert(hidDevice == (IOHIDDeviceRef)dev1Tok && !hidRumblePending);
+    assert(atomic_load(&fakeCloseSeqByIdx[1]) == 0);   /* old Pro NOT closed before neutral 0x10! */
+
+    dispatch_semaphore_signal(pauseImu);
+    dispatch_sync(rumbleQueue, ^{});
+    dispatch_sync(hid_out_queue(), ^{});
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    assert(atomic_load(&fakeNeutralRumbleSeqByIdx[1]) > 0);
+    assert(atomic_load(&fakeCloseSeqByIdx[1]) > atomic_load(&fakeNeutralRumbleSeqByIdx[1]));
+    assert(atomic_load(&fakeCloseCountByIdx[0]) == 0 && hidDevice == (IOHIDDeviceRef)dev1Tok);
+    runtime_feedback_detach((GCController *)ds4);
+    assert(!hidDevice && imuProfile == NULL);
+
+    /* 17. [R2 #6] Cross-generation & cross-device delayed hid_close_unused callback guard:
+           an older queued close callback MUST NOT close a newer pad (even with the same device pointer
+           or while the newer pad is idle with hidRumblePending == YES). */
+    fakeDeviceTokens[0] = dev0Tok;
+    fakeDeviceTokens[1] = dev1Tok;
+    fakeDeviceNames[0] = CFSTR("Pro Controller");
+    fakeDeviceVendors[0] = 0; fakeDeviceProducts[0] = 0;
+    fakeDeviceCount = 1;
+    for (int i = 0; i < 4; i++) {
+        atomic_store(&fakeNeutralRumbleSeqByIdx[i], 0);
+        atomic_store(&fakeCloseSeqByIdx[i], 0);
+        atomic_store(&fakeCloseCountByIdx[i], 0);
+    }
+    atomic_store(&fakeEventSeq, 0);
+    assert(hid_rumble_start((GCController *)pro1));
+    assert(hidDevice == (IOHIDDeviceRef)dev0Tok);
+
+    /* Queue generation 1 close behind sem1. */
+    dispatch_semaphore_t sem1 = dispatch_semaphore_create(0);
+    dispatch_semaphore_t sem1Passed = dispatch_semaphore_create(0);
+    dispatch_semaphore_t sem2 = dispatch_semaphore_create(0);
+    dispatch_async(rumbleQueue, ^{ dispatch_semaphore_wait(sem1, DISPATCH_TIME_FOREVER); });
+    hid_rumble_stop();   /* queues neutral #1 + hid_close_unused(dev0, gen1) */
+    assert(hidRumblePending && hidDevice == (IOHIDDeviceRef)dev0Tok);
+
+    /* Before sem1 runs, reopen the SAME dev0Tok pointer for pro1 (detaching gen1 handle and bumping gen),
+       then stop again behind sem2 so hidDevice == dev0Tok is idle with hidRumblePending == YES (gen3). */
+    assert(hid_rumble_start((GCController *)pro1));
+    assert(hidDevice == (IOHIDDeviceRef)dev0Tok && !hidRumblePending);
+    dispatch_async(rumbleQueue, ^{
+        dispatch_semaphore_signal(sem1Passed);
+        dispatch_semaphore_wait(sem2, DISPATCH_TIME_FOREVER);
+    });
+    hid_rumble_stop();   /* queues neutral #2 + hid_close_unused(dev0, gen3) AFTER sem2 */
+    assert(hidRumblePending && hidDevice == (IOHIDDeviceRef)dev0Tok);
+
+    /* Release sem1 ONLY: neutral #1, detached close of gen1 handle (close count -> 1), AND stale
+       hid_close_unused(dev0, gen1) all execute while gen3 is STILL pending behind sem2.
+       Stale (dev0, gen1) MUST see gen mismatch and return WITHOUT closing the active dev0 (gen3)! */
+    dispatch_semaphore_signal(sem1);
+    dispatch_semaphore_wait(sem1Passed, DISPATCH_TIME_FOREVER);
+    dispatch_sync(hid_out_queue(), ^{});
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    assert(atomic_load(&fakeCloseCountByIdx[0]) == 1);   /* only the detached gen1 handle closed */
+    assert(hidDevice == (IOHIDDeviceRef)dev0Tok && hidRumblePending);
+
+    /* Now release sem2: neutral #2 flushes and (dev0, gen3) closes the gen3 handle cleanly. */
+    atomic_store(&fakeNeutralRumbleSeqByIdx[0], 0);
+    atomic_store(&fakeCloseSeqByIdx[0], 0);
+    dispatch_semaphore_signal(sem2);
+    dispatch_sync(rumbleQueue, ^{});
+    dispatch_sync(hid_out_queue(), ^{});
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    assert(atomic_load(&fakeCloseCountByIdx[0]) == 2);
+    assert(atomic_load(&fakeNeutralRumbleSeqByIdx[0]) > 0);
+    assert(atomic_load(&fakeCloseSeqByIdx[0]) > atomic_load(&fakeNeutralRumbleSeqByIdx[0]));
+    assert(!hidDevice && !hidRumblePending);
+
+    /* Also verify mismatched device pointer (dev0 callback arriving while dev1 is idle with hidRumblePending). */
+    for (int i = 0; i < 4; i++) {
+        atomic_store(&fakeNeutralRumbleSeqByIdx[i], 0);
+        atomic_store(&fakeCloseSeqByIdx[i], 0);
+        atomic_store(&fakeCloseCountByIdx[i], 0);
+    }
+    atomic_store(&fakeEventSeq, 0);
+    assert(hid_rumble_start((GCController *)pro1));
+    dispatch_semaphore_t semA = dispatch_semaphore_create(0);
+    dispatch_semaphore_t semAPassed = dispatch_semaphore_create(0);
+    dispatch_semaphore_t semB = dispatch_semaphore_create(0);
+    dispatch_async(rumbleQueue, ^{ dispatch_semaphore_wait(semA, DISPATCH_TIME_FOREVER); });
+    hid_rumble_stop();   /* queues (dev0, genA) */
+
+    fakeDeviceTokens[0] = dev1Tok;
+    fakeDeviceTokens[1] = dev0Tok;
+    fakeDeviceNames[0] = CFSTR("Pro Controller");
+    assert(hid_rumble_start((GCController *)pro2));
+    assert(hidDevice == (IOHIDDeviceRef)dev1Tok);
+    dispatch_async(rumbleQueue, ^{
+        dispatch_semaphore_signal(semAPassed);
+        dispatch_semaphore_wait(semB, DISPATCH_TIME_FOREVER);
+    });
+    hid_rumble_stop();   /* queues (dev1, genB) behind semB */
+
+    dispatch_semaphore_signal(semA);
+    dispatch_semaphore_wait(semAPassed, DISPATCH_TIME_FOREVER);
+    dispatch_sync(hid_out_queue(), ^{});
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    assert(atomic_load(&fakeCloseCountByIdx[1]) == 1);   /* dev0 detached handle closed */
+    assert(atomic_load(&fakeCloseCountByIdx[0]) == 0);   /* dev1 MUST NOT be closed by dev0's callback! */
+    assert(hidDevice == (IOHIDDeviceRef)dev1Tok && hidRumblePending);
+
+    dispatch_semaphore_signal(semB);
+    dispatch_sync(rumbleQueue, ^{});
+    dispatch_sync(hid_out_queue(), ^{});
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    assert(atomic_load(&fakeCloseCountByIdx[0]) == 1 && !hidDevice && !hidRumblePending);
+
+    puts("PASS: objc feedback ownership, multi-2009 disambiguation, Joy-Con takeover, IMU sync close, detached neutral flush, and cross-gen close guard");
     return 0;
 } }
 '''
@@ -331,11 +552,13 @@ OBJC_GAMEPAD_LINK_PROBE = r'''
 #import <GameController/GameController.h>
 #import <objc/runtime.h>
 #include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-static uint64_t fakeNowNs = 1000000000ULL;
-uint64_t runtime_now_ns(void) { return fakeNowNs; }
+static _Atomic uint64_t fakeNowNs = 1000000000ULL;
+uint64_t runtime_now_ns(void) { return atomic_load(&fakeNowNs); }
 
 static NSArray<GCController *> *fakeControllers;
 @interface GCController (TestStub)
@@ -371,6 +594,25 @@ void runtime_settings_toggle(void) {}
 int (*runtime_vr_pad)(int plain, uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) = NULL;
 void (*runtime_vr_chord_tap)(void) = NULL;
 uint64_t runtime_input_trace_row(void) { return 0; }
+
+static _Atomic int singleLayoutStop = 0;
+static void *single_layout_reader_thread(void *arg) {
+    (void)arg;
+    uint16_t map[CONTROLLER_BUTTONS];
+    uint8_t modes[CONTROLLER_BUTTONS];
+    uint16_t defMap[CONTROLLER_BUTTONS];
+    uint8_t defModes[CONTROLLER_BUTTONS];
+    controller_map_default(defMap, defModes);
+    RuntimeGamepadState st = {0};
+    while (!atomic_load(&singleLayoutStop)) {
+        runtime_controller_map_get(map, modes);
+        int isDefault = (map[0] == defMap[0] && map[1] == defMap[1]);
+        int isSwapped = (map[0] == defMap[1] && map[1] == defMap[0]);
+        assert(isDefault || isSwapped);
+        runtime_gamepad_read(&st);
+    }
+    return NULL;
+}
 
 /* Drive real gamepad.m with a real synthetic GCController snapshot + runtime_gamepad_switch_buttons. */
 int main(void) { @autoreleasepool {
@@ -482,7 +724,109 @@ int main(void) { @autoreleasepool {
     runtime_gamepad_read(&read);
     assert(atomic_load(&textCapture) == 0 && read.buttons == 0);
 
-    /* 5. Flip controller type to Xbox (face_by_position == 1): same raw A now maps to SOUTH (Switch B). */
+    /* 5. [R2 #3] Single-slot expiry restores gamepadState.buttons / textPad.buttons / physicalPrev to native baseline
+          so a subsequent native short press + release of the SAME button does NOT lose its rising edge. */
+    hidPad.present = 0; hidPad.buttons = 0; hidPad.lx = 0;
+    for (int i = 0; i <= 4; i++) {
+        fakeNowNs += 100000000ULL;
+        runtime_gamepad_switch_buttons((__bridge void *)pad, SWITCH_BTN_A);
+    }
+    assert(rawButtons.active);
+    runtime_gamepad_read(&read);
+    assert(read.buttons == mappedA);
+    runtime_gamepad_text_read(&textRead);
+    assert(textRead.buttons == (1ULL << 1));
+
+    /* Expire via runtime_gamepad_read (>250 ms), then quick native press + release of EAST (bit 1) before next read. */
+    fakeNowNs += 260000000ULL;
+    runtime_gamepad_read(&read);
+    assert(read.buttons == 0);
+    pthread_mutex_lock(&gamepadLock);
+    assert(gamepadState.buttons == 0 && textPad.buttons == 0 && (physicalPrev & (1ULL << 1)) == 0 && gamepadRawButtonsAt == 0);
+    pthread_mutex_unlock(&gamepadLock);
+
+    hidPad.present = 1; hidPad.buttons = 1ULL << 1;
+    refresh_gamepads();
+    hidPad.buttons = 0;
+    refresh_gamepads();
+    runtime_gamepad_read(&read);
+    assert(read.buttons == mappedA);
+    runtime_gamepad_text_read(&textRead);
+    assert(textRead.buttons == (1ULL << 1));
+    hidPad.present = 0; hidPad.buttons = 0;
+
+    /* 5b. [R2 #3] Direct refresh_gamepads after >250 ms expiry (without prior runtime_gamepad_read) also restores
+           physicalPrev so a TAP-mode binding on the same button fires its rising edge on native short press. */
+    uint16_t tapMap[CONTROLLER_BUTTONS]; uint8_t tapModes[CONTROLLER_BUTTONS];
+    controller_map_default(tapMap, tapModes);
+    tapModes[3] = CONTROLLER_TAP;   /* physical NORTH (3) -> Switch X as 400ms TAP */
+    runtime_controller_map_set(tapMap, tapModes);
+    uint64_t mappedX = controller_map_apply(tapMap, 1ULL << 3);
+
+    for (int i = 0; i <= 4; i++) {
+        fakeNowNs += 100000000ULL;
+        runtime_gamepad_switch_buttons((__bridge void *)pad, SWITCH_BTN_X);
+    }
+    assert(rawButtons.active);
+    runtime_gamepad_read(&read);
+    assert(read.buttons == mappedX);   /* initial tap pulse latched */
+    /* Let the initial 400 ms tap pulse expire while HID X stays fresh and held (physicalPrev keeps bit 3). */
+    for (int i = 0; i < 3; i++) {
+        fakeNowNs += 160000000ULL;
+        runtime_gamepad_switch_buttons((__bridge void *)pad, SWITCH_BTN_X);
+    }
+    runtime_gamepad_read(&read);
+    assert(read.buttons == 0);   /* tap pulse ended while held */
+    /* Now HID stream stops >250 ms; do NOT call runtime_gamepad_read first! Native short press of X MUST retrigger TAP. */
+    fakeNowNs += 260000000ULL;
+    hidPad.present = 1; hidPad.buttons = 1ULL << 3;
+    refresh_gamepads();
+    hidPad.buttons = 0;
+    refresh_gamepads();
+    runtime_gamepad_read(&read);
+    assert(read.buttons == mappedX);
+    hidPad.present = 0; hidPad.buttons = 0;
+    runtime_controller_map_reset();
+
+    /* 6. [R2 #4] Expired HID edges MUST NOT leak when refresh_gamepads runs >250 ms later before runtime_gamepad_read. */
+    hidPad.present = 1; hidPad.buttons = 1ULL << 6; hidPad.lx = 0;
+    refresh_gamepads();
+    runtime_gamepad_read(&read);
+    runtime_gamepad_text_read(&textRead);
+    for (int i = 0; i <= 4; i++) {
+        fakeNowNs += 100000000ULL;
+        runtime_gamepad_switch_buttons((__bridge void *)pad, SWITCH_BTN_A);
+    }
+    assert(rawButtons.active);
+    /* Do NOT read while fresh; jump >250 ms and trigger refresh_gamepads via stick movement. */
+    fakeNowNs += 260000000ULL;
+    hidPad.lx = 12345;
+    refresh_gamepads();
+    runtime_gamepad_read(&read);
+    assert(read.buttons == mappedL && read.lx == 12345);
+    runtime_gamepad_text_read(&textRead);
+    assert(textRead.buttons == (1ULL << 6) && textRead.lx == 12345);
+    hidPad.present = 0; hidPad.buttons = 0; hidPad.lx = 0;
+
+    /* 7. [R2 #2] Concurrent layout publish (controller_map_set / reset / load) vs reader thread under gamepadLock. */
+    uint16_t defMap[CONTROLLER_BUTTONS], swapMap[CONTROLLER_BUTTONS];
+    uint8_t defModes[CONTROLLER_BUTTONS], swapModes[CONTROLLER_BUTTONS];
+    controller_map_default(defMap, defModes);
+    memcpy(swapMap, defMap, sizeof swapMap);
+    memcpy(swapModes, defModes, sizeof swapModes);
+    swapMap[0] = defMap[1]; swapMap[1] = defMap[0];
+    atomic_store(&singleLayoutStop, 0);
+    pthread_t reader;
+    assert(pthread_create(&reader, NULL, single_layout_reader_thread, NULL) == 0);
+    for (int i = 0; i < 400; i++) {
+        if (i & 1) runtime_controller_map_set(swapMap, swapModes);
+        else runtime_controller_map_reset();
+    }
+    load_controller_map();
+    atomic_store(&singleLayoutStop, 1);
+    assert(pthread_join(reader, NULL) == 0);
+
+    /* 8. Flip controller type to Xbox (face_by_position == 1): same raw A now maps to SOUTH (Switch B). */
     for (int i = 0; i <= 4; i++) {
         fakeNowNs += 100000000ULL;
         runtime_gamepad_switch_buttons((__bridge void *)pad, SWITCH_BTN_A);
@@ -500,7 +844,7 @@ int main(void) { @autoreleasepool {
     gamepad_forget_raw(pad);
     assert(!rawButtonsController && !rawButtons.valid && !rawButtons.active);
 
-    puts("PASS: objc gamepad.m + gamepad_core.h fallback, 250ms expiry, focus reset, and face_by_position");
+    puts("PASS: objc gamepad.m + gamepad_core.h fallback, 250ms expiry, baseline restore, edge scrub, concurrent layout publish, focus reset, and face_by_position");
     return 0;
 } }
 '''
@@ -511,11 +855,18 @@ OBJC_DUAL_SLOT_PROBE = r'''
 #import <Foundation/Foundation.h>
 #import <GameController/GameController.h>
 #include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-static uint64_t fakeNowNs = 1000000000ULL;
-uint64_t runtime_now_ns(void) { return fakeNowNs; }
+static _Atomic uint64_t fakeNowNs = 1000000000ULL;
+static _Atomic uint64_t fakeNowStepNs = 0;
+uint64_t runtime_now_ns(void) {
+    uint64_t step = atomic_load(&fakeNowStepNs);
+    if (step) return atomic_fetch_add(&fakeNowNs, step);
+    return atomic_load(&fakeNowNs);
+}
 
 #include "gamepad.m"
 
@@ -533,6 +884,36 @@ int runtime_motion_axes(const char *axes) { (void)axes; return 0; }
 int runtime_gyro_enabled(void) { return 0; }
 uint64_t runtime_keyboard_buttons(void) { return 0; }
 void runtime_input_mouse(int button, int down) { (void)button; (void)down; }
+
+static _Atomic int dualLayoutStop = 0;
+static void *dual_layout_reader_thread(void *arg) {
+    (void)arg;
+    uint16_t map[CONTROLLER_BUTTONS];
+    uint8_t modes[CONTROLLER_BUTTONS];
+    uint16_t defMap[CONTROLLER_BUTTONS];
+    uint8_t defModes[CONTROLLER_BUTTONS];
+    controller_map_default(defMap, defModes);
+    uint64_t mappedA = controller_map_apply(defMap, 1ULL << 1);
+    uint64_t mappedB = controller_map_apply(defMap, 1ULL << 0);
+    RuntimeGamepadState out = {0};
+    while (!atomic_load(&dualLayoutStop)) {
+        runtime_controller_map_get(map, modes);
+        int isDefault = (map[0] == defMap[0] && map[1] == defMap[1]);
+        int isSwapped = (map[0] == defMap[1] && map[1] == defMap[0]);
+        assert(isDefault || isSwapped);
+        /* Force an expired buttonsAt window so runtime_gamepad_read_player invokes map_buttons_at under gamepadLock. */
+        pthread_mutex_lock(&gamepadLock);
+        shared.native.connected = 1;
+        shared.native.buttons = 1ULL << 1;
+        shared.buttonsAt = 1;
+        shared.rawButtons = 1ULL << 3;
+        mappings[0].buttonsAt = 1;
+        pthread_mutex_unlock(&gamepadLock);
+        runtime_gamepad_read_player(0, &out);
+        assert(out.buttons == 0 || out.buttons == mappedA || out.buttons == mappedB);
+    }
+    return NULL;
+}
 
 int main(void) { @autoreleasepool {
     unsetenv("TOTK_CONTROLS");
@@ -582,7 +963,7 @@ int main(void) { @autoreleasepool {
     /* Inject native button on seat 1 to verify seat 0 expiry never disturbs seat 1. */
     pthread_mutex_lock(&gamepadLock);
     samples[1].native.buttons = 1ULL << 7;   /* R */
-    map_buttons(&mappings[1], &samples[1]);
+    map_buttons_at(&mappings[1], &samples[1], fakeNowNs);
     pthread_mutex_unlock(&gamepadLock);
     uint64_t mappedR = controller_map_apply(controllerMap, 1ULL << 7);
 
@@ -597,7 +978,107 @@ int main(void) { @autoreleasepool {
     runtime_gamepad_read_player(1, &out1);
     assert(out0.buttons == 0 && out1.buttons == mappedR);
 
-    puts("PASS: objc dual-slot (Odyssey) 1P and 2P 250ms HID button expiry");
+    /* 3. [R2 #1] Dual-slot single-timestamp consistency across the exact 250 ms boundary:
+          stepping runtime_now_ns() by +1 ms on every call MUST NEVER keep HID bits while zeroing buttonsAt! */
+    assert(runtime_gamepad_set_players(1) == 1);
+    hidPad.present = 0; hidPad.buttons = 0; hidPad.lx = 0;
+    for (int i = 0; i <= 4; i++) {
+        atomic_fetch_add(&fakeNowNs, 100000000ULL);
+        runtime_gamepad_switch_buttons((__bridge void *)pad1, SWITCH_BTN_A);
+    }
+    assert(rawButtons.active);
+    uint64_t btnTimestamp = rawButtons.at;
+    /* Position clock right at the 250 ms boundary with +1 ms auto-step per runtime_now_ns() call. */
+    atomic_store(&fakeNowNs, btnTimestamp + SWITCH_BUTTONS_STALE_NS);
+    atomic_store(&fakeNowStepNs, 1000000ULL);
+    pthread_mutex_lock(&gamepadLock);
+    shared.buttonsAt = btnTimestamp;
+    shared.rawButtons = 1ULL << 1;
+    mappings[0].buttonsAt = btnTimestamp;
+    pthread_mutex_unlock(&gamepadLock);
+    runtime_gamepad_read_player(0, &out0);
+    pthread_mutex_lock(&gamepadLock);
+    assert((mappings[0].buttons & mappedA) == 0 || mappings[0].buttonsAt != 0);
+    pthread_mutex_unlock(&gamepadLock);
+
+    /* Also test map_buttons_at called directly at exact boundary while clock auto-steps past 250 ms. */
+    atomic_store(&fakeNowNs, btnTimestamp + SWITCH_BUTTONS_STALE_NS);
+    pthread_mutex_lock(&gamepadLock);
+    shared.buttonsAt = btnTimestamp;
+    shared.rawButtons = 1ULL << 1;
+    mappings[0] = (PadMapping){0};
+    map_buttons_at(&mappings[0], &shared, runtime_now_ns());
+    assert((mappings[0].buttons & mappedA) != 0 && mappings[0].buttonsAt == btnTimestamp);
+    pthread_mutex_unlock(&gamepadLock);
+
+    /* One more nanosecond past 250 ms -> unsticks completely! */
+    atomic_store(&fakeNowStepNs, 0);
+    atomic_store(&fakeNowNs, btnTimestamp + SWITCH_BUTTONS_STALE_NS + 1);
+    runtime_gamepad_read_player(0, &out0);
+    assert(out0.buttons == 0 && mappings[0].buttonsAt == 0);
+
+    /* 4. [R2 #4] Dual-slot expired edge MUST NOT leak when refresh_gamepads runs >250 ms later before read
+          (both 1P shared and 2P split), and subsequent native short press of the same button keeps its edge. */
+    hidPad.present = 1; hidPad.buttons = 1ULL << 6; hidPad.lx = 0;
+    refresh_gamepads();
+    runtime_gamepad_read_player(0, &out0);
+    runtime_gamepad_text_read(&textOut);
+    for (int i = 0; i <= 4; i++) {
+        atomic_fetch_add(&fakeNowNs, 100000000ULL);
+        runtime_gamepad_switch_buttons((__bridge void *)pad1, SWITCH_BTN_A);
+    }
+    assert(rawButtons.active);
+    /* Do NOT call read; jump >250 ms and trigger refresh_gamepads with stick move. */
+    atomic_fetch_add(&fakeNowNs, 260000000ULL);
+    hidPad.lx = 12345;
+    refresh_gamepads();
+    runtime_gamepad_read_player(0, &out0);
+    assert(out0.buttons == mappedL && out0.lx == 12345);
+    runtime_gamepad_text_read(&textOut);
+    assert(textOut.buttons == (1ULL << 6) && textOut.lx == 12345);
+
+    /* Subsequent native short press + release of same button A right after expiry MUST deliver rising edge. */
+    hidPad.buttons = (1ULL << 6) | (1ULL << 1);
+    refresh_gamepads();
+    hidPad.buttons = 1ULL << 6;
+    refresh_gamepads();
+    runtime_gamepad_read_player(0, &out0);
+    assert(out0.buttons == (mappedL | mappedA));
+    hidPad.present = 0; hidPad.buttons = 0; hidPad.lx = 0;
+
+    /* 4b. Same expired-edge no-leak in 2P split mode. */
+    assert(runtime_gamepad_set_players(2) == 2);
+    for (int i = 0; i <= 4; i++) {
+        atomic_fetch_add(&fakeNowNs, 100000000ULL);
+        runtime_gamepad_switch_buttons((__bridge void *)pad1, SWITCH_BTN_A);
+    }
+    assert(rawButtons.active);
+    /* Do NOT read; jump >250 ms and refresh. */
+    atomic_fetch_add(&fakeNowNs, 260000000ULL);
+    refresh_gamepads();
+    runtime_gamepad_read_player(0, &out0);
+    assert(out0.buttons == 0);
+    assert(runtime_gamepad_set_players(1) == 1);
+
+    /* 5. [R2 #2] Concurrent layout publish vs dual-slot expired remapping under gamepadLock. */
+    uint16_t defMap[CONTROLLER_BUTTONS], swapMap[CONTROLLER_BUTTONS];
+    uint8_t defModes[CONTROLLER_BUTTONS], swapModes[CONTROLLER_BUTTONS];
+    controller_map_default(defMap, defModes);
+    memcpy(swapMap, defMap, sizeof swapMap);
+    memcpy(swapModes, defModes, sizeof swapModes);
+    swapMap[0] = defMap[1]; swapMap[1] = defMap[0];
+    atomic_store(&dualLayoutStop, 0);
+    pthread_t reader;
+    assert(pthread_create(&reader, NULL, dual_layout_reader_thread, NULL) == 0);
+    for (int i = 0; i < 400; i++) {
+        if (i & 1) runtime_controller_map_set(swapMap, swapModes);
+        else runtime_controller_map_reset();
+    }
+    load_controller_map();
+    atomic_store(&dualLayoutStop, 1);
+    assert(pthread_join(reader, NULL) == 0);
+
+    puts("PASS: objc dual-slot (Odyssey) 1P/2P 250ms expiry, single-timestamp boundary, edge scrub, and concurrent layout publish");
     return 0;
 } }
 '''
