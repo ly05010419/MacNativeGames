@@ -266,6 +266,8 @@ _Static_assert(sizeof(struct guest_ctx) == 0x320, "svc::ThreadContext layout");
 static thr_t *g_all;
 
 static pthread_mutex_t G = PTHREAD_MUTEX_INITIALIZER;
+static int g_guest_start_blocked;
+static pthread_cond_t g_guest_start_cv = PTHREAD_COND_INITIALIZER;
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
 #define MAX_H 4096
 #else
@@ -2764,20 +2766,29 @@ static void *thread_main(void *p) {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     qos_class_t qc = QOS_CLASS_UNSPECIFIED; int rp = 0;
     pthread_get_qos_class_np(pthread_self(), &qc, &rp); t->qos = (uint32_t)qc;
-    t->mport = pthread_mach_thread_np(pthread_self());
 
     guest_thread_init();
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
-    pthread_mutex_lock(&G); while (!t->started) pthread_cond_wait(&t->cv, &G); core_take(t); pthread_mutex_unlock(&G);
+    pthread_mutex_lock(&G);
+    while (!t->started || g_guest_start_blocked)
+        pthread_cond_wait(t->started ? &g_guest_start_cv : &t->cv, &G);
+    t->mport = pthread_mach_thread_np(pthread_self());
+    core_take(t); pthread_mutex_unlock(&G);
     { volatile char marker = 0; runtime_hle_stack_set((uintptr_t)&marker - 1024); }   // host services of this thread run below this frame
 #elif defined(GAME_ORI)
     pthread_mutex_lock(&G); __asm__ volatile("mrs %0, tpidrro_el0" : "=r"(t->tp));
-    while (!t->started) pthread_cond_wait(&t->cv, &G);
+    while (!t->started || g_guest_start_blocked)
+        pthread_cond_wait(t->started ? &g_guest_start_cv : &t->cv, &G);
+    t->mport = pthread_mach_thread_np(pthread_self());
     if (t->pause) park(t, PARK_START);   // started while paused
     core_take(t); pthread_mutex_unlock(&G);
     { volatile char marker = 0; runtime_hle_stack_set((uintptr_t)&marker - 1024); }   // host services of this thread run below this frame
 #else
-    pthread_mutex_lock(&G); while (!t->started) pthread_cond_wait(&t->cv, &G); core_take(t); pthread_mutex_unlock(&G);
+    pthread_mutex_lock(&G);
+    while (!t->started || g_guest_start_blocked)
+        pthread_cond_wait(t->started ? &g_guest_start_cv : &t->cv, &G);
+    t->mport = pthread_mach_thread_np(pthread_self());
+    core_take(t); pthread_mutex_unlock(&G);
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
     { volatile char marker = 0; runtime_hle_stack_set((uintptr_t)&marker - 1024); }   // host services of this thread run below this frame
 #else
@@ -2794,6 +2805,44 @@ static void *thread_main(void *p) {
 #endif
     dm_thread_enter(t->entry, t->arg, t->stack_top,t->host_context);   // 不返回：客体须经 ExitThread 退出 | Does not return: the guest must exit through ExitThread
     die("客体线程入口返回");
+}
+/* Seal new guest-thread entry in thread_main() and Mach-suspend all already-started guest threads under G.
+   Lock order: callers that also hold services.c's memory_lock must acquire memory_lock BEFORE calling
+   runtime_guest_freeze_begin() (threads.c never acquires memory_lock). Returns suspended port count or -1. */
+int runtime_guest_freeze_begin(unsigned *ports, int max) {
+    if (!ports || max <= 0) return -1;
+    const mach_port_t self = pthread_mach_thread_np(pthread_self());
+    int n = 0;
+    pthread_mutex_lock(&G);
+    g_guest_start_blocked++;
+    for (thr_t *t = g_all; t; t = t->all) {
+        if (!t->started || t->exited || !t->mport || t->mport == self) continue;
+        if (n >= max) {
+            for (int i = n - 1; i >= 0; i--) (void)thread_resume(ports[i]);
+            if (--g_guest_start_blocked == 0) pthread_cond_broadcast(&g_guest_start_cv);
+            pthread_mutex_unlock(&G);
+            return -1;
+        }
+        kern_return_t kr = thread_suspend(t->mport);
+        if (kr == KERN_SUCCESS) {
+            ports[n++] = t->mport;
+        } else if (kr != KERN_TERMINATED && kr != KERN_INVALID_ARGUMENT) {
+            for (int i = n - 1; i >= 0; i--) (void)thread_resume(ports[i]);
+            if (--g_guest_start_blocked == 0) pthread_cond_broadcast(&g_guest_start_cv);
+            pthread_mutex_unlock(&G);
+            return -1;
+        }
+    }
+    pthread_mutex_unlock(&G);
+    return n;
+}
+/* Resume all Mach-suspended guest ports first (before touching G), then unseal new guest-thread entry. */
+void runtime_guest_freeze_end(const unsigned *ports, int nports) {
+    for (int i = nports - 1; i >= 0; i--) (void)thread_resume(ports[i]);
+    pthread_mutex_lock(&G);
+    if (g_guest_start_blocked > 0 && --g_guest_start_blocked == 0)
+        pthread_cond_broadcast(&g_guest_start_cv);
+    pthread_mutex_unlock(&G);
 }
 static void thr_free(thr_t *t) {   // 持 G；从全部线程链摘下并释放 | Holding G; unlink from the all-threads chain and free
     for (thr_t **p = &g_all; *p; p = &(*p)->all) if (*p == t) { *p = t->all; break; }

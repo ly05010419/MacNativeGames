@@ -48,7 +48,72 @@ static void scan_ranges(void (*each)(uint64_t start, uint64_t end)) {
     if (g_region && g_region_len) each((uintptr_t)g_region, (uintptr_t)g_region + g_region_len);
 }
 
-#ifndef PROBE_NO_PAUSE_BARRIER
+#ifdef PROBE_SEALED_FREEZE_GATE
+/* Linked with the real shared/runtime/threads.c (no #2156 pause barrier). */
+#include <mach/mach_time.h>
+
+extern uint32_t svc_thread_main_init(void);
+extern int svc_thread(int num, uint64_t *regs);
+
+_Noreturn void runtime_fail(const char *message) { fprintf(stderr, "FAIL %s\n", message); _exit(2); }
+uint64_t runtime_now_ns(void) {
+    static mach_timebase_info_data_t tb;
+    if (!tb.denom) mach_timebase_info(&tb);
+    return (uint64_t)((__uint128_t)mach_absolute_time() * tb.numer / tb.denom);
+}
+void *runtime_symbol(const char *name) { (void)name; return NULL; }
+void runtime_thread_init(void) {}
+uint64_t runtime_hle_tsd_off;
+int runtime_guest_code_pc(uint64_t pc) { (void)pc; return 0; }
+pthread_key_t runtime_keys[8];
+_Noreturn void runtime_thread_leave(const uint64_t *host_context, void *arg, void (*fn)(void *)) {
+    (void)host_context;
+    fn(arg);
+    _exit(3);
+}
+
+static _Atomic uint64_t g_guest1_ticks = 0;
+static _Atomic int g_guest1_stop = 0;
+static _Atomic uint64_t g_guest2_ticks = 0;
+static _Atomic int g_guest2_stop = 0;
+static _Atomic int g_guest_entered[8];
+
+void dm_thread_enter(uint64_t entry, uint64_t arg, uint64_t sp, uint64_t *host_context) {
+    (void)arg; (void)sp; (void)host_context;
+    if (entry == 1) {
+        while (!atomic_load(&g_guest1_stop)) {
+            atomic_fetch_add(&g_guest1_ticks, 1);
+            usleep(1000);
+        }
+    } else if (entry == 2) {
+        while (!atomic_load(&g_guest2_stop)) {
+            atomic_fetch_add(&g_guest2_ticks, 1);
+            usleep(1000);
+        }
+    } else if (entry < 8) {
+        atomic_store(&g_guest_entered[entry], 1);
+    }
+    uint64_t r[32] = {0};
+    svc_thread(0x0A, r);
+    _exit(4);
+}
+
+static uint32_t create_guest_thread(uint64_t entry) {
+    uint64_t r[32] = {0};
+    r[1] = entry;
+    r[2] = 0;
+    r[3] = 0x100000ULL;
+    r[4] = 44;
+    r[5] = (uint64_t)(int64_t)-1;
+    assert(svc_thread(0x08, r) == 1 && r[0] == 0);
+    return (uint32_t)r[1];
+}
+static void start_guest_thread(uint32_t handle) {
+    uint64_t r[32] = {0};
+    r[0] = handle;
+    assert(svc_thread(0x09, r) == 1 && r[0] == 0);
+}
+#elif !defined(PROBE_NO_PAUSE_BARRIER)
 static _Atomic int g_paused = 0;
 static int g_pause_calls = 0;
 static int g_resume_calls = 0;
@@ -59,7 +124,7 @@ static void (*g_on_pause)(void) = NULL;
 #define TOTK_GAME_V143 1
 #include "layouts_live.h"
 
-#ifndef PROBE_NO_PAUSE_BARRIER
+#if !defined(PROBE_NO_PAUSE_BARRIER) && !defined(PROBE_SEALED_FREEZE_GATE)
 int runtime_threads_is_paused(void) { return atomic_load(&g_paused); }
 int runtime_threads_pause(uint64_t timeout_ns) {
     (void)timeout_ns;
@@ -172,7 +237,7 @@ static void assert_still_own(void) {
     assert(fabsf(read_f32(g_region, OFF_CHILD1 + 0x34) - 10.0f) < 1e-4f);
     assert(g_region[OFF_CHILD1 + 0x58] == 0x04);
 }
-#ifndef PROBE_NO_PAUSE_BARRIER
+#if !defined(PROBE_NO_PAUSE_BARRIER) && !defined(PROBE_SEALED_FREEZE_GATE)
 static void on_pause_verify_zero_writes(void) { assert_still_own(); }
 static void on_pause_corrupt_header(void) { assert_still_own(); g_region[OFF_ARCHIVE + 7] ^= 0xff; }
 static void on_pause_corrupt_word1(void) { assert_still_own(); g_region[OFF_WORD1] ^= 0xff; }
@@ -194,11 +259,92 @@ int main(int argc, char **argv) {
     g_region = mmap(NULL, g_region_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     assert(g_region != MAP_FAILED);
 
-#ifdef PROBE_NO_PAUSE_BARRIER
-    /* Without the #2156 safe guest pause barrier (which also blocks newly started guest threads in core_take),
-       layouts_live.h MUST fail closed with zero guest scans and zero writes instead of attempting unsynchronized
-       Mach suspension where newly started threads could escape suspension. */
+#ifdef PROBE_SEALED_FREEZE_GATE
+    /* Real shared/runtime/threads.c freeze gate (origin/main configuration: no #2156 pause barrier). */
+    assert(!ll_threads_pause_available());
+    assert(ll_freeze_available());
+    assert(ll_pause_available());
+
+    (void)svc_thread_main_init();
+
+    /* 1. Active guest thread running while runtime_layouts_live switches 16:9 -> 16:10 -> 16:9. */
+    uint32_t h1 = create_guest_thread(1);
+    start_guest_thread(h1);
+    for (int i = 0; i < 500 && atomic_load(&g_guest1_ticks) == 0; i++) usleep(1000);
+    assert(atomic_load(&g_guest1_ticks) > 0);
+
+    reset_guest(0);
+    assert_still_own();
+    assert(runtime_layouts_live(UI_LAYOUT_TALL, tsv) == 1);
+    assert(fabs(runtime_layout_aspect() - UI_LAYOUT_TALL) < 1e-6);
+    assert(memcmp(g_region + OFF_WORD0, g_w0_tall, 4) == 0);
+    assert(memcmp(g_region + OFF_WORD1, g_w1_tall, 4) == 0);
+    assert(fabsf(read_f32(g_region, OFF_ROOT1 + 0x4c) - 0.9f) < 1e-5f);
+    assert(g_region[OFF_ROOT1 + 0x58] == 0x11);
+    assert(runtime_layouts_live(16.0 / 9.0, tsv) == 1);
+    assert(memcmp(g_region + OFF_WORD0, g_w0_own, 4) == 0);
+    assert(memcmp(g_region + OFF_WORD1, g_w1_own, 4) == 0);
+    assert(fabsf(read_f32(g_region, OFF_ROOT1 + 0x4c) - 1.0f) < 1e-5f);
+    assert(fabsf(read_f32(g_region, OFF_CHILD0 + 0x34) - (-360.0f)) < 1e-4f);
+    assert(fabsf(read_f32(g_region, OFF_CHILD1 + 0x34) - 10.0f) < 1e-4f);
+    assert((g_region[OFF_ROOT1 + 0x58] & 0x10) != 0);
+
+    /* 2. Newly created & started guest threads MUST NOT enter guest code while frozen. */
+    uint32_t h_precreated = create_guest_thread(4);
+    usleep(5000);   /* let precreated thread reach thread_main waiting on t->cv */
+
+    unsigned ports[64];
+    int nf = runtime_guest_freeze_begin(ports, 64);
+    assert(nf >= 1);
+    uint64_t frozen_ticks = atomic_load(&g_guest1_ticks);
+
+    /* Create+start a brand-new thread AND start the pre-created thread while frozen. */
+    uint32_t h_new = create_guest_thread(3);
+    start_guest_thread(h_new);
+    start_guest_thread(h_precreated);
+    usleep(30000);
+
+    /* Neither newly started thread may have entered guest code, and active thread 1 must remain suspended. */
+    assert(atomic_load(&g_guest_entered[3]) == 0);
+    assert(atomic_load(&g_guest_entered[4]) == 0);
+    assert(atomic_load(&g_guest1_ticks) == frozen_ticks);
+
+    runtime_guest_freeze_end(ports, nf);
+
+    /* After freeze_end, both newly started threads must proceed immediately and thread 1 must resume. */
+    for (int i = 0; i < 500 && (!atomic_load(&g_guest_entered[3]) || !atomic_load(&g_guest_entered[4]) ||
+                                atomic_load(&g_guest1_ticks) == frozen_ticks); i++) usleep(1000);
+    assert(atomic_load(&g_guest_entered[3]) == 1);
+    assert(atomic_load(&g_guest_entered[4]) == 1);
+    assert(atomic_load(&g_guest1_ticks) > frozen_ticks);
+
+    /* 3. Capacity overflow rollback: with 2 active guest threads, max=1 fails cleanly and unblocks start. */
+    uint32_t h2 = create_guest_thread(2);
+    start_guest_thread(h2);
+    for (int i = 0; i < 500 && atomic_load(&g_guest2_ticks) == 0; i++) usleep(1000);
+    assert(atomic_load(&g_guest2_ticks) > 0);
+
+    unsigned one_port[1];
+    assert(runtime_guest_freeze_begin(one_port, 1) == -1);
+    /* Verify both active threads keep running after rollback, then release core 2 for thread 5. */
+    uint64_t t1_rb = atomic_load(&g_guest1_ticks), t2_rb = atomic_load(&g_guest2_ticks);
+    for (int i = 0; i < 500 && (atomic_load(&g_guest1_ticks) == t1_rb || atomic_load(&g_guest2_ticks) == t2_rb); i++) usleep(1000);
+    assert(atomic_load(&g_guest1_ticks) > t1_rb && atomic_load(&g_guest2_ticks) > t2_rb);
+    atomic_store(&g_guest2_stop, 1);
+
+    uint32_t h_after = create_guest_thread(5);
+    start_guest_thread(h_after);
+    for (int i = 0; i < 500 && !atomic_load(&g_guest_entered[5]); i++) usleep(1000);
+    assert(atomic_load(&g_guest_entered[5]) == 1);
+
+    atomic_store(&g_guest1_stop, 1);
+    usleep(10000);
+    puts("sealed freeze gate ok");
+#elif defined(PROBE_NO_PAUSE_BARRIER)
+    /* Without either the #2156 safe guest pause barrier or threads.c's sealed guest-freeze gate,
+       layouts_live.h MUST fail closed with zero guest scans and zero writes. */
     assert(&runtime_threads_pause == NULL);
+    assert(&runtime_guest_freeze_begin == NULL);
     assert(!ll_pause_available());
     LLPause p;
     assert(ll_pause_begin(&p) == 0);
@@ -602,6 +748,7 @@ class LiveLayoutsSafetyAndCoalescing(unittest.TestCase):
             build = subprocess.run(
                 [compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                  '-fsanitize=undefined', '-fno-sanitize-recover=all',
+                 '-Wl,-undefined,dynamic_lookup',
                  '-I', str(runtime_dir), str(src), '-o', str(exe)],
                 capture_output=True, text=True, timeout=60)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
@@ -620,6 +767,20 @@ class LiveLayoutsSafetyAndCoalescing(unittest.TestCase):
             run_fail_closed = subprocess.run([str(exe_fail_closed), str(tsv)], capture_output=True, text=True, timeout=30)
             self.assertEqual(run_fail_closed.returncode, 0, run_fail_closed.stdout + run_fail_closed.stderr)
             self.assertIn('no pause barrier fail-closed ok', run_fail_closed.stdout)
+
+            exe_freeze = Path(tmp) / 'probe_freeze'
+            gfx_inc = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn/include'
+            build_freeze = subprocess.run(
+                [compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                 '-fsanitize=undefined', '-fno-sanitize-recover=all',
+                 '-DPROBE_SEALED_FREEZE_GATE=1', '-Wl,-undefined,dynamic_lookup',
+                 '-I', str(runtime_dir), '-I', str(gfx_inc), str(src), str(runtime_dir / 'threads.c'),
+                 '-o', str(exe_freeze)],
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(build_freeze.returncode, 0, build_freeze.stdout + build_freeze.stderr)
+            run_freeze = subprocess.run([str(exe_freeze), str(tsv)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run_freeze.returncode, 0, run_freeze.stdout + run_freeze.stderr)
+            self.assertIn('sealed freeze gate ok', run_freeze.stdout)
 
     def test_rapid_aspect_toggle_coalescing(self):
         compiler = shutil.which('clang')
