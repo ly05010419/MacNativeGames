@@ -6129,6 +6129,8 @@ static BOOL hidMotion, hidRumble;    /* main queue: which of them does (motion: 
 static BOOL hidButtons;              /* main queue: the stream feeds btnPad's raw Switch Pro button bits */
 static GCController *btnPad;         /* main queue: the pad those button bits belong to */
 static int hidProduct;               /* main queue: Switch HID product ID open on hidDevice (0x2009 Pro, 0x2007 right Joy-Con) */
+static BOOL hidRumblePending;        /* main queue: neutral rumble packet still flushing on rumbleQueue -> hidOut */
+static uint64_t hidRumbleCloseGen;   /* main queue: invalidates superseded deferred hid_close_unused completions */
 static const HidImuProfile *imuProfile;   /* main run loop: the pad hid_imu_start reads (PR #309), else NULL */
 static GCController *hidRumblePad;   /* main queue */
 /* A Pro Controller whose device is open for rumble only (its GCMotion works, so no HID motion): its reports still give
@@ -6278,12 +6280,13 @@ static void hid_report(void *ctx, IOReturn result, void *sender, IOHIDReportType
     }
 }
 static void hid_close_now(void);
+static void hid_buttons_yield(GCController *c);
 /* product: 0x2009 a Switch Pro Controller (motion or rumble), 0x2007 the right Joy-Con of a paired set (motion, PR #889).
    Rumble and motion may belong to two controllers (FEEDBACK_KEEP_FIRST, or a pad with haptics beside a Switch one): the
    open device is shared only by the controller that has it (games/odyssey). */
 static IOReturn hid_open(GCController *c, int product) {   /* main queue */
     hid_out_queue();
-    if (hidDevice && !hidRumble && !hidMotion && !hidButtons && !imuProfile) hid_close_now();   /* a device still closing (hid_close_unused) may be another pad's */
+    if (hidDevice && !hidRumble && !hidMotion && !hidButtons) hid_close_now();   /* a device still closing (hid_close_unused) may be another pad's or a stopped IMU pad's */
     if (hidDevice) {
         SwitchHidOwnership own = {
             .has_device = 1, .product = hidProduct, .has_imu_profile = imuProfile != NULL,
@@ -6297,8 +6300,32 @@ static IOReturn hid_open(GCController *c, int product) {   /* main queue */
     hidManager = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
     IOHIDManagerSetDeviceMatching(hidManager, (__bridge CFDictionaryRef)@{@kIOHIDVendorIDKey: @0x057e, @kIOHIDProductIDKey: @(product)});
     NSSet *devices = (__bridge_transfer NSSet *)IOHIDManagerCopyDevices(hidManager);
-    IOHIDDeviceRef d = (__bridge IOHIDDeviceRef)devices.anyObject;
-    IOReturn r = d ? IOHIDDeviceOpen(d, kIOHIDOptionsTypeNone) : kIOReturnNotFound;
+    IOHIDDeviceRef d = NULL;
+    IOReturn r = kIOReturnNotFound;
+    if (devices.count == 1) {
+        d = (__bridge IOHIDDeviceRef)devices.anyObject;
+    } else if (devices.count > 1) {
+        if (product == 0x2009) {
+            NSArray *list = devices.allObjects;
+            NSUInteger count = list.count;
+            if (count <= 64) {
+                const char *names[64] = {0};
+                for (NSUInteger i = 0; i < count; i++) {
+                    CFTypeRef prop = IOHIDDeviceGetProperty((__bridge IOHIDDeviceRef)list[i], CFSTR(kIOHIDProductKey));
+                    if (prop && CFGetTypeID(prop) == CFStringGetTypeID())
+                        names[i] = ((__bridge NSString *)prop).UTF8String;
+                }
+                int picked = switch_hid_select_unique(c.vendorName.UTF8String, names, (int)count);
+                if (picked >= 0) d = (__bridge IOHIDDeviceRef)list[(NSUInteger)picked];
+                else r = kIOReturnExclusiveAccess;
+            } else {
+                r = kIOReturnExclusiveAccess;
+            }
+        } else {
+            d = (__bridge IOHIDDeviceRef)devices.anyObject;
+        }
+    }
+    if (d) r = IOHIDDeviceOpen(d, kIOHIDOptionsTypeNone);
     if (r != kIOReturnSuccess) { CFRelease(hidManager); hidManager = NULL; return r; }
     hidDevice = (IOHIDDeviceRef)CFRetain(d);
     hidProduct = product;
@@ -6313,15 +6340,24 @@ static void hid_close_now(void) {   /* main queue */
     IOHIDDeviceUnscheduleFromRunLoop(hidDevice, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
     IOHIDDeviceClose(hidDevice, kIOHIDOptionsTypeNone);
     hid_count_forget(hidDevice); CFRelease(hidDevice); hidDevice = NULL;
-    CFRelease(hidManager); hidManager = NULL; imuProfile = NULL; hidProduct = 0;
+    CFRelease(hidManager); hidManager = NULL; imuProfile = NULL; hidProduct = 0; hidRumblePending = NO;
     runtime_gamepad_hid_battery(0, -1);
 }
-/* Close the device once nothing uses it, but only after the reports already queued have been written: the neutral rumble
-   goes rumbleQueue, then hidOut, and a device closed before it would keep its last rumble. */
+/* Close the device once nothing uses it. When a neutral rumble packet was just queued, defer closing until
+   rumbleQueue -> hidOut has written it so the controller does not keep its last rumble; otherwise close synchronously
+   so stale hidDevice / imuProfile state cannot reject a controller that attaches immediately after. */
 static void hid_close_unused(void) {   /* main queue */
     if (!hidDevice || hidMotion || hidRumble || hidButtons) return;
+    if (!hidRumblePending) {
+        hid_close_now();
+        return;
+    }
     dispatch_queue_t out = hid_out_queue();   /* not hidOut: a pad opened by hid_imu_start never made it, and a nil queue crashed here */
-    dispatch_async(rumbleQueue ?: out, ^{ dispatch_async(out, ^{ dispatch_async(dispatch_get_main_queue(), ^{ hid_close_now(); }); }); });
+    uint64_t gen = hidRumbleCloseGen;
+    dispatch_async(rumbleQueue ?: out, ^{ dispatch_async(out, ^{ dispatch_async(dispatch_get_main_queue(), ^{
+        if (hidRumbleCloseGen == gen) hidRumblePending = NO;
+        hid_close_now();
+    }); }); });
 }
 /* The HID sensor of c, a Switch Pro Controller or a paired set's right Joy-Con: c feeds the fusion from here, if its device
    opens (otherwise the motion stays free for the next controller, games/odyssey). */
@@ -6333,6 +6369,7 @@ static BOOL hid_motion_start(GCController *c) {   /* main queue */
         fprintf(stderr, "[gyro] %s: no usable GameController motion and no Switch HID sensor: no motion from it\n", name);
         return NO;
     }
+    hid_buttons_yield(c);
     IOReturn r = hid_open(c, joyConRight ? 0x2007 : 0x2009);
     if (r != kIOReturnSuccess) {
         fprintf(stderr, "[gyro] %s: no usable GameController motion and no matching Switch HID device could be opened (0x%x): no motion from it\n", name, r);
@@ -6441,6 +6478,7 @@ static BOOL hid_rumble_start(GCController *c) {   /* main queue, rumbleQueue mad
     if (right) hid_subcommand_on(hidDevice, 0x48, on, sizeof on);
     if (left) hid_subcommand_on(hidLeft, 0x48, on, sizeof on);
     hidRumble = YES; hidRumblePad = c; hidStickPad = right && !joyCon ? c : nil;
+    if (right) { hidRumblePending = NO; hidRumbleCloseGen++; }
     IOHIDDeviceRef d = right ? (IOHIDDeviceRef)CFRetain(hidDevice) : NULL, l = left ? (IOHIDDeviceRef)CFRetain(hidLeft) : NULL;
     dispatch_async(rumbleQueue, ^{
         if (rumbleHid) CFRelease(rumbleHid);
@@ -6463,6 +6501,7 @@ static void hid_rumble_stop(void) {   /* main queue */
         if (rumbleHidLeft) { hid_write(rumbleHidLeft, 0x10, neutral, sizeof neutral); CFRelease(rumbleHidLeft); } rumbleHidLeft = NULL;
         rumbleHidJoyCon = NO;
     });
+    hidRumblePending = YES; hidRumbleCloseGen++;
     hid_close_unused();
     if (hidLeft) {   /* closed once the neutral report above has been written, as hid_close_unused does */
         dispatch_queue_t out = hid_out_queue();
@@ -6483,6 +6522,13 @@ static void hid_buttons_start(GCController *c) { (void)c; }   /* the raw HID fal
 /* This game's own controller feedback (runtime/feedback_game.h): FEEDBACK_KEEP_FIRST, feedback_game_attach and
    feedback_game_detach, and the settings panel's runtime_triggers_* where the game has them. */
 #include "feedback_game.h"
+#if TARGET_OS_OSX
+/* In non-KEEP_FIRST mode, release another controller's raw HID button handle before a newer controller
+   takes hidDevice for rumble or motion (e.g. a Joy-Con attached after a Switch Pro). */
+static void hid_buttons_yield(GCController *c) {   /* main queue */
+    if (!FEEDBACK_KEEP_FIRST && hidButtons && btnPad != c) hid_buttons_stop();
+}
+#endif
 
 /* One motion feed only: two controllers would be mixed into one fusion. The controller that fed it before keep stops; one
    that needed manual activation keeps its sensors powered until told otherwise, so they go off. */
@@ -6535,7 +6581,7 @@ static BOOL hid_imu_start(GCController *c) {   /* main queue: c has no GCMotion,
         if (found) fprintf(stderr, "[gyro] %s: HID device %04x:%04x found but did not open (0x%x): no motion from it\n", name, vendor, product, r);
         CFRelease(m); return NO;
     }
-    hid_motion_stop(); hid_close_now();   /* the shared device (PR #920): close it now unless rumble uses it */
+    hid_motion_stop(); hid_buttons_yield(c); hid_close_now();   /* the shared device (PR #920): close it now unless rumble uses it */
     if (hidDevice) { fprintf(stderr, "[gyro] %s: the Switch HID device is in use for rumble: no motion from %04x:%04x\n", name, vendor, product); IOHIDDeviceClose(d, kIOHIDOptionsTypeNone); CFRelease(m); return NO; }
     motion_release(c);   /* c feeds the fusion from here */
     hidManager = m; hidDevice = (IOHIDDeviceRef)CFRetain(d); imuProfile = found; hidMotion = YES;
@@ -6562,6 +6608,7 @@ static void rumble_take(GCController *c, const char *name) {   /* main queue */
 #if TARGET_OS_OSX
     hid_rumble_stop();
     BOOL switchPad = [c.productCategory isEqualToString:@"Switch Pro Controller"] || [c.productCategory containsString:@"Joy-Con"];
+    if (switchPad && rumble_hid_wanted()) hid_buttons_yield(c);
     tookHid = switchPad && rumble_hid_wanted() && hid_rumble_start(c);
     if (tookHid)
         dispatch_async(rumbleQueue, ^{ for (int s = 0; s < 2; s++) { if (players[s]) haptics_stop(players[s]); forget_side(s); } rumblePad = nil; });

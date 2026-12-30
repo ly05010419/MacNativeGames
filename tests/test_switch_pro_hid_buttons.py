@@ -14,20 +14,30 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 TOTK = ROOT / 'games/totk'
+ODYSSEY = ROOT / 'games/odyssey'
 
 OBJC_PROBE = r'''
-/* Real gamepad_feedback.m + gamepad.m integration probe with mocked IOHID and fake GCController. */
+/* Real gamepad_feedback.m integration probe with mocked IOHID and fake GCController. */
 #import <Foundation/Foundation.h>
 #import <GameController/GameController.h>
 #import <IOKit/hid/IOHIDManager.h>
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
-/* Controllable fake IOKit HID layer so hid_open/hid_buttons_start/hid_close_now execute real code paths. */
-static CFStringRef fakeDeviceToken;
+/* Controllable fake IOKit HID layer so hid_open/hid_buttons_start/hid_close_now/hid_close_unused execute real code paths. */
+static CFStringRef fakeDeviceTokens[4];
+static CFStringRef fakeDeviceNames[4];
+static int fakeDeviceCount = 1;
 static int fakeHidAvailable = 1;
+static int fakeGyroEnabled = 0;
+static int fakeRumbleEnabled = 0;
 static int fakeOpenCalls = 0, fakeCloseCalls = 0;
+static IOHIDDeviceRef fakeOpenedDevice = NULL;
+static _Atomic int fakeEventSeq = 0;
+static _Atomic int fakeNeutralRumbleSeq = 0;
+static _Atomic int fakeCloseSeq = 0;
 
 static IOHIDManagerRef fake_mgr_create(CFAllocatorRef a, IOOptionBits o) {
     (void)a; (void)o;
@@ -36,12 +46,31 @@ static IOHIDManagerRef fake_mgr_create(CFAllocatorRef a, IOOptionBits o) {
 static void fake_mgr_match(IOHIDManagerRef m, CFDictionaryRef d) { (void)m; (void)d; }
 static CFSetRef fake_mgr_copy(IOHIDManagerRef m) {
     (void)m;
-    if (!fakeHidAvailable) return NULL;
-    const void *vals[1] = { fakeDeviceToken };
-    return CFSetCreate(kCFAllocatorDefault, vals, 1, &kCFTypeSetCallBacks);
+    if (!fakeHidAvailable || fakeDeviceCount <= 0) return NULL;
+    const void *vals[4];
+    for (int i = 0; i < fakeDeviceCount; i++) vals[i] = fakeDeviceTokens[i];
+    return CFSetCreate(kCFAllocatorDefault, vals, fakeDeviceCount, &kCFTypeSetCallBacks);
 }
-static IOReturn fake_dev_open(IOHIDDeviceRef d, IOOptionBits o) { (void)d; (void)o; fakeOpenCalls++; return kIOReturnSuccess; }
-static IOReturn fake_dev_close(IOHIDDeviceRef d, IOOptionBits o) { (void)d; (void)o; fakeCloseCalls++; return kIOReturnSuccess; }
+static CFTypeRef fake_dev_get_prop(IOHIDDeviceRef d, CFStringRef key) {
+    if (CFStringCompare(key, CFSTR(kIOHIDProductKey), 0) == kCFCompareEqualTo) {
+        for (int i = 0; i < fakeDeviceCount; i++) {
+            if (d == (IOHIDDeviceRef)fakeDeviceTokens[i]) return fakeDeviceNames[i];
+        }
+    }
+    return NULL;
+}
+static IOReturn fake_dev_open(IOHIDDeviceRef d, IOOptionBits o) {
+    (void)o;
+    fakeOpenCalls++;
+    fakeOpenedDevice = d;
+    return kIOReturnSuccess;
+}
+static IOReturn fake_dev_close(IOHIDDeviceRef d, IOOptionBits o) {
+    (void)d; (void)o;
+    fakeCloseCalls++;
+    atomic_store(&fakeCloseSeq, atomic_fetch_add(&fakeEventSeq, 1) + 1);
+    return kIOReturnSuccess;
+}
 static void fake_dev_sched(IOHIDDeviceRef d, CFRunLoopRef rl, CFStringRef mode) { (void)d; (void)rl; (void)mode; }
 static void fake_dev_unsched(IOHIDDeviceRef d, CFRunLoopRef rl, CFStringRef mode) { (void)d; (void)rl; (void)mode; }
 static void fake_dev_reg_cb(IOHIDDeviceRef d, uint8_t *r, CFIndex l, IOHIDReportCallback cb, void *ctx) {
@@ -51,12 +80,17 @@ static void fake_dev_reg_ts_cb(IOHIDDeviceRef d, uint8_t *r, CFIndex l, IOHIDRep
     (void)d; (void)r; (void)l; (void)cb; (void)ctx;
 }
 static IOReturn fake_dev_set_report(IOHIDDeviceRef d, IOHIDReportType t, CFIndex id, const uint8_t *r, CFIndex l) {
-    (void)d; (void)t; (void)id; (void)r; (void)l; return kIOReturnSuccess;
+    (void)d; (void)t; (void)r; (void)l;
+    if (id == 0x10) {
+        atomic_store(&fakeNeutralRumbleSeq, atomic_fetch_add(&fakeEventSeq, 1) + 1);
+    }
+    return kIOReturnSuccess;
 }
 
 #define IOHIDManagerCreate fake_mgr_create
 #define IOHIDManagerSetDeviceMatching fake_mgr_match
 #define IOHIDManagerCopyDevices fake_mgr_copy
+#define IOHIDDeviceGetProperty fake_dev_get_prop
 #define IOHIDDeviceOpen fake_dev_open
 #define IOHIDDeviceClose fake_dev_close
 #define IOHIDDeviceScheduleWithRunLoop fake_dev_sched
@@ -71,6 +105,7 @@ static IOReturn fake_dev_set_report(IOHIDDeviceRef d, IOHIDReportType t, CFIndex
 #undef IOHIDManagerCreate
 #undef IOHIDManagerSetDeviceMatching
 #undef IOHIDManagerCopyDevices
+#undef IOHIDDeviceGetProperty
 #undef IOHIDDeviceOpen
 #undef IOHIDDeviceClose
 #undef IOHIDDeviceScheduleWithRunLoop
@@ -86,8 +121,8 @@ static int btnCalls;
 
 uint64_t runtime_now_ns(void) { return fakeNowNs; }
 int runtime_dsu_motion_active(void) { return 0; }
-int runtime_gyro_enabled(void) { return 0; }
-int runtime_rumble_enabled(void) { return 0; }
+int runtime_gyro_enabled(void) { return fakeGyroEnabled; }
+int runtime_rumble_enabled(void) { return fakeRumbleEnabled; }
 int runtime_gamepad_game_input(void) { return 1; }
 int runtime_save_opened(void) { return 0; }
 int runtime_setting_word(const char *name, char *word, size_t size) { (void)name; (void)word; (void)size; return 0; }
@@ -121,7 +156,11 @@ void runtime_gamepad_switch_buttons(void *controller, uint16_t raw_buttons) {
 @end
 
 int main(void) { @autoreleasepool {
-    fakeDeviceToken = CFSTR("fake-switch-pro-device");
+    fakeDeviceTokens[0] = CFSTR("fake-switch-pro-device-0");
+    fakeDeviceTokens[1] = CFSTR("fake-switch-pro-device-1");
+    fakeDeviceNames[0] = CFSTR("Pro Controller");
+    fakeDeviceNames[1] = CFSTR("Pro Controller");
+    fakeDeviceCount = 1;
 
     /* 1. is_switch_pro_pad matching: Pro Controller / 8BitDo Switch-mode yes; Joy-Con / DualSense no. */
     FakePad *pro1 = [FakePad new];
@@ -138,7 +177,7 @@ int main(void) { @autoreleasepool {
     assert(!is_switch_pro_pad((GCController *)joycon));
     assert(!is_switch_pro_pad((GCController *)ds));
 
-    /* 2. Attach Joy-Con first: must NOT open Switch Pro buttons stream. */
+    /* 2. Attach Joy-Con first (with gyro/rumble off): must NOT open Switch Pro buttons stream. */
     runtime_feedback_attach((GCController *)joycon);
     assert(!hidButtons && !btnPad && !hidDevice);
 
@@ -171,10 +210,9 @@ int main(void) { @autoreleasepool {
     runtime_feedback_detach((GCController *)pro2);
     assert(hidButtons && btnPad == (GCController *)pro1);
 
-    /* 8. Detach pro1 clears button stream and releases device. */
+    /* 8. Detach pro1 clears button stream and synchronously closes device (no pending rumble). */
     runtime_feedback_detach((GCController *)pro1);
     assert(!hidButtons && !btnPad && lastBtnController == NULL && lastBtnRaw == 0);
-    hid_close_now();
     assert(!hidDevice && hidProduct == 0 && fakeCloseCalls == 1);
 
     /* 9. If hidDevice is already open for a right Joy-Con (0x2007) owned by joycon,
@@ -192,25 +230,120 @@ int main(void) { @autoreleasepool {
     imuProfile = &hid_imu_profiles[0]; hidMotion = YES; motionPad = (GCController *)ds;
     hid_buttons_start((GCController *)pro1);
     assert(!hidButtons && !btnPad);
-    hidMotion = NO; motionPad = nil; imuProfile = NULL;
-    hid_close_now();
 
-    puts("PASS: objc feedback hid_open ownership and 0x30 report delivery");
+    /* 11. [R1 #4] Detaching old IMU pad synchronously clears hidDevice & imuProfile so a Pro
+           attaching immediately afterwards is NOT rejected by stale imuProfile state. */
+    runtime_feedback_detach((GCController *)ds);
+    assert(!hidMotion && !motionPad && !hidDevice && imuProfile == NULL && hidProduct == 0);
+    runtime_feedback_attach((GCController *)pro1);
+    assert(hidButtons && btnPad == (GCController *)pro1 && hidDevice != NULL && hidProduct == 0x2009);
+    runtime_feedback_detach((GCController *)pro1);
+    assert(!hidDevice);
+
+    /* 11b. Even if a stale unused hidDevice still carries imuProfile (!hidMotion && !hidRumble && !hidButtons),
+            hid_open closes it synchronously before opening for the new Pro. */
+    assert(hid_open((GCController *)ds, 0x2009) == kIOReturnSuccess);
+    imuProfile = &hid_imu_profiles[0];
+    assert(hid_open((GCController *)pro1, 0x2009) == kIOReturnSuccess);
+    assert(hidDevice != NULL && imuProfile == NULL && hidProduct == 0x2009);
+    hid_close_now();
+    assert(!hidDevice);
+
+    /* 12. [R1 #2] Multi same-model 057e:2009 disambiguation:
+           Two identical 057e:2009 devices cannot be uniquely matched -> refuse arbitrary anyObject! */
+    fakeDeviceCount = 2;
+    fakeDeviceNames[0] = CFSTR("Pro Controller");
+    fakeDeviceNames[1] = CFSTR("Pro Controller");
+    int opensBefore = fakeOpenCalls;
+    runtime_feedback_attach((GCController *)pro1);
+    assert(!hidButtons && !btnPad && !hidDevice && fakeOpenCalls == opensBefore);
+
+    /* One unknown (NULL) product name alongside a matching name is also ambiguous -> refused. */
+    fakeDeviceNames[0] = NULL;
+    fakeDeviceNames[1] = CFSTR("Pro Controller");
+    runtime_feedback_attach((GCController *)pro1);
+    assert(!hidButtons && !btnPad && !hidDevice && fakeOpenCalls == opensBefore);
+
+    /* Distinct product names with unique match -> opens the exact matching physical device! */
+    fakeDeviceNames[0] = CFSTR("8BitDo Pro 2");
+    fakeDeviceNames[1] = CFSTR("Pro Controller");
+    runtime_feedback_attach((GCController *)pro1);
+    assert(hidButtons && btnPad == (GCController *)pro1 && hidDevice == (IOHIDDeviceRef)fakeDeviceTokens[1]);
+    runtime_feedback_detach((GCController *)pro1);
+    assert(!hidDevice);
+    fakeDeviceCount = 1;
+    fakeDeviceNames[0] = CFSTR("Pro Controller");
+
+    /* 13. [R1 #3] Non-FEEDBACK_KEEP_FIRST takeover: Joy-Con attaching after Switch Pro releases
+           Pro's hidButtons/btnPad so Joy-Con acquires HID motion and HID rumble without rejection. */
+    assert(FEEDBACK_KEEP_FIRST == 0);
+    fakeGyroEnabled = 1; fakeRumbleEnabled = 0;
+    runtime_feedback_attach((GCController *)pro1);
+    assert(hidButtons && btnPad == (GCController *)pro1 && hidProduct == 0x2009);
+    runtime_feedback_attach((GCController *)joycon);
+    assert(!hidButtons && !btnPad && lastBtnController == NULL);
+    assert(hidMotion && motionPad == (GCController *)joycon && hidProduct == 0x2007);
+    runtime_feedback_detach((GCController *)joycon);
+    assert(!hidMotion && !hidDevice);
+
+    /* Joy-Con rumble takeover after Switch Pro also releases Pro's hidButtons. */
+    fakeGyroEnabled = 0; fakeRumbleEnabled = 1;
+    runtime_feedback_attach((GCController *)pro1);
+    assert(hidButtons && btnPad == (GCController *)pro1 && hidProduct == 0x2009);
+    runtime_feedback_attach((GCController *)joycon);
+    assert(!hidButtons && !btnPad && lastBtnController == NULL);
+    assert(hidRumble && hidRumblePad == (GCController *)joycon && hidProduct == 0x2007);
+    runtime_feedback_detach((GCController *)joycon);
+    /* Drain deferred neutral-rumble close before next test. */
+    dispatch_sync(rumbleQueue, ^{});
+    dispatch_sync(hid_out_queue(), ^{});
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    assert(!hidRumble && !hidDevice && !hidRumblePending);
+
+    /* 14. [R1 #4] Neutral rumble flush semantics preserved when hid_rumble_stop closes device:
+           device stays open while neutral 0x10 report flushes on rumbleQueue -> hidOut, then closes AFTER. */
+    fakeGyroEnabled = 0; fakeRumbleEnabled = 1;
+    atomic_store(&fakeEventSeq, 0);
+    atomic_store(&fakeNeutralRumbleSeq, 0);
+    atomic_store(&fakeCloseSeq, 0);
+    assert(hid_rumble_start((GCController *)pro1));
+    assert(hidRumble && hidDevice != NULL && !hidRumblePending);
+    hid_rumble_stop();
+    /* Immediately after stop: close MUST still be deferred pending neutral rumble flush! */
+    assert(!hidRumble && hidRumblePending && hidDevice != NULL);
+    dispatch_sync(rumbleQueue, ^{});
+    dispatch_sync(hid_out_queue(), ^{});
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    assert(!hidDevice && !hidRumblePending);
+    int neutralSeq = atomic_load(&fakeNeutralRumbleSeq);
+    int closeSeq = atomic_load(&fakeCloseSeq);
+    assert(neutralSeq > 0 && closeSeq > neutralSeq);
+
+    puts("PASS: objc feedback ownership, multi-2009 disambiguation, Joy-Con takeover, IMU sync close, and neutral rumble flush");
     return 0;
 } }
 '''
 
 OBJC_GAMEPAD_LINK_PROBE = r'''
 /* Verify gamepad_feedback.o (weak stub) + gamepad.o (strong runtime_gamepad_switch_buttons) link cleanly
-   and run real gamepad_core.h + gamepad.m face_by_position / state machine end-to-end. */
+   and run real gamepad_core.h + gamepad.m face_by_position, 250ms stale button expiry, and focus reset end-to-end. */
 #import <Foundation/Foundation.h>
 #import <GameController/GameController.h>
+#import <objc/runtime.h>
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 static uint64_t fakeNowNs = 1000000000ULL;
 uint64_t runtime_now_ns(void) { return fakeNowNs; }
+
+static NSArray<GCController *> *fakeControllers;
+@interface GCController (TestStub)
++ (NSArray<GCController *> *)test_controllers;
+@end
+@implementation GCController (TestStub)
++ (NSArray<GCController *> *)test_controllers { return fakeControllers ?: @[]; }
+@end
 
 #include "gamepad.m"
 
@@ -247,6 +380,10 @@ int main(void) { @autoreleasepool {
 
     GCController *pad = [GCController controllerWithExtendedGamepad];
     assert(pad && pad.extendedGamepad);
+    fakeControllers = @[pad];
+    method_exchangeImplementations(
+        class_getClassMethod(GCController.class, @selector(controllers)),
+        class_getClassMethod(GCController.class, @selector(test_controllers)));
 
     /* Verify face_by_position on gamepad.m switches mapping when controllerType changes. */
     atomic_store(&controllerType, GAMEPAD_TYPE_SWITCH);
@@ -254,7 +391,7 @@ int main(void) { @autoreleasepool {
     atomic_store(&controllerType, GAMEPAD_TYPE_XBOX);
     assert(face_by_position(pad) == 1);
 
-    /* Idle 500 ms then first press: no false fallback. */
+    /* 1. Idle 500 ms then first press: no false fallback. */
     atomic_store(&controllerType, GAMEPAD_TYPE_SWITCH);
     for (int i = 0; i < 35; i++) {
         fakeNowNs += 16000000ULL;
@@ -262,24 +399,95 @@ int main(void) { @autoreleasepool {
     }
     fakeNowNs += 16000000ULL;
     runtime_gamepad_switch_buttons((__bridge void *)pad, SWITCH_BTN_A);
-    uint64_t out = 0;
-    assert(!switch_buttons_get(&rawButtons, 0, face_by_position(pad), fakeNowNs, &out));
-    assert(!rawButtons.active);
+    assert(!rawButtons.active && rawButtons.zeroSince == fakeNowNs);
 
-    /* Sustained 400 ms press with steady live reports while native is zero -> engages! */
-    for (int i = 0; i < 4; i++) {
+    /* 2. [R1 #5] Focus loss & unfocused HID reports must reset zeroSince and never accrue 400 ms timer. */
+    runtime_gamepad_focus(0);
+    assert(rawButtons.zeroSince == 0);
+    for (int i = 0; i < 20; i++) {
+        fakeNowNs += 16000000ULL;
+        runtime_gamepad_switch_buttons((__bridge void *)pad, 0);
+        assert(rawButtons.zeroSince == 0 && !rawButtons.active);
+    }
+    for (int i = 0; i < 20; i++) {
+        fakeNowNs += 16000000ULL;
+        runtime_gamepad_switch_buttons((__bridge void *)pad, SWITCH_BTN_A);
+        assert(rawButtons.zeroSince == 0 && !rawButtons.active);
+    }
+    RuntimeGamepadState read = {0};
+    runtime_gamepad_read(&read);
+    assert(read.buttons == 0);
+    /* Return to foreground: first press starts fresh 400 ms timer, no instant trigger! */
+    fakeNowNs += 16000000ULL;
+    runtime_gamepad_focus(1);
+    fakeNowNs += 16000000ULL;
+    runtime_gamepad_switch_buttons((__bridge void *)pad, SWITCH_BTN_B);
+    assert(!rawButtons.active && rawButtons.zeroSince == fakeNowNs);
+    /* Release cleanly before next test */
+    fakeNowNs += 16000000ULL;
+    runtime_gamepad_switch_buttons((__bridge void *)pad, 0);
+    assert(!rawButtons.active && rawButtons.zeroSince == 0);
+
+    /* 3. Sustained 400 ms press engages fallback in real refresh_gamepads -> runtime_gamepad_read. */
+    hidPad.present = 1;
+    hidPad.buttons = 1ULL << 6;   /* native L button from another source */
+    hidPad.lx = 20000;
+    for (int i = 0; i <= 4; i++) {
         fakeNowNs += 100000000ULL;
         runtime_gamepad_switch_buttons((__bridge void *)pad, SWITCH_BTN_A);
-        if (i < 3) {
-            assert(!switch_buttons_get(&rawButtons, 0, face_by_position(pad), fakeNowNs, &out));
-            assert(!rawButtons.active);
-        }
+        if (i < 4) assert(!rawButtons.active);
     }
-    assert(switch_buttons_get(&rawButtons, 0, face_by_position(pad), fakeNowNs, &out));
-    assert(rawButtons.active && out == (1ULL << 1));   /* Switch label mode: A -> EAST (Switch A) */
+    assert(rawButtons.active);
+    uint64_t mappedA = controller_map_apply(controllerMap, 1ULL << 1);   /* Switch label A -> EAST (1) -> Switch A */
+    uint64_t mappedL = controller_map_apply(controllerMap, 1ULL << 6);
+    runtime_gamepad_read(&read);
+    assert(read.buttons == (mappedA | mappedL) && read.lx == 20000);
+    RuntimeGamepadState textRead = {0};
+    runtime_gamepad_text_read(&textRead);
+    assert(textRead.buttons == ((1ULL << 1) | (1ULL << 6)) && textRead.lx == 20000);
 
-    /* Flip controller type to Xbox (face_by_position == 1): same raw A now maps to SOUTH (Switch B),
-       identical to native GameController path! */
+    /* 4. [R1 #1] Stale >250 ms without new HID reports clears stuck HID button while preserving native button & stick! */
+    fakeNowNs += 250000000ULL;   /* exactly 250 ms: still fresh */
+    runtime_gamepad_read(&read);
+    assert(read.buttons == (mappedA | mappedL) && read.lx == 20000);
+
+    fakeNowNs += 1000000ULL;     /* 251 ms: stale! HID A must drop, native L & stick stay */
+    runtime_gamepad_read(&read);
+    assert(read.buttons == mappedL && read.lx == 20000);
+    runtime_gamepad_text_read(&textRead);
+    assert(textRead.buttons == (1ULL << 6) && textRead.lx == 20000);
+
+    /* Also verify pressedEdges does not leak an expired HID press if read only happens after >250 ms. */
+    hidPad.present = 0; hidPad.buttons = 0; hidPad.lx = 0;
+    for (int i = 0; i <= 4; i++) {
+        fakeNowNs += 100000000ULL;
+        runtime_gamepad_switch_buttons((__bridge void *)pad, SWITCH_BTN_X);
+    }
+    assert(rawButtons.active);
+    /* Do NOT call runtime_gamepad_read while fresh; jump straight to 300 ms stale. */
+    fakeNowNs += 300000000ULL;
+    runtime_gamepad_read(&read);
+    assert(read.buttons == 0);
+
+    /* Also verify textCapture == 2 (waiting for release) unblocks once HID buttons expire >250 ms. */
+    for (int i = 0; i <= 4; i++) {
+        fakeNowNs += 100000000ULL;
+        runtime_gamepad_switch_buttons((__bridge void *)pad, SWITCH_BTN_A);
+    }
+    assert(rawButtons.active);
+    runtime_gamepad_text_capture(1);
+    runtime_gamepad_text_capture(0);
+    assert(atomic_load(&textCapture) == 2);
+    fakeNowNs += 260000000ULL;
+    runtime_gamepad_read(&read);
+    assert(atomic_load(&textCapture) == 0 && read.buttons == 0);
+
+    /* 5. Flip controller type to Xbox (face_by_position == 1): same raw A now maps to SOUTH (Switch B). */
+    for (int i = 0; i <= 4; i++) {
+        fakeNowNs += 100000000ULL;
+        runtime_gamepad_switch_buttons((__bridge void *)pad, SWITCH_BTN_A);
+    }
+    uint64_t out = 0;
     atomic_store(&controllerType, GAMEPAD_TYPE_XBOX);
     assert(switch_buttons_get(&rawButtons, 0, face_by_position(pad), fakeNowNs, &out));
     assert(out == (1ULL << 0));
@@ -292,7 +500,104 @@ int main(void) { @autoreleasepool {
     gamepad_forget_raw(pad);
     assert(!rawButtonsController && !rawButtons.valid && !rawButtons.active);
 
-    puts("PASS: objc gamepad.m + gamepad_core.h switch button fallback and face_by_position");
+    puts("PASS: objc gamepad.m + gamepad_core.h fallback, 250ms expiry, focus reset, and face_by_position");
+    return 0;
+} }
+'''
+
+OBJC_DUAL_SLOT_PROBE = r'''
+/* Real dual-slot (GAME_ODYSSEY) gamepad.m probe verifying >250ms HID button expiry across
+   shared 1P and split 2P samples/mappings without affecting native buttons, sticks, or the other seat. */
+#import <Foundation/Foundation.h>
+#import <GameController/GameController.h>
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static uint64_t fakeNowNs = 1000000000ULL;
+uint64_t runtime_now_ns(void) { return fakeNowNs; }
+
+#include "gamepad.m"
+
+_Noreturn void runtime_fail(const char *message) { fprintf(stderr, "%s\n", message); abort(); }
+void runtime_feedback_attach(GCController *c) { (void)c; }
+void runtime_feedback_detach(GCController *c) { (void)c; }
+void runtime_feedback_quiet(void) {}
+void runtime_feedback_motion_source_changed(void) {}
+void runtime_motion_feed(const double a[3], const double g[3], uint64_t t) { (void)a; (void)g; (void)t; }
+void runtime_motion_feed_mouse(const double a[3], const double g[3], uint64_t t) { (void)a; (void)g; (void)t; }
+void runtime_motion_mouse(int on) { (void)on; }
+void runtime_motion_live(int on) { (void)on; }
+void runtime_motion_deadzone_default(double v) { (void)v; }
+int runtime_motion_axes(const char *axes) { (void)axes; return 0; }
+int runtime_gyro_enabled(void) { return 0; }
+uint64_t runtime_keyboard_buttons(void) { return 0; }
+void runtime_input_mouse(int button, int down) { (void)button; (void)down; }
+
+int main(void) { @autoreleasepool {
+    unsetenv("TOTK_CONTROLS");
+    unsetenv("TOTK_FACE_BUTTONS");
+    controller_map_default(controllerMap, controllerModes);
+    atomic_store(&controllerType, GAMEPAD_TYPE_SWITCH);
+
+    GCController *pad1 = [GCController controllerWithExtendedGamepad];
+    GCController *pad2 = [GCController controllerWithExtendedGamepad];
+    assert(pad1 && pad2);
+    attach_gamepad(pad1);
+    attach_gamepad(pad2);
+
+    uint64_t mappedA = controller_map_apply(controllerMap, 1ULL << 1);   /* Switch A -> EAST(1) */
+    uint64_t mappedL = controller_map_apply(controllerMap, 1ULL << 6);
+
+    /* 1. Shared 1P mode (twoPlayers == 0): activate HID A on pad1 alongside a native HID pad button + stick. */
+    hidPad.present = 1;
+    hidPad.buttons = 1ULL << 6;
+    hidPad.lx = 18000;
+    for (int i = 0; i <= 4; i++) {
+        fakeNowNs += 100000000ULL;
+        runtime_gamepad_switch_buttons((__bridge void *)pad1, SWITCH_BTN_A);
+    }
+    assert(rawButtons.active);
+    RuntimeGamepadState out0 = {0}, textOut = {0};
+    runtime_gamepad_read_player(0, &out0);
+    assert(out0.buttons == (mappedA | mappedL) && out0.lx == 18000);
+    runtime_gamepad_text_read(&textOut);
+    assert(textOut.buttons == ((1ULL << 1) | (1ULL << 6)));
+
+    /* Advance >250 ms without new HID reports: HID A drops, native L and stick remain! */
+    fakeNowNs += 260000000ULL;
+    runtime_gamepad_read_player(0, &out0);
+    assert(out0.buttons == mappedL && out0.lx == 18000);
+    runtime_gamepad_text_read(&textOut);
+    assert(textOut.buttons == (1ULL << 6));
+
+    /* 2. Split 2P mode (twoPlayers == 1): seat 0 uses HID A, seat 1 has native touch/pad state via samples[1]. */
+    hidPad.present = 0; hidPad.buttons = 0; hidPad.lx = 0;
+    assert(runtime_gamepad_set_players(2) == 2);
+    for (int i = 0; i <= 4; i++) {
+        fakeNowNs += 100000000ULL;
+        runtime_gamepad_switch_buttons((__bridge void *)pad1, SWITCH_BTN_A);
+    }
+    assert(rawButtons.active);
+    /* Inject native button on seat 1 to verify seat 0 expiry never disturbs seat 1. */
+    pthread_mutex_lock(&gamepadLock);
+    samples[1].native.buttons = 1ULL << 7;   /* R */
+    map_buttons(&mappings[1], &samples[1]);
+    pthread_mutex_unlock(&gamepadLock);
+    uint64_t mappedR = controller_map_apply(controllerMap, 1ULL << 7);
+
+    RuntimeGamepadState out1 = {0};
+    runtime_gamepad_read_player(0, &out0);
+    runtime_gamepad_read_player(1, &out1);
+    assert(out0.buttons == mappedA && out1.buttons == mappedR);
+
+    /* Advance >250 ms without new HID reports: seat 0 unsticks to 0 while seat 1 stays intact! */
+    fakeNowNs += 260000000ULL;
+    runtime_gamepad_read_player(0, &out0);
+    runtime_gamepad_read_player(1, &out1);
+    assert(out0.buttons == 0 && out1.buttons == mappedR);
+
+    puts("PASS: objc dual-slot (Odyssey) 1P and 2P 250ms HID button expiry");
     return 0;
 } }
 '''
@@ -373,6 +678,24 @@ class SwitchProHidButtonsTests(unittest.TestCase):
                 capture_output=True, text=True, timeout=120,
             )
             self.assertEqual(gp_build.returncode, 0, gp_build.stdout + gp_build.stderr)
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn('PASS:', run.stdout)
+
+    def test_objc_dual_slot_expiry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'dual_slot_probe.m'
+            exe = Path(tmp) / 'dual_slot_probe'
+            src.write_text(OBJC_DUAL_SLOT_PROBE, encoding='utf-8')
+            build = subprocess.run(
+                ['xcrun', 'clang', '-std=gnu11', '-fobjc-arc', '-Wall', '-Wextra', '-Werror',
+                 '-Wno-deprecated-declarations', '-DGAME_ODYSSEY=1',
+                 f'-I{ODYSSEY / "runtime"}', f'-I{ROOT / "shared/runtime"}',
+                 str(src), '-framework', 'Foundation', '-framework', 'GameController',
+                 '-framework', 'IOKit', '-o', str(exe)],
+                capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn('PASS:', run.stdout)

@@ -2072,9 +2072,10 @@ typedef struct {
     RuntimeGamepadState native;
     int32_t lx, ly, rx, ry;                 /* Switch HID fallback, while its report is fresh */
     uint64_t leftAt, rightAt;
+    uint64_t rawButtons, buttonsAt;
 } PadSample;
 typedef struct {
-    uint64_t physicalPrev, buttons, pressedEdges;
+    uint64_t physicalPrev, buttons, pressedEdges, buttonsAt;
     uint64_t tapUntil[CONTROLLER_BUTTONS];
     int toggleOn[CONTROLLER_BUTTONS], toggleMoved[CONTROLLER_BUTTONS];
 } PadMapping;
@@ -2092,10 +2093,12 @@ static void update_feedback_controllers(void);
 #include "gamepad_game.h"   /* this game's hooks: mouse mode, the stick reach */
 #include "gamepad_core.h"   /* the shared plumbing (shared/runtime) */
 
+static RuntimeGamepadState pad_state(const PadSample *s);
+
 static int settings_chord_held(void) {    /* gamepadLock held */
     uint64_t trigger = settings_trigger();
-    if (!twoPlayers) return settings_trigger_down(shared.native.buttons, trigger);
-    return settings_trigger_down(samples[0].native.buttons, trigger) || settings_trigger_down(samples[1].native.buttons, trigger);
+    if (!twoPlayers) return settings_trigger_down(pad_state(&shared).buttons, trigger);
+    return settings_trigger_down(pad_state(&samples[0]).buttons, trigger) || settings_trigger_down(pad_state(&samples[1]).buttons, trigger);
 }
 
 static void gamepad_mapping_reset(void) {   /* main thread: every seat's taps and toggles */
@@ -2125,6 +2128,7 @@ static void merge_sample(PadSample *out, const PadSample *pad) {
     merge_pad(&out->native, &pad->native);
     if (pad->leftAt) { out->leftAt = pad->leftAt; out->lx = pad->lx; out->ly = pad->ly; }
     if (pad->rightAt) { out->rightAt = pad->rightAt; out->rx = pad->rx; out->ry = pad->ry; }
+    if (pad->buttonsAt) { out->buttonsAt = pad->buttonsAt; out->rawButtons = pad->rawButtons; }
 }
 
 static PadSample combined_sample(const PadSample pads[3]) {
@@ -2138,17 +2142,18 @@ static PadSample sample_controller(GCController *controller) {
     GCExtendedGamepad *pad = controller.extendedGamepad;
     int byPos = face_by_position(controller);
     uint64_t padPhysical = gamepad_buttons(pad, byPos);
-    int btnWasActive = rawButtons.active;
-    uint64_t rawBtnPhysical = 0;
-    if (controller == rawButtonsController &&
-        switch_buttons_get(&rawButtons, padPhysical, byPos, runtime_now_ns(), &rawBtnPhysical)) {
-        padPhysical |= rawBtnPhysical;
-        if (!btnWasActive) fprintf(stderr, "[totk-input] Switch buttons: native button events stopped; using live HID input\n");
-    }
     float lx = pad.leftThumbstick.xAxis.value, ly = pad.leftThumbstick.yAxis.value;
     float rx = pad.rightThumbstick.xAxis.value, ry = pad.rightThumbstick.yAxis.value;
     PadSample s = {.native = {.connected = 1, .buttons = padPhysical,
         .lx = reach_axis(0, lx), .ly = reach_axis(1, ly), .rx = reach_axis(2, rx), .ry = reach_axis(3, ry)}};
+    int btnWasActive = rawButtons.active;
+    uint64_t rawBtnPhysical = 0;
+    if (controller == rawButtonsController &&
+        switch_buttons_get(&rawButtons, padPhysical, byPos, runtime_now_ns(), &rawBtnPhysical)) {
+        s.buttonsAt = rawButtons.at;
+        s.rawButtons = rawBtnPhysical;
+        if (!btnWasActive) fprintf(stderr, "[totk-input] Switch buttons: native button events stopped; using live HID input\n");
+    }
     int wasActive = rawLeft.active;
     if (controller == rawLeftController && switch_left_get(&rawLeft, lx, ly, runtime_now_ns(), &lx, &ly)) {
         s.leftAt = rawLeft.at;   /* the stick's reach first (#2417, gamepad_core.h rawLeftReach) */
@@ -2167,10 +2172,13 @@ static PadSample sample_controller(GCController *controller) {
 static RuntimeGamepadState pad_state(const PadSample *s) {
     RuntimeGamepadState out = s->native;
     uint64_t now = runtime_now_ns();
-    if (s->leftAt && now - s->leftAt <= 250000000ULL) {
+    if (s->buttonsAt && now >= s->buttonsAt && now - s->buttonsAt <= SWITCH_BUTTONS_STALE_NS) {
+        out.buttons |= s->rawButtons;
+    }
+    if (s->leftAt && now >= s->leftAt && now - s->leftAt <= 250000000ULL) {
         out.lx = stronger_axis(out.lx, s->lx); out.ly = stronger_axis(out.ly, s->ly);
     }
-    if (s->rightAt && now - s->rightAt <= 250000000ULL) {
+    if (s->rightAt && now >= s->rightAt && now - s->rightAt <= 250000000ULL) {
         out.rx = stronger_axis(out.rx, s->rx); out.ry = stronger_axis(out.ry, s->ry);
     }
     return out;
@@ -3578,9 +3586,10 @@ typedef struct {
     RuntimeGamepadState native;
     int32_t lx, ly, rx, ry;                 /* Switch HID fallback, while its report is fresh */
     uint64_t leftAt, rightAt;
+    uint64_t rawButtons, buttonsAt;
 } PadSample;
 typedef struct {
-    uint64_t physicalPrev, buttons, pressedEdges;
+    uint64_t physicalPrev, buttons, pressedEdges, buttonsAt;
     uint64_t tapUntil[CONTROLLER_BUTTONS];
     int toggleOn[CONTROLLER_BUTTONS], toggleMoved[CONTROLLER_BUTTONS];
 } PadMapping;
@@ -3606,8 +3615,9 @@ static uint64_t physicalPrev;
 static uint64_t tapUntil[CONTROLLER_BUTTONS];   /* ns, for tap */
 static int toggleOn[CONTROLLER_BUTTONS];        /* for toggle */
 static int toggleMoved[CONTROLLER_BUTTONS];     /* the stick moved since the toggle went on */
-static uint64_t gamepadRawLeftAt, gamepadRawRightAt;
+static uint64_t gamepadRawLeftAt, gamepadRawRightAt, gamepadRawButtonsAt;
 static int32_t gamepadNativeLx, gamepadNativeLy, gamepadNativeRx, gamepadNativeRy;   /* the sticks as GameController reads them */
+static uint64_t gamepadNativeButtons, gamepadNativeTextButtons;   /* buttons without the Switch HID fallback */
 #endif
 static RuntimeGamepadState touchState;
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
@@ -3695,12 +3705,14 @@ static void load_controller_map(void) {
 #include "gamepad_core.h"   /* the shared plumbing (shared/runtime) */
 
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+static RuntimeGamepadState pad_state(const PadSample *s);
 static int settings_chord_held(void) {    /* gamepadLock held */
     uint64_t trigger = settings_trigger();
-    if (!twoPlayers) return settings_trigger_down(shared.native.buttons, trigger);
-    return settings_trigger_down(samples[0].native.buttons, trigger) || settings_trigger_down(samples[1].native.buttons, trigger);
+    if (!twoPlayers) return settings_trigger_down(pad_state(&shared).buttons, trigger);
+    return settings_trigger_down(pad_state(&samples[0]).buttons, trigger) || settings_trigger_down(pad_state(&samples[1]).buttons, trigger);
 #else
-static int settings_chord_held(void) { return settings_trigger_down(textPad.buttons, settings_trigger()); }   /* gamepadLock */
+static RuntimeGamepadState text_state_locked(void);
+static int settings_chord_held(void) { return settings_trigger_down(text_state_locked().buttons, settings_trigger()); }   /* gamepadLock */
 
 static void gamepad_mapping_reset(void) {   /* main thread */
     physicalPrev = 0;
@@ -4520,6 +4532,7 @@ static void merge_sample(PadSample *out, const PadSample *pad) {
     merge_pad(&out->native, &pad->native);
     if (pad->leftAt) { out->leftAt = pad->leftAt; out->lx = pad->lx; out->ly = pad->ly; }
     if (pad->rightAt) { out->rightAt = pad->rightAt; out->rx = pad->rx; out->ry = pad->ry; }
+    if (pad->buttonsAt) { out->buttonsAt = pad->buttonsAt; out->rawButtons = pad->rawButtons; }
 }
 
 static PadSample combined_sample(const PadSample pads[3]) {
@@ -4533,17 +4546,18 @@ static PadSample sample_controller(GCController *controller) {
     GCExtendedGamepad *pad = controller.extendedGamepad;
     int byPos = face_by_position(controller);
     uint64_t padPhysical = gamepad_buttons(pad, byPos);
-    int btnWasActive = rawButtons.active;
-    uint64_t rawBtnPhysical = 0;
-    if (controller == rawButtonsController &&
-        switch_buttons_get(&rawButtons, padPhysical, byPos, runtime_now_ns(), &rawBtnPhysical)) {
-        padPhysical |= rawBtnPhysical;
-        if (!btnWasActive) fprintf(stderr, "[totk-input] Switch buttons: native button events stopped; using live HID input\n");
-    }
     float lx = pad.leftThumbstick.xAxis.value, ly = pad.leftThumbstick.yAxis.value;
     float rx = pad.rightThumbstick.xAxis.value, ry = pad.rightThumbstick.yAxis.value;
     PadSample s = {.native = {.connected = 1, .buttons = padPhysical,
         .lx = reach_axis(0, lx), .ly = reach_axis(1, ly), .rx = reach_axis(2, rx), .ry = reach_axis(3, ry)}};
+    int btnWasActive = rawButtons.active;
+    uint64_t rawBtnPhysical = 0;
+    if (controller == rawButtonsController &&
+        switch_buttons_get(&rawButtons, padPhysical, byPos, runtime_now_ns(), &rawBtnPhysical)) {
+        s.buttonsAt = rawButtons.at;
+        s.rawButtons = rawBtnPhysical;
+        if (!btnWasActive) fprintf(stderr, "[totk-input] Switch buttons: native button events stopped; using live HID input\n");
+    }
     int wasActive = rawLeft.active;
     if (controller == rawLeftController && switch_left_get(&rawLeft, lx, ly, runtime_now_ns(), &lx, &ly)) {
         s.leftAt = rawLeft.at;   /* the stick's reach first (#2417, gamepad_core.h rawLeftReach) */
@@ -4560,6 +4574,7 @@ static void refresh_gamepads(void) {
 #if TARGET_OS_OSX
     /* The raw HID fallback must obey the same focus policy as GameController. Do not latch background presses. */
     if (!atomic_load(&gamepadFocused) && !runtime_gamepad_background_enabled()) {
+        switch_buttons_reset(&rawButtons);
         uint64_t trace = gamepad_game_trace_row();
         if (trace) fprintf(stderr, GAMEPAD_TRACE_TAG " %llu t=%llu refresh blocked: focused=0 background=0\n",
                            (unsigned long long)trace, (unsigned long long)runtime_now_ns());
@@ -4572,8 +4587,9 @@ static void refresh_gamepads(void) {
 #if TARGET_OS_OSX
     if (phonePads[0].connected) gamepad_game_dsu_input(phonePads[0].buttons || next.lx || next.ly || next.rx || next.ry);
 #endif
+    uint64_t nativePhysical = physical, baseButtons = next.buttons;
     int32_t nativeLx = 0, nativeLy = 0, nativeRx = 0, nativeRy = 0;
-    uint64_t rawAt = 0, rawRightAt = 0;
+    uint64_t rawAt = 0, rawRightAt = 0, rawButtonsAt = 0;
     int capture = captureDown;
 #ifdef GAMEPAD_GAME_TOUCHPAD
     GamepadTouchpad touchpad = {0};
@@ -4582,12 +4598,14 @@ static void refresh_gamepads(void) {
         GCExtendedGamepad *pad = controller.extendedGamepad;
         if (!pad) continue;
         int byPos = face_by_position(controller);
-        uint64_t padPhysical = gamepad_buttons(pad, byPos);
+        uint64_t nativePadPhysical = gamepad_buttons(pad, byPos);
+        uint64_t padPhysical = nativePadPhysical;
         int btnWasActive = rawButtons.active;
         uint64_t rawBtnPhysical = 0;
         if (controller == rawButtonsController &&
             switch_buttons_get(&rawButtons, padPhysical, byPos, runtime_now_ns(), &rawBtnPhysical)) {
             padPhysical |= rawBtnPhysical;
+            rawButtonsAt = rawButtons.at;
             if (!btnWasActive) fprintf(stderr, "[totk-input] Switch buttons: native button events stopped; using live HID input\n");
         }
         float lx = pad.leftThumbstick.xAxis.value, ly = pad.leftThumbstick.yAxis.value;
@@ -4599,6 +4617,7 @@ static void refresh_gamepads(void) {
 #endif
         next.connected = 1;
         physical |= padPhysical;
+        nativePhysical |= nativePadPhysical;
         if (!capture && pad.buttons[GCInputButtonShare].isPressed) capture = 1;   /* the capture button (see runtime_capture_set_hook) */
         nativeLx = stronger_axis(nativeLx, stick_axis(lx));
         nativeLy = stronger_axis(nativeLy, stick_axis(ly));
@@ -4634,7 +4653,10 @@ static void refresh_gamepads(void) {
 static RuntimeGamepadState pad_state(const PadSample *s) {
     RuntimeGamepadState out = s->native;
     uint64_t now = runtime_now_ns();
-    if (s->leftAt && now - s->leftAt <= 250000000ULL) {
+    if (s->buttonsAt && now >= s->buttonsAt && now - s->buttonsAt <= SWITCH_BUTTONS_STALE_NS) {
+        out.buttons |= s->rawButtons;
+    }
+    if (s->leftAt && now >= s->leftAt && now - s->leftAt <= 250000000ULL) {
         out.lx = stronger_axis(out.lx, s->lx); out.ly = stronger_axis(out.ly, s->ly);
 #else
 #if TARGET_OS_OSX && defined(MNG_SWITCH2_PRO)
@@ -4644,6 +4666,7 @@ static RuntimeGamepadState pad_state(const PadSample *s) {
     if (switch2_pro_read(&pro)) {
         next.connected = 1;
         physical |= pro.buttons;
+        nativePhysical |= pro.buttons;
         capture |= pro.capture;
         next.lx = stronger_axis(next.lx, pro.axes[0]);
         next.ly = stronger_axis(next.ly, pro.axes[1]);
@@ -4664,6 +4687,7 @@ static RuntimeGamepadState pad_state(const PadSample *s) {
         gamepad_game_hid_input(hidPad.buttons, axes);
         next.connected = 1;
         physical |= hidPad.buttons;
+        nativePhysical |= hidPad.buttons;
         next.lx = stronger_axis(next.lx, hidPad.lx);
         next.ly = stronger_axis(next.ly, hidPad.ly);
         next.rx = stronger_axis(next.rx, hidPad.rx);
@@ -4671,7 +4695,7 @@ static RuntimeGamepadState pad_state(const PadSample *s) {
 #endif
     }
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
-    if (s->rightAt && now - s->rightAt <= 250000000ULL) {
+    if (s->rightAt && now >= s->rightAt && now - s->rightAt <= 250000000ULL) {
         out.rx = stronger_axis(out.rx, s->rx); out.ry = stronger_axis(out.ry, s->ry);
     }
     return out;
@@ -4686,7 +4710,7 @@ static void map_buttons(PadMapping *map, const PadSample *source) {
 #if TARGET_OS_OSX
     /* A DSU server's pad (dsu_client.h): its buttons (the physical order, controller_map.h) and sticks join the controllers'. */
     if (dsuInput.connected && dsuAt && runtime_now_ns() - dsuAt < 500000000ull) {
-        next.connected = 1; physical |= dsuInput.buttons & CONTROLLER_OWN_BUTTONS;   /* never the mouse's buttons (games/acnh) */
+        next.connected = 1; physical |= dsuInput.buttons & CONTROLLER_OWN_BUTTONS; nativePhysical |= dsuInput.buttons & CONTROLLER_OWN_BUTTONS;   /* never the mouse's buttons (games/acnh) */
         float axes[4];
         for (int i = 0; i < 4; i++) axes[i] = (dsuInput.axes[i] - 128) / (dsuInput.axes[i] >= 128 ? 127.f : 128.f);
         next.lx = stronger_axis(next.lx, stick_axis(axes[0])); next.ly = stronger_axis(next.ly, stick_axis(axes[1]));
@@ -4890,6 +4914,7 @@ static void map_buttons(PadMapping *map, const PadSample *source) {
     uint64_t buttons = controller_map_apply(controllerMap, held) | synthetic;
     map->pressedEdges |= buttons & ~map->buttons;
     map->buttons = buttons;
+    map->buttonsAt = (source->buttonsAt && now >= source->buttonsAt && now - source->buttonsAt <= SWITCH_BUTTONS_STALE_NS) ? source->buttonsAt : 0;
 }
 
 static int free_seat(void) {
@@ -4933,7 +4958,7 @@ static void refresh_gamepads(void) {
     if (capture && !captureSeen && captureHook) captureHook();
     captureSeen = capture;
     uint64_t now = runtime_now_ns();
-    int shotButton = atomic_load(&screenshotButton), shotHeld = !atomic_load(&textCapture) && shotButton >= 0 && (combined.native.buttons >> shotButton & 1), shotFire = 0;
+    int shotButton = atomic_load(&screenshotButton), shotHeld = !atomic_load(&textCapture) && shotButton >= 0 && (pad_state(&combined).buttons >> shotButton & 1), shotFire = 0;
 #else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
     next.buttons |= controller_map_apply(controllerMap, held) | synthetic;
@@ -4948,6 +4973,7 @@ static void refresh_gamepads(void) {
     uint64_t buttons = controller_map_apply(controllerMap, held) | synthetic;
     map->pressedEdges |= buttons & ~map->buttons;
     map->buttons = buttons;
+    map->buttonsAt = (source->buttonsAt && now >= source->buttonsAt && now - source->buttonsAt <= SWITCH_BUTTONS_STALE_NS) ? source->buttonsAt : 0;
 }
 
 static int free_seat(void) {
@@ -4991,9 +5017,28 @@ static void refresh_gamepads(void) {
     if (capture && !captureSeen && captureHook) captureHook();
     captureSeen = capture;
     uint64_t now = runtime_now_ns();
-    int shotButton = atomic_load(&screenshotButton), shotHeld = !atomic_load(&textCapture) && shotButton >= 0 && (combined.native.buttons >> shotButton & 1), shotFire = 0;
+    int shotButton = atomic_load(&screenshotButton), shotHeld = !atomic_load(&textCapture) && shotButton >= 0 && (pad_state(&combined).buttons >> shotButton & 1), shotFire = 0;
 #else
     next.buttons |= controller_map_apply(controllerMap, held) | synthetic;
+    uint64_t nativeButtons = next.buttons;
+    if (rawButtonsAt) {
+        uint64_t nativeSuppressed = atomic_load(&settingsButton) >= 0 ? trigger : 0;
+        uint64_t nativeSynthetic = 0;
+        for (int i = 0; i < CONTROLLER_BUTTONS; i++) {
+            uint64_t bit = 1ULL << i;
+            int kind = controller_mode_kind(controllerModes[i]);
+            if (kind == CONTROLLER_AIM && (nativePhysical & bit)) {
+                uint64_t fire = 1ULL << controller_mode_fire(controllerModes[i]);
+                nativeSuppressed |= fire;
+                if (!(nativePhysical & fire)) nativeSynthetic |= controllerMap[i];
+            }
+            int active = kind == CONTROLLER_TAP ? now < tapUntil[i] : kind == CONTROLLER_TOGGLE ? toggleOn[i] : 0;
+            if (active) nativeSynthetic |= controllerMap[i];
+        }
+        uint64_t nativeHeld = nativePhysical & ~nativeSuppressed;
+        for (int i = 0; i < CONTROLLER_BUTTONS; i++) if (controllerModes[i] != CONTROLLER_HOLD) nativeHeld &= ~(1ULL << i);
+        nativeButtons = baseButtons | controller_map_apply(controllerMap, nativeHeld) | nativeSynthetic;
+    }
 #endif
 #endif
 #endif
@@ -5001,9 +5046,9 @@ static void refresh_gamepads(void) {
 #endif
     pthread_mutex_lock(&gamepadLock);
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
-    const RuntimeGamepadState *was = &shared.native, *is = &combined.native;
-    int changed = is->buttons != was->buttons || is->lx != was->lx || is->ly != was->ly || is->rx != was->rx || is->ry != was->ry;
-    textEdges |= (combined.native.buttons & 0x1ffffu) & ~shared.native.buttons;
+    RuntimeGamepadState was = pad_state(&shared), is = pad_state(&combined);
+    int changed = is.buttons != was.buttons || is.lx != was.lx || is.ly != was.ly || is.rx != was.rx || is.ry != was.ry;
+    textEdges |= (is.buttons & 0x1ffffu) & ~was.buttons;
     shared = combined;
     memcpy(samples, next, sizeof samples);
     int chord = settingsShortcutEnabled && settings_chord_held();
@@ -5065,9 +5110,9 @@ static void refresh_gamepads(void) {
     gamepadState = next;
 #else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
-    const RuntimeGamepadState *was = &shared.native, *is = &combined.native;
-    int changed = is->buttons != was->buttons || is->lx != was->lx || is->ly != was->ly || is->rx != was->rx || is->ry != was->ry;
-    textEdges |= (combined.native.buttons & 0x1ffffu) & ~shared.native.buttons;
+    RuntimeGamepadState was = pad_state(&shared), is = pad_state(&combined);
+    int changed = is.buttons != was.buttons || is.lx != was.lx || is.ly != was.ly || is.rx != was.rx || is.ry != was.ry;
+    textEdges |= (is.buttons & 0x1ffffu) & ~was.buttons;
     shared = combined;
     memcpy(samples, next, sizeof samples);
     int chord = settingsShortcutEnabled && settings_chord_held();
@@ -5116,8 +5161,9 @@ static void refresh_gamepads(void) {
     int changed = next.buttons != gamepadState.buttons || next.lx != gamepadState.lx || next.ly != gamepadState.ly ||
                   next.rx != gamepadState.rx || next.ry != gamepadState.ry;
     gamepadState = next;
-    gamepadRawLeftAt = rawAt; gamepadRawRightAt = rawRightAt;
+    gamepadRawLeftAt = rawAt; gamepadRawRightAt = rawRightAt; gamepadRawButtonsAt = rawButtonsAt;
     gamepadNativeLx = nativeLx; gamepadNativeLy = nativeLy; gamepadNativeRx = nativeRx; gamepadNativeRy = nativeRy;
+    gamepadNativeButtons = nativeButtons; gamepadNativeTextButtons = nativePhysical & CONTROLLER_OWN_BUTTONS;
 #endif
 #endif
 #endif
@@ -6167,7 +6213,7 @@ static RuntimeGamepadState touchState;
         memset(mappings, 0, sizeof mappings);
         for (int i = 0; i < 1 + split; i++) {
             const PadSample *src = split ? &samples[i] : &shared;
-            mappings[i].physicalPrev = src->native.buttons;   /* held across the change is not a new tap/toggle */
+            mappings[i].physicalPrev = pad_state(src).buttons;   /* held across the change is not a new tap/toggle */
             map_buttons(&mappings[i], src);
         }
         dispatch_async(dispatch_get_main_queue(), ^{ update_feedback_controllers(); });
@@ -6296,7 +6342,7 @@ static RuntimeGamepadState touchState;
         memset(mappings, 0, sizeof mappings);
         for (int i = 0; i < 1 + split; i++) {
             const PadSample *src = split ? &samples[i] : &shared;
-            mappings[i].physicalPrev = src->native.buttons;   /* held across the change is not a new tap/toggle */
+            mappings[i].physicalPrev = pad_state(src).buttons;   /* held across the change is not a new tap/toggle */
             map_buttons(&mappings[i], src);
         }
         dispatch_async(dispatch_get_main_queue(), ^{ update_feedback_controllers(); });
@@ -6332,8 +6378,9 @@ void runtime_gamepad_clear_player(int player) {     /* -1: focus loss or shared 
     }
 #else
     gamepadState = (RuntimeGamepadState){0};
-    gamepadRawLeftAt = 0; gamepadRawRightAt = 0;
-    gamepadNativeLx = gamepadNativeLy = 0;
+    gamepadRawLeftAt = 0; gamepadRawRightAt = 0; gamepadRawButtonsAt = 0;
+    gamepadNativeLx = gamepadNativeLy = gamepadNativeRx = gamepadNativeRy = 0;
+    gamepadNativeButtons = gamepadNativeTextButtons = 0;
     pressedEdges = 0; textEdges = 0; textPad = (RuntimeGamepadState){0};
     settingsShortcutDown = settingsShortcutPending = 0;
     captureDown = captureSeen = 0;   /* a button held at focus loss must not shoot on the way back */
@@ -6590,7 +6637,16 @@ void runtime_gamepad_text_read(RuntimeGamepadState *out) {
 }
 void runtime_gamepad_read_player(int player, RuntimeGamepadState *out) {
     pthread_mutex_lock(&gamepadLock);
-    *out = pad_state(twoPlayers ? &samples[player] : &shared);
+    const PadSample *src = twoPlayers ? &samples[player] : &shared;
+    *out = pad_state(src);
+    if (mappings[player].buttonsAt) {
+        uint64_t now = runtime_now_ns();
+        if (now < mappings[player].buttonsAt || now - mappings[player].buttonsAt > SWITCH_BUTTONS_STALE_NS) {
+            uint64_t prevButtons = mappings[player].buttons;
+            map_buttons(&mappings[player], src);
+            mappings[player].pressedEdges &= ~(prevButtons & ~mappings[player].buttons);
+        }
+    }
     out->buttons = mappings[player].buttons | mappings[player].pressedEdges;
     mappings[player].pressedEdges = 0;
     if (player == 0) {
@@ -6817,10 +6873,14 @@ static RuntimeGamepadState text_state_locked(void) {
     state.buttons &= 0x1ffffu;
 #else
     RuntimeGamepadState state = textPad;
-    if (gamepadRawLeftAt && runtime_now_ns() - gamepadRawLeftAt > 250000000ULL) {
+    uint64_t now = runtime_now_ns();
+    if (gamepadRawButtonsAt && (now < gamepadRawButtonsAt || now - gamepadRawButtonsAt > SWITCH_BUTTONS_STALE_NS)) {
+        state.buttons = gamepadNativeTextButtons;
+    }
+    if (gamepadRawLeftAt && (now < gamepadRawLeftAt || now - gamepadRawLeftAt > 250000000ULL)) {
         state.lx = gamepadNativeLx; state.ly = gamepadNativeLy;
     }
-    if (gamepadRawRightAt && runtime_now_ns() - gamepadRawRightAt > 250000000ULL) {   /* the right stick's HID fallback too (after PR #844) */
+    if (gamepadRawRightAt && (now < gamepadRawRightAt || now - gamepadRawRightAt > 250000000ULL)) {   /* the right stick's HID fallback too (after PR #844) */
         state.rx = gamepadNativeRx; state.ry = gamepadNativeRy;
     }
 #endif
@@ -6846,7 +6906,16 @@ void runtime_gamepad_read(RuntimeGamepadState *out) {
 #endif
     pthread_mutex_lock(&gamepadLock);
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
-    *out = pad_state(twoPlayers ? &samples[player] : &shared);
+    const PadSample *src = twoPlayers ? &samples[player] : &shared;
+    *out = pad_state(src);
+    if (mappings[player].buttonsAt) {
+        uint64_t now = runtime_now_ns();
+        if (now < mappings[player].buttonsAt || now - mappings[player].buttonsAt > SWITCH_BUTTONS_STALE_NS) {
+            uint64_t prevButtons = mappings[player].buttons;
+            map_buttons(&mappings[player], src);
+            mappings[player].pressedEdges &= ~(prevButtons & ~mappings[player].buttons);
+        }
+    }
     out->buttons = mappings[player].buttons | mappings[player].pressedEdges;
     mappings[player].pressedEdges = 0;
     if (player == 0) {
@@ -6854,13 +6923,19 @@ void runtime_gamepad_read(RuntimeGamepadState *out) {
         mouse_stick_merge_locked(out);
 #else
     *out = gamepadState;
-    if (gamepadRawLeftAt && runtime_now_ns() - gamepadRawLeftAt > 250000000ULL) {
+    uint64_t now = runtime_now_ns();
+    if (gamepadRawButtonsAt && (now < gamepadRawButtonsAt || now - gamepadRawButtonsAt > SWITCH_BUTTONS_STALE_NS)) {
+        uint64_t hidOnly = gamepadState.buttons & ~gamepadNativeButtons;
+        out->buttons = gamepadNativeButtons;
+        pressedEdges &= ~hidOnly;
+    }
+    if (gamepadRawLeftAt && (now < gamepadRawLeftAt || now - gamepadRawLeftAt > 250000000ULL)) {
         out->lx = gamepadNativeLx; out->ly = gamepadNativeLy;
 #endif
     }
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 #else
-    if (gamepadRawRightAt && runtime_now_ns() - gamepadRawRightAt > 250000000ULL) {   /* the HID reports stopped: GameController's right stick */
+    if (gamepadRawRightAt && (now < gamepadRawRightAt || now - gamepadRawRightAt > 250000000ULL)) {   /* the HID reports stopped: GameController's right stick */
         out->rx = gamepadNativeRx; out->ry = gamepadNativeRy;
     }
     out->buttons |= touchState.buttons | pressedEdges;

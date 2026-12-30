@@ -245,12 +245,78 @@ static void test_hid_ownership_anti_crosstalk(void) {
     assert(switch_hid_can_share(imu, pad2, 0x2009) == 0);
 }
 
+static void test_multi_2009_unique_selection(void) {
+    /* Empty set -> -1 (not found). */
+    assert(switch_hid_select_unique("Pro Controller", NULL, 0) == -1);
+
+    /* Single device -> always 0 (uniquely matched). */
+    const char *single[1] = {"Pro Controller"};
+    assert(switch_hid_select_unique("Pro Controller", single, 1) == 0);
+    assert(switch_hid_select_unique(NULL, NULL, 1) == 0);
+
+    /* Two identical 057e:2009 Pro Controllers -> -2 (ambiguous, refuse arbitrary anyObject). */
+    const char *dup[2] = {"Pro Controller", "Pro Controller"};
+    assert(switch_hid_select_unique("Pro Controller", dup, 2) == -2);
+
+    /* Unknown/empty candidate name alongside a matching name -> -2 (cannot rule out ambiguity). */
+    const char *partial_null[2] = {NULL, "Pro Controller"};
+    assert(switch_hid_select_unique("Pro Controller", partial_null, 2) == -2);
+    const char *partial_empty[2] = {"", "Pro Controller"};
+    assert(switch_hid_select_unique("Pro Controller", partial_empty, 2) == -2);
+
+    /* Distinct non-empty product names with unique match -> exact index. */
+    const char *distinct[2] = {"8BitDo Pro 2", "Pro Controller"};
+    assert(switch_hid_select_unique("Pro Controller", distinct, 2) == 1);
+    assert(switch_hid_select_unique("8BitDo Pro 2", distinct, 2) == 0);
+    assert(switch_hid_select_unique("Other Pad", distinct, 2) == -2);
+    assert(switch_hid_select_unique("", distinct, 2) == -2);
+    assert(switch_hid_select_unique(NULL, distinct, 2) == -2);
+}
+
+static void test_unfocused_zero_reports_reset_timer(void) {
+    SwitchButtonsFallback s = {0};
+    uint64_t t = 2000 * MS, out = 0;
+
+    /* Initial press starts discrepancy timer while focused (not yet active). */
+    switch_buttons_feed(&s, SWITCH_BTN_A, t);
+    assert(!switch_buttons_get(&s, 0, 0, t, &out));
+    assert(!s.active && s.zeroSince == t);
+
+    /* Window loses focus: switch_buttons_get is blocked, but 60 Hz HID raw==0 reports keep arriving.
+       Feeding raw==0 MUST clear zeroSince so returning to foreground cannot instantly cross 400 ms. */
+    for (int i = 1; i <= 35; i++) {
+        t += 16 * MS;
+        switch_buttons_feed(&s, 0, t);
+        assert(s.zeroSince == 0);
+        assert(!s.active);
+    }
+
+    /* Window regains focus and user presses B: discrepancy timer starts fresh at t. */
+    t += 16 * MS;
+    switch_buttons_feed(&s, SWITCH_BTN_B, t);
+    assert(!switch_buttons_get(&s, 0, 0, t, &out));
+    assert(!s.active && s.zeroSince == t);
+
+    /* Even while active, feeding raw==0 resets zeroSince while keeping fallback active until stale/native. */
+    for (int i = 1; i <= 4; i++) {
+        t += 100 * MS;
+        switch_buttons_feed(&s, SWITCH_BTN_B, t);
+        (void)switch_buttons_get(&s, 0, 0, t, &out);
+    }
+    assert(s.active);
+    t += 16 * MS;
+    switch_buttons_feed(&s, 0, t);
+    assert(s.zeroSince == 0 && s.active);
+}
+
 int main(void) {
     test_decode_0x30_report();
     test_idle_then_first_press_no_false_trigger();
     test_sustained_discrepancy_and_native_recovery();
     test_face_by_position_parity();
     test_hid_ownership_anti_crosstalk();
-    puts("PASS: switch_pro_hid_buttons (decode, idle guard, sustained discrepancy, native recovery, face_by_position, hid_open ownership)");
+    test_multi_2009_unique_selection();
+    test_unfocused_zero_reports_reset_timer();
+    puts("PASS: switch_pro_hid_buttons (decode, idle guard, sustained discrepancy, native recovery, face_by_position, hid_open ownership, multi-2009 disambiguation, focus zero reset)");
     return 0;
 }

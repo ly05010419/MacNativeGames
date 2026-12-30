@@ -15,6 +15,7 @@
 #ifndef GAMEPAD_SWITCH_BUTTONS_H
 #define GAMEPAD_SWITCH_BUTTONS_H
 #include <stdint.h>
+#include <string.h>
 #include "gamepad_layout.h"
 
 /* Switch Pro Controller 0x30 HID button fallback (shared across gamepad_feedback.m, gamepad.m and tests).
@@ -100,6 +101,7 @@ static inline void switch_buttons_feed(SwitchButtonsFallback *s, uint16_t raw, u
         s->active = 0;
         s->zeroSince = 0;
     }
+    if (raw == 0) s->zeroSince = 0;
     s->valid = 1;
     s->raw = raw;
     s->at = now;
@@ -152,6 +154,24 @@ static inline int switch_hid_can_share(SwitchHidOwnership s, const void *control
     if (s.motion_active && s.motion_pad != controller) return 0;
     if (s.buttons_active && s.buttons_pad != controller) return 0;
     return 1;
+}
+
+/* Select a physical Switch HID device from a candidate set when opening 057e:2009:
+   returns -1 when empty, 0 for a single device, the unique matching index when multiple devices
+   have distinct non-empty product names and exactly one matches controller_name, or -2 when ambiguous. */
+static inline int switch_hid_select_unique(const char *controller_name, const char *const *device_names, int count) {
+    if (count <= 0) return -1;
+    if (count == 1) return 0;
+    if (!controller_name || !*controller_name || !device_names) return -2;
+    int match = -1, matches = 0;
+    for (int i = 0; i < count; i++) {
+        if (!device_names[i] || !*device_names[i]) return -2;
+        if (strcmp(device_names[i], controller_name) == 0) {
+            match = i;
+            if (++matches > 1) return -2;
+        }
+    }
+    return matches == 1 ? match : -2;
 }
 #endif
 
@@ -284,6 +304,12 @@ void runtime_gamepad_switch_buttons(void *source, uint16_t raw) {
     }
     if (rawButtonsController != controller) switch_buttons_reset(&rawButtons);
     rawButtonsController = controller;
+#if TARGET_OS_OSX
+    if (!atomic_load(&gamepadFocused) && !runtime_gamepad_background_enabled()) {
+        switch_buttons_reset(&rawButtons);
+        return;
+    }
+#endif
     switch_buttons_feed(&rawButtons, raw, runtime_now_ns());
     refresh_gamepads();
 }
@@ -350,8 +376,10 @@ static void gamepad_focus_changed(void) {
     phoneMotionBlocked = blocked;
     if (blocked) phone_motion_feed(NULL);
 #endif
-    if (blocked) runtime_gamepad_clear();
-    else refresh_gamepads();
+    if (blocked) {
+        switch_buttons_reset(&rawButtons);
+        runtime_gamepad_clear();
+    } else refresh_gamepads();
 }
 static void gamepad_background_apply(int on) {
     atomic_store(&gamepadBackground, !!on);
