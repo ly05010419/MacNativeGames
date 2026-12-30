@@ -28,6 +28,9 @@
      the notch                                               fullscreen-notch.txt; on a screen with a camera housing full
                                                              screen covers the whole panel; TOTK_NOTCH decides first
                                                              (greyed out)
+     spatial audio        off / auto, from the next launch   Tears of the Kingdom only: audio-spatial.txt, written only when
+                                                             the row is changed (runtime/audio_route.h, audio_mixer.c);
+                                                             off by default; TOTK_SPATIAL_AUDIO decides first (greyed out)
    Input
      controller type      auto / Xbox / PlayStation / Switch runtime_gamepad_type_set (gamepad.m), saved
      background controller switch, default off              runtime_gamepad_background_set, controller-background.txt
@@ -937,6 +940,29 @@ static TOTKSettingRow *settings_botw_fov_row(void) {
 #if SETTINGS_HAS_BLUEPRINTS
 #include "settings_blueprints.h"   /* the 蓝图 page's save reading and import (blueprint_tab.h draws the page) */
 #endif
+#if !defined(GAME_BOTW) && !defined(GAME_NS2)
+#include "audio_route.h"
+/* Spatial audio (runtime/audio_route.h): Off by default (stereo, as before) or Auto (the game renders 5.1; headphones
+   get the system's Spatial Audio, the built-in speakers AUSpatialMixer, a 5.1 device the 5.1 mix). Saved in
+   audio-spatial.txt only when the row is changed; the game is told its channel count when its renderer opens, so it
+   applies from the next launch. TOTK_SPATIAL_AUDIO decides when set. */
+static int settingsSpatialAudio=-1;   /* the saved choice, read once: 1 auto, 0 off */
+static TOTKSettingRow *settings_spatial_audio_row(void) {
+ NSString *t=settings_text("空间音频（下次启动生效）","Spatial audio (from the next launch)");
+ const char *e=getenv("TOTK_SPATIAL_AUDIO");
+ if(e&&*e)return settings_fixed(t,settings_text("由 TOTK_SPATIAL_AUDIO 设置","Set by TOTK_SPATIAL_AUDIO"));
+ if(settingsSpatialAudio<0){
+  char word[32]={0},*w=word;
+  if(runtime_setting_word("audio-spatial.txt",word,sizeof word)){
+   while(*w==' '||*w=='\t')w++;
+   size_t n=strlen(w);while(n&&(w[n-1]=='\n'||w[n-1]=='\r'||w[n-1]==' '||w[n-1]=='\t'))w[--n]=0;
+  }
+  settingsSpatialAudio=(audio_spatial_mode(NULL,w,AUDIO_SPATIAL_OFF)==AUDIO_SPATIAL_AUTO);
+ }
+ return settings_row(t,@[settings_text("关（立体声，原样）","Off (stereo, as before)"),settings_text("自动（5.1 / 空间音频）","Auto (5.1 / Spatial Audio)")],@[@0,@1],
+  ^int{return settingsSpatialAudio;},^(int v){settingsSpatialAudio=!!v;runtime_setting_save("audio-spatial.txt",v?"auto":"off","spatial audio");});
+}
+#endif
 static NSArray<TOTKSettingRow *> *settings_rows(void) {
  NSMutableArray<TOTKSettingRow *> *rows=[NSMutableArray array];
  /* Display */
@@ -1054,6 +1080,9 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  NSString *notch=settings_text("全屏覆盖刘海两侧","Full screen around the notch");
  if(front_notch_locked())[rows addObject:settings_fixed(notch,settings_text("由 TOTK_NOTCH 设置","Set by TOTK_NOTCH"))];
  else [rows addObject:settings_row(notch,nil,nil,^int{return front_notch_enabled();},^(int v){front_notch_set(v);})];
+#if !defined(GAME_BOTW) && !defined(GAME_NS2)
+ [rows addObject:settings_spatial_audio_row()];
+#endif
  NSUInteger display=rows.count;
  settings_phone_rows(rows);   /* first on the input page: phone_settings_rows.h */
  /* Input */

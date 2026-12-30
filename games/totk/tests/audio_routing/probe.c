@@ -1,5 +1,7 @@
 /* Exercise real PCM -> submix -> splitter -> submix -> stereo output, without a device or game data. */
+#define AUDIO_MIXER_TEST_HOOKS 1
 #include "../../runtime/audio_mixer.c"
+#include <time.h>
 
 _Noreturn void runtime_fail(const char *s) { fprintf(stderr, "probe failure: %s\n", s); exit(2); }
 void *ipc_guest(uint64_t at, uint64_t n) { (void)n; return (void *)(uintptr_t)at; }
@@ -10,6 +12,77 @@ void ipc_out(IpcResponse *r, const void *p, uint32_t n) { (void)r; (void)p; (voi
 _Noreturn void ipc_unimplemented(const IpcSession *s, const IpcRequest *r) { (void)s; (void)r; runtime_fail("unexpected IPC"); }
 uint32_t runtime_event_new(void) { return 1; }
 uint32_t runtime_event_readable(uint32_t h) { return h; }
+/* Stand-in system spatial handle for deterministic route-teardown and 20-failure fallback checks without audio hardware. */
+typedef struct {
+    AudioSpatialRead read;
+    AudioSpatialFailed on_fail;
+    void *ctx;
+    unsigned block;
+    pthread_t thread;
+    int threaded;
+    _Atomic int stop, started;
+} FakeSystemSpatial;
+static int g_fake_spatial_avail;
+static int g_fake_spatial_threaded;
+static int g_fake_spatial_opens, g_fake_spatial_closes;
+static int g_fake_close_consumer_violation;
+static FakeSystemSpatial *g_last_fake_spatial;
+static void *fake_spatial_feeder(void *p) {
+    FakeSystemSpatial *fs = p;
+    float buf[240 * 6];
+    atomic_store_explicit(&fs->started, 1, memory_order_release);
+    while (!atomic_load_explicit(&fs->stop, memory_order_acquire)) {
+        Mixer *m = fs->ctx;
+        if (!atomic_load_explicit(&m->consumer, memory_order_acquire))
+            g_fake_close_consumer_violation = 1;
+        fs->read(fs->ctx, buf, fs->block);
+        struct timespec ts = {0, 500000};
+        nanosleep(&ts, NULL);
+    }
+    /* Final read before thread exit: m->consumer must still be 1 until join completes. */
+    Mixer *m = fs->ctx;
+    if (!atomic_load_explicit(&m->consumer, memory_order_acquire))
+        g_fake_close_consumer_violation = 1;
+    fs->read(fs->ctx, buf, fs->block);
+    return NULL;
+}
+void *audio_system_spatial_open(int rate, int channels, unsigned block, int lead_ms, float gain,
+                                AudioSpatialRead read, AudioSpatialFailed on_fail, void *ctx) {
+    (void)rate; (void)channels; (void)lead_ms; (void)gain;
+    if (!g_fake_spatial_avail) return NULL;
+    Mixer *m = ctx;
+    if (!atomic_load_explicit(&m->consumer, memory_order_acquire))
+        g_fake_close_consumer_violation = 1;   /* consumer must be 1 before feeder starts */
+    FakeSystemSpatial *fs = calloc(1, sizeof *fs);
+    fs->read = read; fs->on_fail = on_fail; fs->ctx = ctx; fs->block = block;
+    g_fake_spatial_opens++;
+    g_last_fake_spatial = fs;
+    if (g_fake_spatial_threaded) {
+        if (pthread_create(&fs->thread, NULL, fake_spatial_feeder, fs) != 0) runtime_fail("fake feeder pthread");
+        fs->threaded = 1;
+        while (!atomic_load_explicit(&fs->started, memory_order_acquire)) {
+            struct timespec ts = {0, 200000};
+            nanosleep(&ts, NULL);
+        }
+    }
+    return fs;
+}
+void audio_system_spatial_close(void *handle) {
+    FakeSystemSpatial *fs = handle;
+    if (!fs) return;
+    Mixer *m = fs->ctx;
+    if (!atomic_load_explicit(&m->consumer, memory_order_acquire))
+        g_fake_close_consumer_violation = 1;
+    atomic_store_explicit(&fs->stop, 1, memory_order_release);
+    if (fs->threaded) pthread_join(fs->thread, NULL);
+    if (!atomic_load_explicit(&m->consumer, memory_order_acquire))
+        g_fake_close_consumer_violation = 1;
+    g_fake_spatial_closes++;
+    if (g_last_fake_spatial == fs) g_last_fake_spatial = NULL;
+    free(fs);
+}
+int audio_system_spatial_available(void) { return g_fake_spatial_avail; }
+int runtime_setting_word(const char *name, char *word, size_t size) { (void)name; (void)word; (void)size; return 0; }
 
 static void splitter(Mixer *m, int id, int destination_id, int mix, float volume) {
     m->split[id].ndest = 1;
@@ -155,11 +228,271 @@ static int run_case_51(void) {
     return failed;
 }
 
+/* Deterministic VR tap probe state. */
+static int g_tap_calls, g_tap_mute, g_tap_rate;
+static unsigned g_tap_frames;
+static float g_tap_first[2];
+static void probe_vr_tap(float *out, unsigned frames, int rate) {
+    g_tap_calls++;
+    g_tap_frames = frames;
+    g_tap_rate = rate;
+    if (frames > 0) { g_tap_first[0] = out[0]; g_tap_first[1] = out[1]; }
+    if (g_tap_mute) memset(out, 0, (size_t)frames * 2 * sizeof(float));
+}
+
+/* Mock HAL query and direct AudioUnit open for route teardown, 20-failure fallback and device-switch tests. */
+static AudioObjectID g_mock_dev_id;
+static AudioDeviceInfo g_mock_dev_info;
+static int g_mock_direct_ok;
+static int mock_query_output(AudioObjectID *id, char *name, size_t name_size, AudioDeviceInfo *out) {
+    *id = g_mock_dev_id;
+    snprintf(name, name_size, "MockDevice-%u", (unsigned)g_mock_dev_id);
+    *out = g_mock_dev_info;
+    return 1;
+}
+static int mock_open_direct(Mixer *m, int out_ch) {
+    if (!g_mock_direct_ok) return 0;
+    m->out_ch = out_ch;
+    atomic_store_explicit(&m->consumer, 1, memory_order_release);
+    return 1;
+}
+
+static uint64_t monotonic_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* Spatial audio's output side without a device: default-off mode, the 5.1 ring folded to stereo in the device callback,
+   the 5.1 ring copied as is, semaphore non-accumulation across hold/pause/prefill, route close ordering while a feeder
+   thread runs, fallback to stereo after spatial renderer failure + fresh try on device switch, and VR audio tap across
+   legacy and all spatial routes. */
+static int spatial_output(void) {
+    int failed = 0;
+    /* 0. Default off: AUDIO_SPATIAL_DEFAULT is AUDIO_SPATIAL_OFF; without env or file spatial_on() stays off. */
+    if (AUDIO_SPATIAL_DEFAULT != AUDIO_SPATIAL_OFF) {
+        fprintf(stderr, "default off: AUDIO_SPATIAL_DEFAULT is %d, want %d\n", AUDIO_SPATIAL_DEFAULT, AUDIO_SPATIAL_OFF);
+        failed = 1;
+    }
+    unsetenv("TOTK_SPATIAL_AUDIO"); unsetenv("TOTK_AUDIO_OFF");
+    if (spatial_on() != AUDIO_SPATIAL_OFF) {
+        fprintf(stderr, "default off: spatial_on() returned %d without env or file\n", spatial_on());
+        failed = 1;
+    }
+    setenv("TOTK_AUDIO_OFF", "1", 1);
+
+    runtime_audio_hold(0);   /* the shader warm-up's hold (silent until it ends) does not apply here */
+    Mixer *m = calloc(1, sizeof *m);
+    m->frame = 240; m->channels = 6; m->out_ch = 2; m->rate = 48000;
+    m->route = AUDIO_ROUTE_STEREO;
+    atomic_store(&m->consumer, 1); atomic_store(&m->playing, 1);
+    atomic_store(&m->fold[0], 0.5f); atomic_store(&m->fold[1], 0.25f); atomic_store(&m->fold[2], 0.125f);
+    float six[240 * 6], out[512 * 6];
+    for (int k = 0; k < 240; k++) { const float f[6] = {0.1f, 0.2f, 0.4f, 0.9f, 0.8f, -0.8f}; memcpy(&six[6 * k], f, sizeof f); }
+    for (int n = 0; n < 8; n++) output_push(m, six, 240);
+    AudioBufferList io = {1, {{2, sizeof out, out}}};
+    pull(m, NULL, NULL, 0, 240, &io);
+    float l = 0.5f * 0.1f + 0.25f * 0.4f + 0.125f * 0.8f, rr = 0.5f * 0.2f + 0.25f * 0.4f - 0.125f * 0.8f;
+    for (int k = 0; k < 240; k++) if (fabsf(out[2 * k] - l) > 1e-6f || fabsf(out[2 * k + 1] - rr) > 1e-6f) {
+        fprintf(stderr, "stereo fold frame %d: %g %g, want %g %g\n", k, out[2 * k], out[2 * k + 1], l, rr); failed = 1; break;
+    }
+    m->route = AUDIO_ROUTE_SURROUND; m->out_ch = 6; io.mBuffers[0].mNumberChannels = 6;
+    pull(m, NULL, NULL, 0, 240, &io);
+    for (int k = 0; k < 240 * 6; k++) if (out[k] != six[k]) { fprintf(stderr, "5.1 copy sample %d\n", k); failed = 1; break; }
+
+    /* 3. Pacing & semaphore non-accumulation: warm-up hold, pause and prefill must never accumulate semaphore tokens. */
+    if (semaphore_create(mach_task_self(), &m->pace_sem, SYNC_POLICY_FIFO, 0) != KERN_SUCCESS) runtime_fail("semaphore");
+    m->pace_sem_ok = m->paced = 1; atomic_store(&m->period, 240u);
+    AudioRenderer r = {.mixer = m};
+    mach_timespec_t zero_wait = {0, 0};
+
+    runtime_audio_hold(1);
+    for (int i = 0; i < 500; i++) pull(m, NULL, NULL, 0, 240, &io);
+    if (semaphore_timedwait(m->pace_sem, zero_wait) == KERN_SUCCESS) {
+        fprintf(stderr, "pacing: semaphore accumulated tokens during warm-up hold\n"); failed = 1;
+    }
+    runtime_audio_hold(0);
+
+    atomic_store(&m->playing, 0);
+    for (int i = 0; i < 500; i++) pull(m, NULL, NULL, 0, 240, &io);
+    if (semaphore_timedwait(m->pace_sem, zero_wait) == KERN_SUCCESS) {
+        fprintf(stderr, "pacing: semaphore accumulated tokens while paused\n"); failed = 1;
+    }
+    atomic_store(&m->playing, 1);
+
+    /* Prefill path (have < prefill, !m->ready): must not signal semaphore either. */
+    m->ready = 0; atomic_store(&m->rd, atomic_load(&m->wr));
+    for (int i = 0; i < 500; i++) pull(m, NULL, NULL, 0, 240, &io);
+    if (semaphore_timedwait(m->pace_sem, zero_wait) == KERN_SUCCESS) {
+        fprintf(stderr, "pacing: semaphore accumulated tokens during prefill wait\n"); failed = 1;
+    }
+
+    if (audio_mixer_pace(&r) != 1) { fprintf(stderr, "pacing: an empty ring should render now\n"); failed = 1; }
+    for (int n = 0; n < 8; n++) output_push(m, six, 240);
+    /* After 1,500 non-waiting callbacks above, a stalled full ring must genuinely block for (AUDIO_PACE_STALL + 1)
+       timeouts (~40 ms at 10 ms/timeout), not spin through accumulated semaphore tokens instantly. */
+    uint64_t t0 = monotonic_ns();
+    if (audio_mixer_pace(&r) != 0 || !m->pace.stalled) {
+        fprintf(stderr, "pacing: a stalled consumer should fall back to the wall clock\n"); failed = 1;
+    }
+    uint64_t elapsed_ms = (monotonic_ns() - t0) / 1000000ull;
+    if (elapsed_ms < 25) {
+        fprintf(stderr, "pacing: stalled wait returned in %llu ms (spurious semaphore tokens?)\n",
+                (unsigned long long)elapsed_ms);
+        failed = 1;
+    }
+    pull(m, NULL, NULL, 0, 240, &io);   /* the consumer moves: paced again once there is room */
+    while (atomic_load(&m->wr) - atomic_load(&m->rd) > 960) pull(m, NULL, NULL, 0, 240, &io);
+    if (audio_mixer_pace(&r) != 1 || m->pace.stalled) { fprintf(stderr, "pacing: the consumer moved, room in the ring: render\n"); failed = 1; }
+
+    /* 4. VR audio tap compatibility: legacy parity (2-ch and 6-ch) + spatial fold across stereo, surround, speaker-spatial and system-spatial. */
+    runtime_audio_tap = probe_vr_tap;
+    /* Legacy 6-ch: exact main parity (pull passes buffer directly to runtime_audio_tap even when channels == 6). */
+    m->route = AUDIO_ROUTE_LEGACY; m->channels = 6; m->out_ch = 6; io.mBuffers[0].mNumberChannels = 6;
+    for (int n = 0; n < 8; n++) output_push(m, six, 240);
+    g_tap_calls = 0; g_tap_mute = 0;
+    pull(m, NULL, NULL, 0, 240, &io);
+    if (g_tap_calls != 1 || g_tap_frames != 240 || g_tap_rate != 48000 ||
+        fabsf(g_tap_first[0] - 0.1f) > 1e-6f || fabsf(g_tap_first[1] - 0.2f) > 1e-6f) {
+        fprintf(stderr, "VR tap legacy 6ch parity failed (calls=%d first=%g,%g)\n", g_tap_calls, g_tap_first[0], g_tap_first[1]);
+        failed = 1;
+    }
+    /* Spatial stereo route: folded stereo passed to tap, mute zeroes output. */
+    m->route = AUDIO_ROUTE_STEREO; m->out_ch = 2; io.mBuffers[0].mNumberChannels = 2;
+    for (int n = 0; n < 8; n++) output_push(m, six, 240);
+    g_tap_calls = 0; g_tap_mute = 1;
+    pull(m, NULL, NULL, 0, 240, &io);
+    if (g_tap_calls != 1 || fabsf(g_tap_first[0] - l) > 1e-6f || fabsf(g_tap_first[1] - rr) > 1e-6f ||
+        out[0] != 0.0f || out[1] != 0.0f) {
+        fprintf(stderr, "VR tap spatial stereo failed\n"); failed = 1;
+    }
+    /* Spatial surround route (tap installed after route opened): folds 5.1 -> stereo for tap and silences all 6 channels incl. LFE. */
+    m->route = AUDIO_ROUTE_SURROUND; m->out_ch = 6; io.mBuffers[0].mNumberChannels = 6;
+    atomic_store(&m->tap_rebuilt, 0);
+    for (int n = 0; n < 8; n++) output_push(m, six, 240);
+    g_tap_calls = 0; g_tap_mute = 1;
+    pull(m, NULL, NULL, 0, 240, &io);
+    if (g_tap_calls != 1 || fabsf(g_tap_first[0] - l) > 1e-6f || fabsf(g_tap_first[1] - rr) > 1e-6f ||
+        !atomic_load(&m->tap_rebuilt)) {
+        fprintf(stderr, "VR tap spatial surround fold failed\n"); failed = 1;
+    }
+    for (int k = 0; k < 240 * 6; k++) if (out[k] != 0.0f) { fprintf(stderr, "VR tap surround did not mute sample %d\n", k); failed = 1; break; }
+    /* Spatial speaker-spatial route (spatial_in_pull): folds 5.1 -> stereo for tap; keep-Mac writes folded stereo to FL/FR, mute zeroes all 6 buses. */
+    float bus_buf[6][240];
+    AudioBufferList spk_io = {.mNumberBuffers = 6};
+    for (int c = 0; c < 6; c++) spk_io.mBuffers[c] = (AudioBuffer){1, sizeof bus_buf[c], bus_buf[c]};
+    m->route = AUDIO_ROUTE_SPEAKER_SPATIAL; m->out_ch = 6;
+    for (int n = 0; n < 8; n++) output_push(m, six, 240);
+    g_tap_calls = 0; g_tap_mute = 1;
+    spatial_in_pull(m, NULL, NULL, 0, 240, &spk_io);
+    if (g_tap_calls != 1 || fabsf(g_tap_first[0] - l) > 1e-6f || fabsf(g_tap_first[1] - rr) > 1e-6f) {
+        fprintf(stderr, "VR tap speaker-spatial fold failed\n"); failed = 1;
+    }
+    for (int c = 0; c < 6; c++) for (int k = 0; k < 240; k++) if (bus_buf[c][k] != 0.0f) {
+        fprintf(stderr, "VR tap speaker-spatial did not mute bus %d sample %d\n", c, k); failed = 1; c = 6; break;
+    }
+    /* Spatial system-spatial route (system_spatial_read): folds 5.1 -> stereo for tap and mutes feeder output when tap mutes. */
+    m->route = AUDIO_ROUTE_SYSTEM_SPATIAL; m->out_ch = 6;
+    for (int n = 0; n < 8; n++) output_push(m, six, 240);
+    g_tap_calls = 0; g_tap_mute = 1;
+    system_spatial_read(m, out, 240);
+    if (g_tap_calls != 1 || fabsf(g_tap_first[0] - l) > 1e-6f || fabsf(g_tap_first[1] - rr) > 1e-6f) {
+        fprintf(stderr, "VR tap system-spatial fold failed\n"); failed = 1;
+    }
+    for (int k = 0; k < 240 * 6; k++) if (out[k] != 0.0f) { fprintf(stderr, "VR tap system-spatial did not mute sample %d\n", k); failed = 1; break; }
+    runtime_audio_tap = NULL;
+
+    /* 1 & 2. Route teardown concurrency invariant (join feeder BEFORE clearing consumer) + 20-failure feeder fallback & device switch. */
+    g_test_query_output = mock_query_output;
+    g_test_open_direct = mock_open_direct;
+    g_fake_spatial_avail = 1;
+    g_fake_spatial_threaded = 1;
+    g_fake_spatial_opens = g_fake_spatial_closes = g_fake_close_consumer_violation = 0;
+    g_mock_dev_id = 101;
+    g_mock_dev_info = (AudioDeviceInfo){.present = 1, .transport = AUDIO_TRANSPORT_BLUETOOTH, .channels = 2};
+    g_mock_direct_ok = 1;
+    atomic_store(&m->consumer, 0);
+    pthread_mutex_lock(&g_out_mu);
+    g_out[0] = m;
+    output_open_route(m, "probe airpods");
+    pthread_mutex_unlock(&g_out_mu);
+    if (m->route != AUDIO_ROUTE_SYSTEM_SPATIAL || atomic_load(&m->consumer) != 1 || !m->system_spatial) {
+        fprintf(stderr, "route open: expected system-spatial with consumer=1\n"); failed = 1;
+    }
+    /* Push frames concurrently while the live feeder thread reads from the ring, then close route. */
+    for (int n = 0; n < 16; n++) {
+        output_push(m, six, 240);
+        struct timespec ts = {0, 300000};
+        nanosleep(&ts, NULL);
+    }
+    pthread_mutex_lock(&g_out_mu);
+    output_close_route(m);
+    pthread_mutex_unlock(&g_out_mu);
+    if (g_fake_close_consumer_violation || atomic_load(&m->consumer) != 0 || m->system_spatial != NULL) {
+        fprintf(stderr, "output_close_route race: violation=%d consumer=%d\n",
+                g_fake_close_consumer_violation, atomic_load(&m->consumer));
+        failed = 1;
+    }
+
+    /* Re-open system-spatial on device 101, then simulate the feeder giving up after 20 consecutive failures:
+       must downgrade to stereo (consumer=1, not silent), and if stereo also fails must clear consumer=0; switching
+       to another Bluetooth device (202) must clear spatial_blocked and open a fresh system-spatial route. */
+    g_fake_spatial_threaded = 0;
+    pthread_mutex_lock(&g_out_mu);
+    output_open_route(m, "probe airpods 2");
+    pthread_mutex_unlock(&g_out_mu);
+    if (m->route != AUDIO_ROUTE_SYSTEM_SPATIAL || !g_last_fake_spatial) {
+        fprintf(stderr, "route reopen: expected system-spatial\n"); failed = 1;
+    } else {
+        g_last_fake_spatial->on_fail(g_last_fake_spatial->ctx);   /* feeder gave up */
+        output_route_changed(NULL);
+        if (m->route != AUDIO_ROUTE_STEREO || m->out_ch != 2 || atomic_load(&m->consumer) != 1 ||
+            m->system_spatial != NULL || !m->spatial_blocked) {
+            fprintf(stderr, "feeder failure fallback: got route=%s out_ch=%d consumer=%d blocked=%d\n",
+                    audio_route_name(m->route), m->out_ch, atomic_load(&m->consumer), m->spatial_blocked);
+            failed = 1;
+        }
+        /* Switch to a second Bluetooth device (202): must NOT keep a dead route; must open a fresh system-spatial. */
+        int opens_before = g_fake_spatial_opens;
+        g_mock_dev_id = 202;
+        output_route_changed(NULL);
+        if (m->route != AUDIO_ROUTE_SYSTEM_SPATIAL || m->device != 202 || m->spatial_blocked ||
+            g_fake_spatial_opens != opens_before + 1 || atomic_load(&m->consumer) != 1) {
+            fprintf(stderr, "device switch after failure: got route=%s dev=%u blocked=%d opens=%d->%d\n",
+                    audio_route_name(m->route), (unsigned)m->device, m->spatial_blocked, opens_before, g_fake_spatial_opens);
+            failed = 1;
+        }
+        /* If both system-spatial and stereo open_direct fail on device 202, consumer must be cleared to 0 (no ring stall). */
+        g_mock_direct_ok = 0;
+        g_last_fake_spatial->on_fail(g_last_fake_spatial->ctx);
+        output_route_changed(NULL);
+        if (m->route != AUDIO_ROUTE_NONE || atomic_load(&m->consumer) != 0) {
+            fprintf(stderr, "total fallback must clear consumer: route=%s consumer=%d\n",
+                    audio_route_name(m->route), atomic_load(&m->consumer));
+            failed = 1;
+        }
+    }
+    pthread_mutex_lock(&g_out_mu);
+    output_close_route(m);
+    g_out[0] = NULL;
+    pthread_mutex_unlock(&g_out_mu);
+    g_test_query_output = NULL;
+    g_test_open_direct = NULL;
+    g_fake_spatial_avail = 0;
+
+    atomic_store(&m->playing, 0);
+    if (audio_mixer_pace(&r) != 0) { fprintf(stderr, "pacing: stopped renderer -> wall clock\n"); failed = 1; }
+    semaphore_destroy(mach_task_self(), m->pace_sem); free(m);
+    if (!failed) puts("spatial output: stereo fold, 5.1 copy, device pacing, route safety and VR tap passed");
+    return failed;
+}
+
 int main(void) {
     setenv("TOTK_AUDIO_OFF", "1", 1); unsetenv("TOTK_AUDIO_CAPTURE");
     int failed = eos_samples();
     for (int i = 0; i < 4; ++i) failed += run_case(i);
     failed += run_case_51();
+    failed += spatial_output();
     if (failed) return 1;
     puts("4 audio routing graphs / 64 stereo frames (128 channel samples) passed");
     puts("1 5.1 surround routing graph / 16 surround frames (96 channel samples) passed");
