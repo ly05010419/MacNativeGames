@@ -143,13 +143,13 @@ IOS_APP_NAME = 'TOTK'   # the iPhone / iPad home screen name: "Tears of the King
 BUNDLE_ID = 'org.macnativegames.totk'
 # The languages the runtime gives the game (games/totk/runtime/services.c desired_language), as Info.plist
 # CFBundleLocalizations: macOS offers a per-app language in System Settings only for an app that lists them.
-# pt-BR only where the RomFS has the official USpt text (the 1.4.3 build, its Switch 2 Edition, Breath of the Wild 1.9.0).
+# pt-BR only where the RomFS has the official USpt text (the 1.4.3 build, its Switch 2 Edition, Breath of the Wild 1.9.0 and its Switch 2 Edition).
 GAME_LANGUAGES = ('en', 'ja', 'fr', 'de', 'es', 'it', 'nl', 'ru', 'ko', 'zh-Hans', 'zh-Hant')
 
 
 def bundle_localizations(version):
     """Info.plist CFBundleLocalizations: macOS offers a per-app language in System Settings only for languages listed here."""
-    return list(GAME_LANGUAGES) + (['pt-BR'] if version in ('v143', 'tk2', 'botw190') else [])
+    return list(GAME_LANGUAGES) + (['pt-BR'] if version in ('v143', 'tk2', 'botw190', 'bw2') else [])
 LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
 # Pinned upstream sources fetched at build time (repository, commit)
 SPIRV_CROSS = ('https://github.com/KhronosGroup/SPIRV-Cross.git', 'aa217aeb6c9f0ace7a0ab233b28807edf45eb165')

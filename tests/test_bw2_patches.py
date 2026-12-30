@@ -42,7 +42,7 @@ class Bw2Patches(unittest.TestCase):
              '-DGAME_BOTW2=1', '-DGAME_NS2=1', '-I' + str(TOTK / 'runtime'),
              '-I' + str(TOTK / 'third_party/d2r_gfx/gfx/nvn/include'),
              str(ROOT / 'tests/test_bw2_patches.c'), str(TOTK / 'runtime/game_patches_ns2.c'),
-             '-o', str(cls.executable)], capture_output=True, text=True)
+             '-framework', 'CoreFoundation', '-o', str(cls.executable)], capture_output=True, text=True)
         if build.returncode:
             cls.directory.cleanup()
             raise AssertionError(build.stdout + build.stderr)

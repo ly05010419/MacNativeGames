@@ -6,6 +6,8 @@
    refuses. */
 #if defined(GAME_BOTW190) || defined(GAME_BOTW160)
 #include "../games/totk/runtime/game_patches_botw.c"
+#elif defined(GAME_BOTW2)
+#include "../games/totk/runtime/game_patches_ns2.c"
 #else
 #include "../games/totk/runtime/game_patches.c"
 #endif
@@ -19,12 +21,19 @@ _Noreturn void runtime_fail(const char *message) {
     exit(3);
 }
 
+#define PROBE_DIGEST "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 int main(void) {
-    enum { SIZE = 0x3000000 };
+    /* Retail image ends at KEY_OFF (0x3000000); past KEY_OFF sit the host key page, rewriter patch area
+       (PATCH_OFF..FILE_SIZE), veneer tail and host data page (FILE_SIZE..SIZE). */
+    enum { IMAGE = 0x3000000, KEY_OFF = IMAGE, PATCH_OFF = IMAGE + 0x4000,
+           FILE_SIZE = IMAGE + 0x8000, SIZE = IMAGE + 0xc000 };
     uint8_t *image = calloc(1, SIZE);
     if (!image) return 2;
     Module m = {0};
-    m.name = "main"; m.base = image; m.file_size = m.size = SIZE;
+    m.name = "main"; m.digest = PROBE_DIGEST; m.base = image;
+    m.data_off = IMAGE - 0x100000; m.key_off = KEY_OFF; m.patch_off = PATCH_OFF;
+    m.file_size = FILE_SIZE; m.size = SIZE;
     patch_pchtxt(&m);
     if (mng_exit_notice_hook) { printf("FAIL the notice stays on after the file was read\n"); return 4; }
     for (int i = 0; i < 16; i++) printf("%02x", image[0x40 + i]);

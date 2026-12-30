@@ -2016,7 +2016,7 @@ static inline void m4_end_render(id<MTL4RenderCommandEncoder> e) {   // end of a
 typedef struct { char kind; uint32_t w, h, fmt, nc, nload, nstore, depth, dispatches; uint64_t draw0, pass; char key[128]; } pt_ent;
 #define PT_MAX 2048
 static _Atomic uint64_t g_cur_frame; static uint64_t g_stat_draw, g_stat_pass;   // tentative declarations, defined further down
-#ifdef GAME_BOTW   /* #2138: what this frame drew of the world, for its present (botw_transition_hold.h, botw_th_present) */
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)   /* #2138: what this frame drew of the world, for its present (botw_transition_hold.h, botw_th_present) */
 #include "botw_transition_hold.h"
 static unsigned g_th_depth, g_th_dispatch;
 #define BOTW_TH_NOTE_DEPTH() (g_th_depth++)
@@ -8747,7 +8747,7 @@ static int warm_resident_mode(void) {   // nvn_warm_resident.h: everything on th
     if (v < 0) {
 #if TARGET_OS_IPHONE
         const int fallback = WARM_RESIDENT_TITLE_LOCAL;
-#elif defined(GAME_OOT) || defined(GAME_BOTW190)
+#elif defined(GAME_OOT) || defined(GAME_BOTW190) || defined(GAME_BOTW2)
         /* user 2026-11-16: "launcher 里 增加一个 CheckBox 叫 开启省内存模式 我可以随时打开和关闭"; default on since the night
            ("目标 12g": every list kept is 12.4-13.1 GB on the user's route, the saver 10.5-11.6; nvn_warm_resident.h).
            Breath of the Wild 1.9.0 on the Mac, a recorded Kakariko route at 3840x2160, two runs each: footprint about 600 MB
@@ -25746,10 +25746,10 @@ void mtl_present_hold(int on) { atomic_store(&g_present_hold, on != 0); }
    (2026-12-05, the 模型选择 swap; a trip to the background did the same). The record counts tickets as presents - this. */
 static _Atomic uint64_t g_present_skipped;
 uint64_t mtl_present_skipped(void) { return atomic_load_explicit(&g_present_skipped, memory_order_relaxed); }
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* #2138 (botw_transition_hold.h): 1 = leave this frame's present out, the screen keeps the last world picture. Called at
    every present (the frame's counters start over); allowed = 0 (frame interpolation, no window texture) only keeps count. */
-double runtime_frame_step_seconds(void) __attribute__((weak));   // runtime/game_patches_botw.c: the game time this frame added
+double runtime_frame_step_seconds(void) __attribute__((weak));   // runtime/game_patches_botw.c, ns2_edition_patches.h: the game time this frame added
 static int botw_th_present(int allowed) {
     static botw_th_state st; static uint64_t draw0, held, first, last, transitions; static int on = -1, run;
     if (on < 0) { const char *e = getenv("TOTK_TRANSITION_HOLD"); on = !(e && !strcmp(e, "0")); if (!on) MLOG("[botw] #2138 transition hold off (TOTK_TRANSITION_HOLD=0)"); }
@@ -25854,7 +25854,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     if (g_vr_cam_taken && !mfx_enabled()) { g_vr_cam_taken = 0; g_mfx.want_cam = 0; }
     if (g_camlog_taken) { g_camlog_taken = 0; g_mfx.want_cam = 0; }   // TOTK_MFX_CAMLOG with MetalFX off: next frame's camera
     int discard = atomic_load(&g_present_discard) || atomic_load(&g_present_hold);
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     if (botw_th_present(!discard && t && !mfx_enabled())) discard = 2;   // #2138: a cleared frame between the world and a menu
 #endif
     int islot = mfx_enabled() && t ? mfx_present_frame(t, period, discard) : -1;
