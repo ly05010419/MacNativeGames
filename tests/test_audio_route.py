@@ -13,14 +13,18 @@ ROOT = Path(__file__).resolve().parents[1]
 SPATIAL_FEEDER_HARNESS = r'''
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <time.h>
 #include "audio_spatial.h"
 
 void audio_system_spatial_test_set_classes(Class renderer_cls, Class sync_cls);
+void *audio_system_spatial_test_renderer(void *handle);
 
 static _Atomic int g_force_fail;
+static _Atomic int g_ready_media;
+static _Atomic int g_enqueued_count;
 static _Atomic int64_t g_clock_frames;
 
 @interface FakeSpatialRenderer : NSObject
@@ -34,8 +38,8 @@ static _Atomic int64_t g_clock_frames;
 - (NSError *)error {
     return [NSError errorWithDomain:@"totk.test" code:-1 userInfo:@{NSLocalizedDescriptionKey: @"simulated failure"}];
 }
-- (BOOL)isReadyForMoreMediaData { return NO; }
-- (void)enqueueSampleBuffer:(CMSampleBufferRef)sb { (void)sb; }
+- (BOOL)isReadyForMoreMediaData { return atomic_load(&g_ready_media) != 0; }
+- (void)enqueueSampleBuffer:(CMSampleBufferRef)sb { (void)sb; atomic_fetch_add(&g_enqueued_count, 1); }
 - (void)flush {}
 @end
 
@@ -50,6 +54,27 @@ static _Atomic int64_t g_clock_frames;
 @end
 
 static _Atomic int g_failed_cb_count;
+static _Atomic int g_notify_stop;
+static pthread_mutex_t g_target_mu = PTHREAD_MUTEX_INITIALIZER;
+static id g_notify_target;
+
+static void *flush_notifier_thread(void *arg) {
+    (void)arg;
+    while (!atomic_load_explicit(&g_notify_stop, memory_order_acquire)) {
+        @autoreleasepool {
+            pthread_mutex_lock(&g_target_mu);
+            id target = g_notify_target;
+            pthread_mutex_unlock(&g_target_mu);
+            if (target) {
+                [NSNotificationCenter.defaultCenter
+                    postNotificationName:AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification
+                                  object:target];
+            }
+        }
+    }
+    return NULL;
+}
+
 static unsigned dummy_read(void *ctx, float *dst, unsigned frames) {
     (void)ctx;
     memset(dst, 0, (size_t)frames * 6 * sizeof(float));
@@ -105,6 +130,41 @@ int main(void) {
         fprintf(stderr, "transient failures triggered fallback prematurely\n");
         return 1;
     }
+
+    /* Case 3: concurrent AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification delivery racing
+       renderer restarts and audio_system_spatial_close teardown (__weak -> __strong observer lifetime). */
+    atomic_store(&g_force_fail, 0);
+    atomic_store(&g_ready_media, 1);
+    atomic_store(&g_clock_frames, 48000);
+    atomic_store(&g_notify_stop, 0);
+    pthread_t nt[2];
+    for (int t = 0; t < 2; t++) {
+        if (pthread_create(&nt[t], NULL, flush_notifier_thread, NULL) != 0) return 1;
+    }
+    for (int iter = 0; iter < 30; iter++) {
+        atomic_store(&dead, 0);
+        atomic_store(&g_enqueued_count, 0);
+        void *sh = audio_system_spatial_open(48000, 6, 240, 60, 1.0f, dummy_read, on_spatial_fail, &dead);
+        if (!sh) { fprintf(stderr, "observer stress open failed at %d\n", iter); return 1; }
+        id retained_renderer = (__bridge id)audio_system_spatial_test_renderer(sh);
+        pthread_mutex_lock(&g_target_mu);
+        g_notify_target = retained_renderer;
+        pthread_mutex_unlock(&g_target_mu);
+        struct timespec step = {0, 2500000};   /* 2.5 ms: feeder runs while flush notifications fire */
+        nanosleep(&step, NULL);
+        /* Close while notification threads still hold retained_renderer and keep posting to it during/after dealloc. */
+        audio_system_spatial_close(sh);
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification
+                          object:retained_renderer];
+        pthread_mutex_lock(&g_target_mu);
+        g_notify_target = nil;
+        pthread_mutex_unlock(&g_target_mu);
+        retained_renderer = nil;
+    }
+    atomic_store_explicit(&g_notify_stop, 1, memory_order_release);
+    for (int t = 0; t < 2; t++) pthread_join(nt[t], NULL);
+
     puts("spatial feeder 20-failure fallback ok");
     return 0;
 }
@@ -137,6 +197,7 @@ class AudioRoute(unittest.TestCase):
             harness.write_text(SPATIAL_FEEDER_HARNESS)
             build = subprocess.run(
                 ['xcrun', 'clang', '-std=c11', '-O1', '-fobjc-arc', '-Wall', '-Wextra', '-Werror',
+                 '-fsanitize=undefined', '-fno-sanitize-recover=all',
                  '-DAUDIO_SPATIAL_TEST=1', '-I' + str(ROOT / 'games/totk/runtime'),
                  str(harness), str(ROOT / 'games/totk/runtime/audio_spatial.m'),
                  '-framework', 'Foundation', '-framework', 'AVFoundation', '-framework', 'CoreMedia',

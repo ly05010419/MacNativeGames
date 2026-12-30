@@ -46,8 +46,26 @@ void audio_system_spatial_test_set_classes(Class renderer_cls, Class sync_cls) {
     unsigned long long late, flushes, failures, blocks;
 }
 @end
+static void clear_flush_observer(TOTKSystemSpatial *s) {
+    id obs = s->flushObserver;
+    s->flushObserver = nil;
+    if (obs) [NSNotificationCenter.defaultCenter removeObserver:obs];
+}
 @implementation TOTKSystemSpatial
+- (void)dealloc {
+    clear_flush_observer(self);
+    if (format) { CFRelease(format); format = NULL; }
+    free(buf); buf = NULL;
+}
 @end
+
+#ifdef AUDIO_SPATIAL_TEST
+void *audio_system_spatial_test_renderer(void *handle) {
+    if (!handle) return NULL;
+    TOTKSystemSpatial *s = (__bridge TOTKSystemSpatial *)handle;
+    return (__bridge void *)s->renderer;
+}
+#endif
 
 int audio_system_spatial_available(void) {
 #ifdef AUDIO_SPATIAL_TEST
@@ -79,8 +97,7 @@ static int64_t clock_frames(TOTKSystemSpatial *s) {
    renderer failed (an output it cannot play any more). */
 static int start_renderer(TOTKSystemSpatial *s) {
     if (s->renderer) {
-        if (s->flushObserver) [NSNotificationCenter.defaultCenter removeObserver:s->flushObserver];
-        s->flushObserver = nil;
+        clear_flush_observer(s);
         [s->sync setRate:0];
         [s->renderer flush];
         [s->sync removeRenderer:s->renderer atTime:kCMTimeInvalid completionHandler:nil];
@@ -94,9 +111,13 @@ static int start_renderer(TOTKSystemSpatial *s) {
     if (!s->renderer) return 0;
     if (@available(macOS 12.0, *)) s->renderer.allowedAudioSpatializationFormats = AVAudioSpatializationFormatMonoStereoAndMultichannel;
     [s->sync addRenderer:s->renderer];
-    __unsafe_unretained TOTKSystemSpatial *weak = s;   /* the observer is removed before s goes away */
+    __weak TOTKSystemSpatial *weak = s;
     s->flushObserver = [NSNotificationCenter.defaultCenter addObserverForName:AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification
-        object:s->renderer queue:nil usingBlock:^(NSNotification *note) { (void)note; atomic_store(&weak->flushed, 1); }];
+        object:s->renderer queue:nil usingBlock:^(NSNotification *note) {
+            (void)note;
+            TOTKSystemSpatial *strong = weak;
+            if (strong) atomic_store_explicit(&strong->flushed, 1, memory_order_release);
+        }];
     s->enqueued = 0;
     memset(s->buf, 0, (size_t)s->block * (size_t)s->channels * sizeof(float));
     while (s->enqueued < s->leadFrames) if (!enqueue_block(s, s->buf, s->block)) return 0;
@@ -129,7 +150,7 @@ static void *feeder(void *p) {
                 /* After an automatic flush (the header's advice: go on from the timebase's current time) or a late feeder,
                    the next block starts one lead minus one block ahead of the clock: the gap plays as silence, the anchor
                    stays, and the ring is read at the device's pace again at once (no burst of reads that would underrun it). */
-                if (atomic_exchange(&s->flushed, 0)) { s->flushes++; s->enqueued = now + s->leadFrames - s->block; }
+                if (atomic_exchange_explicit(&s->flushed, 0, memory_order_acquire)) { s->flushes++; s->enqueued = now + s->leadFrames - s->block; }
                 else if (s->enqueued < now) { s->late++; s->enqueued = now + s->leadFrames - s->block; }
                 int n = 0;
                 while (s->enqueued - now < s->leadFrames && s->renderer.isReadyForMoreMediaData && n++ < 64) {
@@ -180,15 +201,17 @@ void *audio_system_spatial_open(int rate, int channels, unsigned block, int lead
         s->sync = [[scls alloc] init];
         if (!s->sync || !start_renderer(s)) {
             fprintf(stderr, "[totk-audio] 【红】spatial renderer could not start\n");
-            if (s->renderer) { [s->sync setRate:0]; [s->renderer flush]; }
-            if (s->flushObserver) [NSNotificationCenter.defaultCenter removeObserver:s->flushObserver];
-            CFRelease(s->format); free(s->buf); return NULL;
+            clear_flush_observer(s);
+            if (s->renderer) { [s->sync setRate:0]; [s->renderer flush]; s->renderer = nil; }
+            s->sync = nil;
+            CFRelease(s->format); s->format = NULL; free(s->buf); s->buf = NULL; return NULL;
         }
         void *handle = (void *)CFBridgingRetain(s);
         if (pthread_create(&s->thread, NULL, feeder, handle)) {
+            clear_flush_observer(s);
             [s->sync setRate:0]; [s->renderer flush];
-            [NSNotificationCenter.defaultCenter removeObserver:s->flushObserver];
-            CFRelease(s->format); free(s->buf); CFBridgingRelease(handle); return NULL;
+            s->renderer = nil; s->sync = nil;
+            CFRelease(s->format); s->format = NULL; free(s->buf); s->buf = NULL; CFBridgingRelease(handle); return NULL;
         }
         s->threadStarted = 1;
         return handle;
@@ -201,8 +224,7 @@ void audio_system_spatial_close(void *handle) {
         TOTKSystemSpatial *s = CFBridgingRelease(handle);
         atomic_store(&s->stop, 1);
         if (s->threadStarted) pthread_join(s->thread, NULL);
-        if (s->flushObserver) [NSNotificationCenter.defaultCenter removeObserver:s->flushObserver];
-        s->flushObserver = nil;
+        clear_flush_observer(s);
         [s->sync setRate:0];
         if (s->renderer) {
             [s->renderer flush];

@@ -2299,7 +2299,7 @@ static int16_t g_aud[AUD_RING * 2];
 static _Atomic uint64_t g_aud_wr, g_aud_rd, g_aud_sent, g_aud_drops;
 static _Atomic int g_link_up, g_aud_bad_rate;
 static int g_aud_keep_mac;
-extern void (*runtime_audio_tap)(float *out, unsigned frames, int rate) __attribute__((weak_import));
+extern void (* _Atomic runtime_audio_tap)(float *out, unsigned frames, int rate) __attribute__((weak_import));
 static void vr_audio_tap(float *out, unsigned frames, int rate) {   // CoreAudio thread: no locks, no logging
     if (!atomic_load_explicit(&g_link_up, memory_order_acquire)) return;
     if (rate != 48000) { atomic_store(&g_aud_bad_rate, rate); return; }
@@ -2333,7 +2333,7 @@ static void audio_start(void) {
     g_aud_keep_mac = mac && !strcmp(mac, "1");
     pthread_t t; if (pthread_create(&t, NULL, audio_main, NULL)) { VLOG("【红】no audio thread: headset audio off"); return; }
     pthread_detach(t);
-    runtime_audio_tap = vr_audio_tap;
+    atomic_store_explicit(&runtime_audio_tap, vr_audio_tap, memory_order_release);
     VLOG("headset audio on: the game's mix at 48 kHz over the link%s", g_aud_keep_mac ? ", the Mac plays it too (TOTK_VR_AUDIO_MAC=1)" : "; the Mac's speakers are silent while the headset is connected (TOTK_VR_AUDIO_MAC=1 keeps them)");
 }
 

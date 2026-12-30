@@ -12,6 +12,7 @@ void ipc_out(IpcResponse *r, const void *p, uint32_t n) { (void)r; (void)p; (voi
 _Noreturn void ipc_unimplemented(const IpcSession *s, const IpcRequest *r) { (void)s; (void)r; runtime_fail("unexpected IPC"); }
 uint32_t runtime_event_new(void) { return 1; }
 uint32_t runtime_event_readable(uint32_t h) { return h; }
+#if AUDIO_HAS_SPATIAL
 /* Stand-in system spatial handle for deterministic route-teardown and 20-failure fallback checks without audio hardware. */
 typedef struct {
     AudioSpatialRead read;
@@ -83,6 +84,7 @@ void audio_system_spatial_close(void *handle) {
 }
 int audio_system_spatial_available(void) { return g_fake_spatial_avail; }
 int runtime_setting_word(const char *name, char *word, size_t size) { (void)name; (void)word; (void)size; return 0; }
+#endif
 
 static void splitter(Mixer *m, int id, int destination_id, int mix, float volume) {
     m->split[id].ndest = 1;
@@ -240,6 +242,138 @@ static void probe_vr_tap(float *out, unsigned frames, int rate) {
     if (g_tap_mute) memset(out, 0, (size_t)frames * 2 * sizeof(float));
 }
 
+/* Handoff race fault-injection state (Finding 2): pauses output_push right after it observed consumer==0 and updated wr,
+   so another thread can activate a new consumer and reset rd while output_push is mid-flight. */
+static _Atomic int g_handoff_hook_armed, g_handoff_hook_entered;
+static void handoff_race_hook(Mixer *m) {
+    (void)m;
+    if (atomic_exchange_explicit(&g_handoff_hook_armed, 0, memory_order_seq_cst)) {
+        atomic_store_explicit(&g_handoff_hook_entered, 1, memory_order_seq_cst);
+        struct timespec ts = {0, 10000000};   /* 10 ms: let consumer_activate run concurrently */
+        nanosleep(&ts, NULL);
+    }
+}
+typedef struct { Mixer *m; const float *src; } PushThreadArg;
+static void *single_push_thread(void *p) {
+    PushThreadArg *a = p;
+    output_push(a->m, a->src, 240);
+    return NULL;
+}
+
+/* Legacy VR tap (2ch and 6ch retention + muting across all active channels) and consumer_activate handoff serialization,
+   exercised in both spatial and non-spatial builds. */
+static int legacy_vr_and_handoff(void) {
+    int failed = 0;
+    runtime_audio_hold(0);
+    Mixer *m = calloc(1, sizeof *m);
+    m->frame = 240; m->rate = 48000;
+    atomic_store(&m->playing, 1);
+    atomic_store(&m->fold[0], 0.5f); atomic_store(&m->fold[1], 0.25f); atomic_store(&m->fold[2], 0.125f);
+    float two[240 * 2], six[240 * 6], lfe_only[240 * 6], out[512 * 6];
+    for (int k = 0; k < 240; k++) {
+        two[2 * k] = 0.3f; two[2 * k + 1] = -0.4f;
+        const float f[6] = {0.1f, 0.2f, 0.4f, 0.9f, 0.8f, -0.8f};
+        memcpy(&six[6 * k], f, sizeof f);
+        const float lf[6] = {0.0f, 0.0f, 0.0f, 0.9f, 0.0f, 0.0f};
+        memcpy(&lfe_only[6 * k], lf, sizeof lf);
+    }
+    float fold_l = 0.5f * 0.1f + 0.25f * 0.4f + 0.125f * 0.8f;
+    float fold_r = 0.5f * 0.2f + 0.25f * 0.4f - 0.125f * 0.8f;
+
+    atomic_store_explicit(&runtime_audio_tap, probe_vr_tap, memory_order_release);
+    /* 1. Legacy 2ch retain & mute. */
+    m->channels = 2; m->out_ch = 2; consumer_activate(m);
+    AudioBufferList io2 = {1, {{2, sizeof out, out}}};
+    for (int n = 0; n < 8; n++) output_push(m, two, 240);
+    g_tap_calls = 0; g_tap_mute = 0;
+    pull(m, NULL, NULL, 0, 240, &io2);
+    if (g_tap_calls != 1 || fabsf(out[0] - 0.3f) > 1e-6f || fabsf(out[1] + 0.4f) > 1e-6f) {
+        fprintf(stderr, "VR tap legacy 2ch retain failed\n"); failed = 1;
+    }
+    g_tap_calls = 0; g_tap_mute = 1;
+    pull(m, NULL, NULL, 0, 240, &io2);
+    for (int k = 0; k < 240 * 2; k++) if (out[k] != 0.0f) {
+        fprintf(stderr, "VR tap legacy 2ch mute left sample %d nonzero\n", k); failed = 1; break;
+    }
+
+    /* 2. Legacy 6ch retain (including LFE-only frames) & mute (all 6/6 channels zeroed, not 2/6). */
+    consumer_deactivate(m);
+    m->channels = 6; m->out_ch = 6; consumer_activate(m);
+    AudioBufferList io6 = {1, {{6, sizeof out, out}}};
+    for (int n = 0; n < 8; n++) output_push(m, six, 240);
+    g_tap_calls = 0; g_tap_mute = 0;
+    pull(m, NULL, NULL, 0, 240, &io6);
+    if (g_tap_calls != 1 || g_tap_frames != 240 || g_tap_rate != 48000 ||
+        fabsf(g_tap_first[0] - fold_l) > 1e-6f || fabsf(g_tap_first[1] - fold_r) > 1e-6f) {
+        fprintf(stderr, "VR tap legacy 6ch fold failed (calls=%d first=%g,%g want=%g,%g)\n",
+                g_tap_calls, g_tap_first[0], g_tap_first[1], fold_l, fold_r);
+        failed = 1;
+    }
+    for (int k = 0; k < 240 * 6; k++) if (fabsf(out[k] - six[k]) > 1e-6f) {
+        fprintf(stderr, "VR tap legacy 6ch retain altered channel sample %d (%g != %g)\n", k, out[k], six[k]);
+        failed = 1; break;
+    }
+    g_tap_calls = 0; g_tap_mute = 1;
+    pull(m, NULL, NULL, 0, 240, &io6);
+    for (int k = 0; k < 240 * 6; k++) if (out[k] != 0.0f) {
+        fprintf(stderr, "VR tap legacy 6ch mute left sample %d (%g) unmuted\n", k, out[k]);
+        failed = 1; break;
+    }
+    /* LFE-only 6ch frame: folded stereo is 0.0f, but retain (g_tap_mute=0) must still preserve LFE=0.9f! */
+    consumer_activate(m);
+    for (int n = 0; n < 8; n++) output_push(m, lfe_only, 240);
+    g_tap_calls = 0; g_tap_mute = 0;
+    pull(m, NULL, NULL, 0, 240, &io6);
+    if (g_tap_calls != 1 || fabsf(g_tap_first[0]) > 1e-6f || fabsf(g_tap_first[1]) > 1e-6f ||
+        fabsf(out[3] - 0.9f) > 1e-6f || fabsf(out[6 * 239 + 3] - 0.9f) > 1e-6f) {
+        fprintf(stderr, "VR tap legacy 6ch LFE-only retain failed (LFE=%g)\n", out[3]);
+        failed = 1;
+    }
+    atomic_store_explicit(&runtime_audio_tap, NULL, memory_order_release);
+
+    /* 3. Deterministic barrier-injected output_push(!consumer) vs consumer_activate() reopen race. */
+    consumer_deactivate(m);
+    atomic_store(&m->wr, 2400); atomic_store(&m->rd, 2400);
+    g_test_push_noconsumer_hook = handoff_race_hook;
+    atomic_store(&g_handoff_hook_entered, 0);
+    atomic_store(&g_handoff_hook_armed, 1);
+    PushThreadArg parg = {m, six};
+    pthread_t pt;
+    if (pthread_create(&pt, NULL, single_push_thread, &parg) != 0) runtime_fail("pthread");
+    while (!atomic_load_explicit(&g_handoff_hook_entered, memory_order_seq_cst)) sched_yield();
+    /* output_push has already observed consumer==0 and written wr=2640, and is sleeping before its rd write.
+       Activating a new consumer must serialize cleanly so rd is never clobbered after activation. */
+    consumer_activate(m);
+    pthread_join(pt, NULL);
+    g_test_push_noconsumer_hook = NULL;
+    if (atomic_load(&m->wr) != 2640 || atomic_load(&m->rd) != 2640 || atomic_load(&m->consumer) != 1) {
+        fprintf(stderr, "handoff barrier race: wr=%llu rd=%llu consumer=%d\n",
+                (unsigned long long)atomic_load(&m->wr), (unsigned long long)atomic_load(&m->rd), atomic_load(&m->consumer));
+        failed = 1;
+    }
+    for (int n = 0; n < 4; n++) output_push(m, six, 240);   /* 960 frames for prefill */
+    pull(m, NULL, NULL, 0, 240, &io6);
+    if (!m->ready || atomic_load(&m->rd) != 2880) {
+        fprintf(stderr, "post-handoff pull failed: ready=%d rd=%llu\n", m->ready, (unsigned long long)atomic_load(&m->rd));
+        failed = 1;
+    }
+    free(m);
+    if (!failed) puts("legacy VR tap (2ch/6ch retain+mute) and consumer handoff serialization passed");
+    return failed;
+}
+
+#if AUDIO_HAS_SPATIAL
+static _Atomic int g_stress_stop, g_stress_bad;
+static void *stress_push_thread(void *p) {
+    PushThreadArg *a = p;
+    while (!atomic_load_explicit(&g_stress_stop, memory_order_acquire)) {
+        output_push(a->m, a->src, 240);
+        uint64_t rd = atomic_load_explicit(&a->m->rd, memory_order_seq_cst);
+        uint64_t wr = atomic_load_explicit(&a->m->wr, memory_order_seq_cst);
+        if (rd > wr) atomic_store(&g_stress_bad, 1);
+    }
+    return NULL;
+}
 /* Mock HAL query and direct AudioUnit open for route teardown, 20-failure fallback and device-switch tests. */
 static AudioObjectID g_mock_dev_id;
 static AudioDeviceInfo g_mock_dev_info;
@@ -253,7 +387,7 @@ static int mock_query_output(AudioObjectID *id, char *name, size_t name_size, Au
 static int mock_open_direct(Mixer *m, int out_ch) {
     if (!g_mock_direct_ok) return 0;
     m->out_ch = out_ch;
-    atomic_store_explicit(&m->consumer, 1, memory_order_release);
+    consumer_activate(m);
     return 1;
 }
 
@@ -345,17 +479,60 @@ static int spatial_output(void) {
     while (atomic_load(&m->wr) - atomic_load(&m->rd) > 960) pull(m, NULL, NULL, 0, 240, &io);
     if (audio_mixer_pace(&r) != 1 || m->pace.stalled) { fprintf(stderr, "pacing: the consumer moved, room in the ring: render\n"); failed = 1; }
 
-    /* 4. VR audio tap compatibility: legacy parity (2-ch and 6-ch) + spatial fold across stereo, surround, speaker-spatial and system-spatial. */
-    runtime_audio_tap = probe_vr_tap;
-    /* Legacy 6-ch: exact main parity (pull passes buffer directly to runtime_audio_tap even when channels == 6). */
+    /* 3b. Zero prefill (TOTK_AUDIO_PREFILL_MS=0) with 240-sample guest frames and 512-sample device buffer:
+       must render 3 frames (720 >= 512) immediately with 0 timeouts/stalls and start playback on the first 512 pull. */
+    g_test_prefill_blocks = 0;
+    atomic_store(&m->period, 512u);
+    m->ready = 0;
+    atomic_store(&m->rd, atomic_load(&m->wr));
+    m->pace = (AudioPace){.last_rd = atomic_load(&m->rd)};
+    uint64_t underruns_before = atomic_load(&m->underruns);
+    uint64_t zp_t0 = monotonic_ns();
+    for (int f = 0; f < 3; f++) {
+        if (audio_mixer_pace(&r) != 1 || m->pace.timeouts != 0 || m->pace.stalled != 0) {
+            fprintf(stderr, "zero-prefill 240/512 stalled early at frame %d (timeouts=%d stalled=%d)\n",
+                    f, m->pace.timeouts, m->pace.stalled);
+            failed = 1;
+        }
+        output_push(m, six, 240);
+    }
+    uint64_t zp_ms = (monotonic_ns() - zp_t0) / 1000000ull;
+    if (zp_ms >= 20 || atomic_load(&m->wr) - atomic_load(&m->rd) != 720) {
+        fprintf(stderr, "zero-prefill 240/512 initial fill took %llu ms or wrong backlog %llu\n",
+                (unsigned long long)zp_ms, (unsigned long long)(atomic_load(&m->wr) - atomic_load(&m->rd)));
+        failed = 1;
+    }
+    pull(m, NULL, NULL, 0, 512, &io);
+    if (!m->ready || atomic_load(&m->underruns) != underruns_before ||
+        atomic_load(&m->wr) - atomic_load(&m->rd) != 208) {
+        fprintf(stderr, "zero-prefill 240/512 first 512 pull failed: ready=%d underruns=%llu->%llu backlog=%llu\n",
+                m->ready, (unsigned long long)underruns_before, (unsigned long long)atomic_load(&m->underruns),
+                (unsigned long long)(atomic_load(&m->wr) - atomic_load(&m->rd)));
+        failed = 1;
+    }
+    g_test_prefill_blocks = -1;
+    atomic_store(&m->period, 240u);
+
+    /* 4. VR audio tap compatibility: legacy 6-ch retain & mute + spatial fold across stereo, surround, speaker-spatial and system-spatial. */
+    atomic_store_explicit(&runtime_audio_tap, probe_vr_tap, memory_order_release);
+    /* Legacy 6-ch: folds 5.1 -> stereo for the tap; retain preserves all 6 channels, mute zeroes all 6/6 channels. */
     m->route = AUDIO_ROUTE_LEGACY; m->channels = 6; m->out_ch = 6; io.mBuffers[0].mNumberChannels = 6;
+    m->ready = 0; atomic_store(&m->rd, atomic_load(&m->wr));
     for (int n = 0; n < 8; n++) output_push(m, six, 240);
     g_tap_calls = 0; g_tap_mute = 0;
     pull(m, NULL, NULL, 0, 240, &io);
     if (g_tap_calls != 1 || g_tap_frames != 240 || g_tap_rate != 48000 ||
-        fabsf(g_tap_first[0] - 0.1f) > 1e-6f || fabsf(g_tap_first[1] - 0.2f) > 1e-6f) {
-        fprintf(stderr, "VR tap legacy 6ch parity failed (calls=%d first=%g,%g)\n", g_tap_calls, g_tap_first[0], g_tap_first[1]);
+        fabsf(g_tap_first[0] - l) > 1e-6f || fabsf(g_tap_first[1] - rr) > 1e-6f) {
+        fprintf(stderr, "VR tap legacy 6ch fold failed (calls=%d first=%g,%g)\n", g_tap_calls, g_tap_first[0], g_tap_first[1]);
         failed = 1;
+    }
+    for (int k = 0; k < 240 * 6; k++) if (fabsf(out[k] - six[k]) > 1e-6f) {
+        fprintf(stderr, "VR tap legacy 6ch retain failed at %d\n", k); failed = 1; break;
+    }
+    g_tap_calls = 0; g_tap_mute = 1;
+    pull(m, NULL, NULL, 0, 240, &io);
+    for (int k = 0; k < 240 * 6; k++) if (out[k] != 0.0f) {
+        fprintf(stderr, "VR tap legacy 6ch mute left sample %d nonzero\n", k); failed = 1; break;
     }
     /* Spatial stereo route: folded stereo passed to tap, mute zeroes output. */
     m->route = AUDIO_ROUTE_STEREO; m->out_ch = 2; io.mBuffers[0].mNumberChannels = 2;
@@ -366,10 +543,15 @@ static int spatial_output(void) {
         out[0] != 0.0f || out[1] != 0.0f) {
         fprintf(stderr, "VR tap spatial stereo failed\n"); failed = 1;
     }
-    /* Spatial surround route (tap installed after route opened): folds 5.1 -> stereo for tap and silences all 6 channels incl. LFE. */
+    /* Spatial surround route (tap installed after route opened): retain keeps all 6 channels; mute zeroes all 6 channels incl. LFE. */
     m->route = AUDIO_ROUTE_SURROUND; m->out_ch = 6; io.mBuffers[0].mNumberChannels = 6;
     atomic_store(&m->tap_rebuilt, 0);
     for (int n = 0; n < 8; n++) output_push(m, six, 240);
+    g_tap_calls = 0; g_tap_mute = 0;
+    pull(m, NULL, NULL, 0, 240, &io);
+    for (int k = 0; k < 240 * 6; k++) if (fabsf(out[k] - six[k]) > 1e-6f) {
+        fprintf(stderr, "VR tap surround retain altered sample %d\n", k); failed = 1; break;
+    }
     g_tap_calls = 0; g_tap_mute = 1;
     pull(m, NULL, NULL, 0, 240, &io);
     if (g_tap_calls != 1 || fabsf(g_tap_first[0] - l) > 1e-6f || fabsf(g_tap_first[1] - rr) > 1e-6f ||
@@ -377,7 +559,7 @@ static int spatial_output(void) {
         fprintf(stderr, "VR tap spatial surround fold failed\n"); failed = 1;
     }
     for (int k = 0; k < 240 * 6; k++) if (out[k] != 0.0f) { fprintf(stderr, "VR tap surround did not mute sample %d\n", k); failed = 1; break; }
-    /* Spatial speaker-spatial route (spatial_in_pull): folds 5.1 -> stereo for tap; keep-Mac writes folded stereo to FL/FR, mute zeroes all 6 buses. */
+    /* Spatial speaker-spatial route (spatial_in_pull): folds 5.1 -> stereo for tap; mute zeroes all 6 buses. */
     float bus_buf[6][240];
     AudioBufferList spk_io = {.mNumberBuffers = 6};
     for (int c = 0; c < 6; c++) spk_io.mBuffers[c] = (AudioBuffer){1, sizeof bus_buf[c], bus_buf[c]};
@@ -400,7 +582,7 @@ static int spatial_output(void) {
         fprintf(stderr, "VR tap system-spatial fold failed\n"); failed = 1;
     }
     for (int k = 0; k < 240 * 6; k++) if (out[k] != 0.0f) { fprintf(stderr, "VR tap system-spatial did not mute sample %d\n", k); failed = 1; break; }
-    runtime_audio_tap = NULL;
+    atomic_store_explicit(&runtime_audio_tap, NULL, memory_order_release);
 
     /* 1 & 2. Route teardown concurrency invariant (join feeder BEFORE clearing consumer) + 20-failure feeder fallback & device switch. */
     g_test_query_output = mock_query_output;
@@ -476,6 +658,40 @@ static int spatial_output(void) {
     output_close_route(m);
     g_out[0] = NULL;
     pthread_mutex_unlock(&g_out_mu);
+    /* Concurrent route close + reopen racing a continuous output_push thread. */
+    g_mock_direct_ok = 1;
+    g_mock_dev_id = 303;
+    g_mock_dev_info = (AudioDeviceInfo){.present = 1, .transport = AUDIO_FOURCC('u', 's', 'b', ' '), .channels = 2};
+    atomic_store(&g_stress_stop, 0);
+    atomic_store(&g_stress_bad, 0);
+    PushThreadArg sarg = {m, six};
+    pthread_t st;
+    if (pthread_create(&st, NULL, stress_push_thread, &sarg) != 0) runtime_fail("stress pthread");
+    io.mBuffers[0].mNumberChannels = 2;
+    for (int iter = 0; iter < 60; iter++) {
+        pthread_mutex_lock(&g_out_mu);
+        output_close_route(m);
+        output_open_route(m, "stress reopen");
+        pthread_mutex_unlock(&g_out_mu);
+        uint64_t expected_rd = atomic_load_explicit(&m->rd, memory_order_seq_cst);
+        struct timespec pause_ts = {0, 200000};   /* 0.2 ms: let stress_push_thread push frames while consumer==1 */
+        nanosleep(&pause_ts, NULL);
+        if (atomic_load_explicit(&m->rd, memory_order_seq_cst) != expected_rd)
+            atomic_store(&g_stress_bad, 1);   /* output_push clobbered consumer-owned rd after reopen! */
+        pull(m, NULL, NULL, 0, 240, &io);
+        if (atomic_load_explicit(&m->rd, memory_order_seq_cst) < expected_rd)
+            atomic_store(&g_stress_bad, 1);
+    }
+    atomic_store_explicit(&g_stress_stop, 1, memory_order_release);
+    pthread_join(st, NULL);
+    pthread_mutex_lock(&g_out_mu);
+    output_close_route(m);
+    pthread_mutex_unlock(&g_out_mu);
+    if (atomic_load(&g_stress_bad)) {
+        fprintf(stderr, "concurrent route reopen stress saw invalid rd > wr\n");
+        failed = 1;
+    }
+
     g_test_query_output = NULL;
     g_test_open_direct = NULL;
     g_fake_spatial_avail = 0;
@@ -486,13 +702,17 @@ static int spatial_output(void) {
     if (!failed) puts("spatial output: stereo fold, 5.1 copy, device pacing, route safety and VR tap passed");
     return failed;
 }
+#endif
 
 int main(void) {
     setenv("TOTK_AUDIO_OFF", "1", 1); unsetenv("TOTK_AUDIO_CAPTURE");
     int failed = eos_samples();
     for (int i = 0; i < 4; ++i) failed += run_case(i);
     failed += run_case_51();
+    failed += legacy_vr_and_handoff();
+#if AUDIO_HAS_SPATIAL
     failed += spatial_output();
+#endif
     if (failed) return 1;
     puts("4 audio routing graphs / 64 stereo frames (128 channel samples) passed");
     puts("1 5.1 surround routing graph / 16 surround frames (96 channel samples) passed");

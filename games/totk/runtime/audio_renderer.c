@@ -40,7 +40,7 @@ static AudioRenderer *renderer_new(const AudrenParameter *p) {
     need(r->voices && r->pools && r->mixes && r->sinks && r->effects && r->channels, "renderer tables");
     pthread_mutex_init(&r->lock, NULL);
     r->event = runtime_event_new();
-    r->state = 1;   /* stopped */
+    __atomic_store_n(&r->state, 1, __ATOMIC_RELAXED);   /* stopped */
     return r;
 }
 
@@ -289,9 +289,9 @@ static void *render_thread(void *p) {
         /* Spatial audio on (audio_route.h): the frame waits for the output device to take audio from the ring, so the
            mix runs on the device's clock and the ring stays at its target; otherwise (and while the device stalls) the
            wall clock below, as before. */
-        int paced = __atomic_load_n(&r->state, __ATOMIC_RELAXED) == 0 && audio_mixer_pace(r);
+        int paced = audio_mixer_pace(r);
         pthread_mutex_lock(&r->lock);
-        if (r->state == 0) {
+        if (__atomic_load_n(&r->state, __ATOMIC_RELAXED) == 0) {
             audio_voices_prepare(r);
             audio_mixer_render(r, frame);
             for (int i = 0; i < r->param.voice_count; i++) advance_voice(r, &r->voices[i], frame);
@@ -326,7 +326,7 @@ static void renderer_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *r
     case 0: { int32_t v = r->param.sample_rate; IPC_OUT(rs, v); return; }
     case 1: { int32_t v = r->param.sample_count; IPC_OUT(rs, v); return; }
     case 2: { int32_t v = r->param.mix_buffer_count; IPC_OUT(rs, v); return; }
-    case 3: { uint32_t v = r->state; IPC_OUT(rs, v); return; }
+    case 3: { uint32_t v = __atomic_load_n(&r->state, __ATOMIC_ACQUIRE); IPC_OUT(rs, v); return; }
     case 4: case 10: {   /* RequestUpdate / RequestUpdateAuto: out(output), out(performance), in(input) */
         IpcBuffer in = pick(rq->a, rq->na, rq->x, rq->nx, 0);
         IpcBuffer out = pick(rq->b, rq->nb, rq->c, rq->nc, 0), perf = pick(rq->b, rq->nb, rq->c, rq->nc, 1);
@@ -342,8 +342,8 @@ static void renderer_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *r
         for (unsigned i = 0; i < rq->nc && rq->cmd == 10; i++) if (rq->c[i].size && (i >= rq->nb || !rq->b[i].size)) rs->xout[rs->nxout++] = (IpcBuffer){rq->c[i].addr, rq->c[i].size, i};
         return;
     }
-    case 5: pthread_mutex_lock(&r->lock); r->state = 0;audio_mixer_set_running(r,1); pthread_mutex_unlock(&r->lock); return;
-    case 6: pthread_mutex_lock(&r->lock); r->state = 1;audio_mixer_set_running(r,0); pthread_mutex_unlock(&r->lock); return;
+    case 5: pthread_mutex_lock(&r->lock); __atomic_store_n(&r->state, 0, __ATOMIC_RELEASE); audio_mixer_set_running(r,1); pthread_mutex_unlock(&r->lock); return;
+    case 6: pthread_mutex_lock(&r->lock); __atomic_store_n(&r->state, 1, __ATOMIC_RELEASE); audio_mixer_set_running(r,0); pthread_mutex_unlock(&r->lock); return;
 #if defined(GAME_FEFW)
     case 7: { uint32_t evh = runtime_event_readable(r->event);
         static int logged7; if (!logged7++) fprintf(stderr, "[totk-audio] IAudioRenderer cmd 7 QuerySystemEvent -> readable=%#x\n", evh);
@@ -385,7 +385,7 @@ static void manager_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs
         AudrenParameter p = IPC_ARG(rq, AudrenParameter, 0);
         need(rq->ncopy >= 1, "OpenAudioRenderer handles");
         AudioRenderer *r = renderer_new(&p);
-        r->running = 1; audio_mixer_open(r);
+        __atomic_store_n(&r->running, 1, __ATOMIC_RELAXED); audio_mixer_open(r);
         need(pthread_create(&r->thread, NULL, render_thread, r) == 0, "render thread");
         fprintf(stderr, "[totk-audio] renderer open %d Hz x%d, voices %d effects %d submixes %d sinks %d splitters %d/%d REV%d\n", p.sample_rate, p.sample_count,
                 p.voice_count, p.effect_count, p.submix_count, p.sink_count, p.splitter_count, p.splitter_destination_count, revision_number(p.revision));

@@ -125,8 +125,14 @@ static inline void audio_fold_51(const float *in, const float coef[3], float *l,
 typedef struct { uint64_t last_rd; int timeouts; int stalled; } AudioPace;
 typedef enum { AUDIO_PACE_RENDER, AUDIO_PACE_WAIT, AUDIO_PACE_CLOCK } AudioPaceStep;
 
-static inline uint64_t audio_pace_target(uint64_t prefill_frames, uint64_t period_frames, uint64_t ring_frames) {
+static inline uint64_t audio_prefill_frames(uint64_t prefill_frames, uint64_t pull_frames, uint64_t ring_frames) {
+    uint64_t p = prefill_frames < pull_frames ? pull_frames : prefill_frames;
+    return p > ring_frames ? ring_frames : p;
+}
+static inline uint64_t audio_pace_target(uint64_t prefill_frames, uint64_t period_frames, uint64_t frame, uint64_t ring_frames) {
+    uint64_t watermark = audio_prefill_frames(prefill_frames, period_frames, ring_frames);
     uint64_t t = prefill_frames + period_frames;
+    if (t < watermark + frame) t = watermark + frame;
     return t > ring_frames ? ring_frames : t;
 }
 /* One decision: rd / wr are the ring's read and write positions, frame the renderer's frame, timed_out whether the last

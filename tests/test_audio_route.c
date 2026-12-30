@@ -97,11 +97,15 @@ static void fold(void) {
 /* A simulated device pulling `period` frames every `period` frames of time while the renderer paces itself:
    the backlog must stay within [target - period, target] and the renderer must keep up (no underrun). */
 static void pacing_sim(uint64_t frame, uint64_t period, uint64_t prefill) {
-    const uint64_t ring = 16384, target = audio_pace_target(prefill, period, ring);
+    const uint64_t ring = 16384, target = audio_pace_target(prefill, period, frame, ring);
+    const uint64_t watermark = audio_prefill_frames(prefill, period, ring);
     AudioPace p = {0};
     uint64_t rd = 0, wr = 0, underruns = 0, renders = 0, max_backlog = 0;
     /* Prefill as the renderer would at the start: render until the target. */
     while (audio_pace_step(&p, rd, wr, frame, target, 0) == AUDIO_PACE_RENDER) { wr += frame; renders++; }
+    EXPECT(wr - rd >= watermark, "frame %llu period %llu prefill %llu: initial fill %llu below watermark %llu",
+           (unsigned long long)frame, (unsigned long long)period, (unsigned long long)prefill,
+           (unsigned long long)(wr - rd), (unsigned long long)watermark);
     for (uint64_t t = 0; t < 48000 * 10; t += period) {   /* ten seconds of device pulls */
         if (wr - rd < period) underruns++;
         rd += (wr - rd < period) ? wr - rd : period;
@@ -121,13 +125,34 @@ static void pacing_sim(uint64_t frame, uint64_t period, uint64_t prefill) {
 static void pacing(void) {
     pacing_sim(240, 240, 960);    /* 5 ms device buffer (asked for), 20 ms prefill */
     pacing_sim(240, 512, 960);    /* the device kept 512 frames */
+    pacing_sim(240, 512, 0);      /* zero prefill with 240-sample guest frames and 512-sample device buffer: must reach 720 >= 512 without stalling at 480 */
+    pacing_sim(240, 256, 0);      /* zero prefill with 256-sample device buffer */
+    pacing_sim(240, 1024, 0);     /* zero prefill with 1024-sample device buffer */
     pacing_sim(240, 480, 0);      /* the AVSampleBufferAudioRenderer feeder's 10 ms chunks, no prefill */
+    pacing_sim(240, 128, 0);      /* device period smaller than guest frame, zero prefill */
+    pacing_sim(240, 128, 960);    /* device period smaller than guest frame, 20 ms prefill */
     pacing_sim(160, 160, 640);    /* a 32 kHz renderer: 5 ms frames of 160 */
+    pacing_sim(160, 512, 0);      /* 32 kHz renderer with 512-frame device and zero prefill */
+
+    /* Zero prefill with 240/512 and arbitrary phase offset: never stops below the consumer's 512-frame watermark. */
+    {
+        uint64_t wm = audio_prefill_frames(0, 512, 16384), tgt = audio_pace_target(0, 512, 240, 16384);
+        EXPECT(wm == 512 && tgt == 752, "unified 0-prefill 240/512 watermark (%llu) and target (%llu)",
+               (unsigned long long)wm, (unsigned long long)tgt);
+        for (uint64_t phase = 0; phase < 240; phase += 17) {
+            AudioPace zp = {0};
+            uint64_t zrd = 1000, zwr = 1000 + phase;
+            while (audio_pace_step(&zp, zrd, zwr, 240, tgt, 0) == AUDIO_PACE_RENDER) zwr += 240;
+            EXPECT(zwr - zrd >= wm && !zp.timeouts && !zp.stalled,
+                   "phase %llu stopped at backlog %llu < %llu", (unsigned long long)phase,
+                   (unsigned long long)(zwr - zrd), (unsigned long long)wm);
+        }
+    }
 
     /* A stalled consumer: after AUDIO_PACE_STALL timeouts the renderer goes back to the wall clock, and returns to the
        device's pace as soon as the consumer moves. */
     AudioPace p = {0};
-    uint64_t target = audio_pace_target(960, 240, 16384), rd = 100, wr = 100 + target;
+    uint64_t target = audio_pace_target(960, 240, 240, 16384), rd = 100, wr = 100 + target;
     EXPECT(audio_pace_step(&p, rd, wr, 240, target, 0) == AUDIO_PACE_WAIT, "full ring: wait");
     for (int i = 0; i < AUDIO_PACE_STALL; i++) EXPECT(audio_pace_step(&p, rd, wr, 240, target, 1) == AUDIO_PACE_WAIT, "timeout %d: still waiting", i);
     EXPECT(audio_pace_step(&p, rd, wr, 240, target, 1) == AUDIO_PACE_CLOCK, "stalled: wall clock");
@@ -138,7 +163,9 @@ static void pacing(void) {
     EXPECT(audio_pace_timeout_ns(240, 240, 48000) == 10000000ull, "timeout 240+240 frames = 10 ms");
     EXPECT(audio_pace_timeout_ns(512, 240, 48000) == 15666666ull, "timeout 512+240 frames");
     EXPECT(audio_pace_timeout_ns(0, 240, 48000) == 10000000ull, "timeout at least two frames");
-    EXPECT(audio_pace_target(960, 240, 16384) == 1200 && audio_pace_target(20000, 240, 16384) == 16384, "target");
+    EXPECT(audio_prefill_frames(0, 512, 16384) == 512 && audio_prefill_frames(960, 512, 16384) == 960 &&
+           audio_prefill_frames(20000, 512, 16384) == 16384, "prefill watermark");
+    EXPECT(audio_pace_target(960, 240, 240, 16384) == 1200 && audio_pace_target(20000, 240, 240, 16384) == 16384, "target");
     EXPECT(audio_buffer_frames(240, 15, 4096) == 240 && audio_buffer_frames(240, 256, 4096) == 256 && audio_buffer_frames(240, 15, 128) == 128,
            "buffer frames within the device's range");
 }
