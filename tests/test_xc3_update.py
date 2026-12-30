@@ -86,6 +86,7 @@ class Update(UpdateCases, unittest.TestCase):
         made = dict(word.split('=', 1) for word in words if '=' in word)
         if name == 'venv':
             self.write(self.work / 'venv/bin/python', b'python')
+            self.write(self.work / 'venv/lib/python3.14/site-packages/pip/__main__.py', b'')   # tools/work_env.py
         elif name == 'extract-code':
             folder = 'v221' if words[2] == str(self.update) else 'v100'
             for file in self.pins[folder]['exefs_sha256']:

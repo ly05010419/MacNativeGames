@@ -1,6 +1,6 @@
 """Deterministic ARM64 async sync publication regression test for nvn_queue_order.inc + hle_nvn.c.
 
-Verifies under OOT_QUEUE_ORDER=1 + OOT_QO_ASYNC=1 (GAME_BOTW2 and GAME_TOTK2 defaults) that:
+Verifies under OOT_QUEUE_ORDER=1 + OOT_QO_ASYNC=1 (GAME_TOTK2's default; an option on GAME_BOTW2) that:
 1. While the async queue-order resolver thread is paused before qo_psync_resolve, zero-timeout nvnSyncWait(s, 0)
    polling returns TIMEOUT_EXPIRED and never observes fenced == 1 with stale fence == 0.
 2. Once released across hundreds of rapid submit -> fence -> async-resolve -> poll/wait -> reuse cycles (both with
@@ -93,7 +93,7 @@ static NVNqueue g_q;
 int main(void) {
     signal(SIGSEGV, on_crash); signal(SIGBUS, on_crash); signal(SIGABRT, on_crash);
     alarm(30);
-    assert(QO_DEFAULT == 1 && QO_ASYNC_DEFAULT == 1);
+    assert(qo_on() && qo_async());
     /* Build a minimal valid command recording (1 UBO bind -> OP_END). */
     h_nvnCommandBufferInitialize(&g_cb, NULL);
     h_nvnCommandBufferAddCommandMemory(&g_cb, NULL, 0x100000, 1 << 16);
@@ -231,7 +231,7 @@ class QueueOrderSyncPublish(unittest.TestCase):
                 exe = self._build(defines, Path(d))
                 for lag in ('0', '1'):
                     with self.subTest(config=name, sync_lag=lag):
-                        env = {**os.environ, 'TOTK_SYNC_LAG': lag}
+                        env = {**os.environ, 'OOT_QUEUE_ORDER': '1', 'OOT_QO_ASYNC': '1', 'TOTK_SYNC_LAG': lag}
                         run = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=30)
                         self.assertEqual(run.returncode, 0, run.stdout + run.stderr[-2000:])
                         self.assertIn('0 zero-fence', run.stdout)

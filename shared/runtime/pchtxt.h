@@ -21,11 +21,68 @@
 #include <errno.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 
 typedef struct { uint32_t off, size; } PchtxtSite;
 
 static int pchtxt_hex_digit(char c) {
     return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+/* main.rewritten-words: "MNGWORD1", the rewritten image's 64-hex SHA-256 (m->digest), u32 count, u32 word offsets
+   (4-byte aligned, strictly ascending, all inside [0, image_end)), little-endian (scripts/rewritten_words.py). */
+static uint32_t *pchtxt_load_rewritten_words(const Module *m, uint64_t image_end, uint32_t *out_count) {
+    *out_count = 0;
+    if (!m->digest || strlen(m->digest) != 64)
+        runtime_fail("TOTK_PCHTXT: rewritten main has no verified SHA-256 digest");
+    char path[256];
+    snprintf(path, sizeof path, "extracted/%s/exefs/main.rewritten-words", TOTK_GAME_DIR);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        char reason[512];
+        snprintf(reason, sizeof reason, "TOTK_PCHTXT: cannot open %s (%s); update the app once so rewritten instructions can be checked", path, strerror(errno));
+        runtime_fail(reason);
+    }
+    struct stat st;
+    char magic[8], digest[64];
+    uint32_t count = 0;
+    int ok = fstat(fileno(f), &st) == 0 && st.st_size >= 76 &&
+             fread(magic, 1, 8, f) == 8 && !memcmp(magic, "MNGWORD1", 8) &&
+             fread(digest, 1, 64, f) == 64 && !strncmp(digest, m->digest, 64) &&
+             fread(&count, 4, 1, f) == 1 &&
+             (uint64_t)count <= image_end / 4 &&
+             (uint64_t)st.st_size == 76ull + 4ull * (uint64_t)count;
+    uint32_t *words = NULL;
+    if (ok && count) {
+        words = malloc((size_t)count * sizeof *words);
+        ok = words != NULL && fread(words, 4, count, f) == count;
+    }
+    fclose(f);
+    for (uint32_t k = 0; ok && k < count; k++)
+        ok = !(words[k] & 3u) && (uint64_t)words[k] + 4 <= image_end && (k == 0 || words[k] > words[k - 1]);
+    if (!ok) {
+        free(words);
+        runtime_fail("TOTK_PCHTXT: main.rewritten-words is corrupt or does not match this app's rewritten main");
+    }
+    *out_count = count;
+    return words;
+}
+
+static int pchtxt_touches_rewritten(const uint32_t *rw, uint32_t count, uint64_t at, size_t byte_len, uint32_t *hit) {
+    if (!count || !byte_len) return 0;
+    uint64_t start_word = at & ~3ull;
+    if (start_word > UINT32_MAX) return 0;
+    uint32_t lo = 0, hi = count;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if ((uint64_t)rw[mid] < start_word) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < count && (uint64_t)rw[lo] < at + byte_len) {
+        *hit = rw[lo];
+        return 1;
+    }
+    return 0;
 }
 
 /* tag: the log prefix ("totk", "botw"); reserved: the sites a line may not touch (none: NULL, 0). */
@@ -54,6 +111,13 @@ static void pchtxt_apply(Module *m, const char *tag, const PchtxtSite *reserved,
         if (!b || fscanf(b, "%40[0-9A-Fa-f]", want) != 1 || strlen(want) != 40) runtime_fail("TOTK_PCHTXT: cannot read main's build id from extracted/<version>/exefs/main or main.build-id");
         fclose(b);
     }
+    /* Retail module bounds: main's own code/rodata/data/bss end at key_off; past key_off sit the host key page,
+       the rewriter's patch area (patch_off..file_size), the veneer tail and the host data page. */
+    uint64_t image_end = m->file_size;
+    if (m->key_off && m->key_off < image_end) image_end = m->key_off;
+    if (m->patch_off && m->patch_off < image_end) image_end = m->patch_off;
+    uint32_t rw_count = 0;
+    uint32_t *rw = ((m->digest && m->digest[0]) || m->patch_off) ? pchtxt_load_rewritten_words(m, image_end, &rw_count) : NULL;
     char line[1024]; int enabled = 0, matched = 0, shifted = 0; unsigned count = 0, bytes = 0;
     while (fgets(line, sizeof line, f)) {
         if (!strncmp(line, "@nsobid-", 8)) {
@@ -76,18 +140,25 @@ static void pchtxt_apply(Module *m, const char *tag, const PchtxtSite *reserved,
         size_t len = strlen(hex);
         if (!matched) runtime_fail("TOTK_PCHTXT: patches before its @nsobid line");
         if (!shifted) runtime_fail("TOTK_PCHTXT: no @flag offset_shift 0x100 before the first patch line");
-        if (len % 2 || at > m->file_size || len / 2 > m->file_size - at) runtime_fail("TOTK_PCHTXT: a patch line is malformed or outside main");
+        size_t byte_len = len / 2;
+        if (!byte_len || len % 2 || at > image_end || byte_len > image_end - at) runtime_fail("TOTK_PCHTXT: a patch line is malformed or outside main");
         for (size_t i = 0; i < len; i++)
             if (pchtxt_hex_digit(hex[i]) < 0) runtime_fail("TOTK_PCHTXT: a patch line's bytes are not hex digits");
         for (size_t i = 0; i < reserved_count; i++)
-            if (at < reserved[i].off + reserved[i].size && reserved[i].off < at + len / 2) {
+            if (at < (uint64_t)reserved[i].off + reserved[i].size && (uint64_t)reserved[i].off < at + byte_len) {
                 fprintf(stderr, "[%s] TOTK_PCHTXT: main+%#llx touches main+%#x, which the app patches or checks itself\n", tag, at, reserved[i].off);
                 runtime_fail("TOTK_PCHTXT: a patch line touches a site the app patches or checks itself");
             }
-        for (size_t i = 0; i < len / 2; i++) m->base[at + i] = (uint8_t)(pchtxt_hex_digit(hex[2 * i]) << 4 | pchtxt_hex_digit(hex[2 * i + 1]));
-        count++; bytes += (unsigned)(len / 2);
+        uint32_t rw_hit = 0;
+        if (pchtxt_touches_rewritten(rw, rw_count, at, byte_len, &rw_hit)) {
+            fprintf(stderr, "[%s] TOTK_PCHTXT: main+%#llx touches rewritten word main+%#x\n", tag, at, rw_hit);
+            runtime_fail("TOTK_PCHTXT: a patch line touches a rewritten word of main");
+        }
+        for (size_t i = 0; i < byte_len; i++) m->base[at + i] = (uint8_t)(pchtxt_hex_digit(hex[2 * i]) << 4 | pchtxt_hex_digit(hex[2 * i + 1]));
+        count++; bytes += (unsigned)byte_len;
     }
     fclose(f);
+    free(rw);
     if (!matched) runtime_fail("TOTK_PCHTXT has no @nsobid line");
     start_notice_off();
     fprintf(stderr, "[%s] TOTK_PCHTXT %s: %u patches, %u bytes in main (build id %s)\n", tag, path, count, bytes, want);

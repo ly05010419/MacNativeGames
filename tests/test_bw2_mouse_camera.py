@@ -40,6 +40,7 @@ class Bw2MouseCameraTests(unittest.TestCase):
              '-I' + str(TOTK / 'third_party/d2r_gfx/gfx/nvn/include'),
              str(ROOT / 'tests/test_bw2_mouse_camera.c'),
              str(TOTK / 'runtime/game_patches_ns2.c'),
+             '-framework', 'CoreFoundation',
              '-o', str(cls.probe)],
             capture_output=True, text=True)
         if build.returncode:

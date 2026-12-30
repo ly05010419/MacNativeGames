@@ -496,7 +496,7 @@ class Bw21080pMode(unittest.TestCase):
         return exe
 
     def test_bw2_canvas_and_enum_stability(self):
-        exe = self.compile_and_check('bw2_probe', BW2_PROBE_C, ['-DGAME_BOTW2=1', '-DGAME_NS2=1'])
+        exe = self.compile_and_check('bw2_probe', BW2_PROBE_C, ['-DGAME_BOTW2=1', '-DGAME_NS2=1', '-framework', 'CoreFoundation'])
         env = {k: v for k, v in os.environ.items() if k != 'TOTK_OUTPUT_RES'}
 
         run_4k = subprocess.run([str(exe), '4k'], cwd=self.dir, env=env, capture_output=True, text=True, timeout=30)

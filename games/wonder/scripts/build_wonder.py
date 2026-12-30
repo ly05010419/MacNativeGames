@@ -40,6 +40,7 @@ from pathlib import Path
 
 GAME_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(GAME_DIR.parents[1]))
+from tools import work_env  # noqa: E402  whether the work folder's Python can be used
 from tools.failure_reason import failure_reason, last_lines  # noqa: E402  the last error of a failed step, on its ERROR line
 from tools.port_app import adapter, bundle as port_bundle  # noqa: E402  what every port's build shares
 # runtime/game_version.h TOTK_GAME_DIR (extracted/<version>, rewritten/<version>) -> the pinned hashes of that version
@@ -199,7 +200,7 @@ def prepare_work(work, python, logs):
     say('1. fetching the pinned SPIRV-Cross sources')
     git_fetch(*SPIRV_CROSS, work / 'src/SPIRV-Cross', logs / 'fetch-spirv-cross.log')
     venv = work / 'venv'
-    if not (venv / 'bin/python').exists():
+    if not work_env.usable(venv):
         say('1. Python environment for the build tools')
         run([python, '-m', 'venv', '--clear', venv], logs / 'venv.log')
     run([venv / 'bin/python', '-m', 'pip', 'install', '-q', '-r', tree / 'requirements.txt'], logs / 'pip.log')

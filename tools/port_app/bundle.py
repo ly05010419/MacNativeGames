@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 
-from tools import app_info, code_number, finder_marks, first_start
+from tools import app_info, app_strays, code_number, finder_marks, first_start
 from tools.app_seal import seal_problem
 
 REPO = Path(__file__).resolve().parents[2]
@@ -228,6 +228,7 @@ def install_app(stage, output, *, check=False, verify=None, remove=None):
     if kept[0]:
         print(f'App: kept the folder and {kept[0]:,} unchanged files ({kept[1] / 1e9:.1f} GB) of the installed app; '
               f'seal checked in {sealed:.0f} s')
+    app_strays.move_out(output, replaced=replaced)   # the rest of it is deleted here, and those are not the app's
     stage.rename(replaced / '.new-copies')   # the new app's copies of the files kept
     for path in (*leftovers, replaced):
         remove(path)

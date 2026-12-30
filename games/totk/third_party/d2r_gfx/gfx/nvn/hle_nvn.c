@@ -42,6 +42,7 @@
 #include <unistd.h>
 #include <stdarg.h>
 #include <pthread.h>
+#include <os/lock.h>
 #if TARGET_OS_OSX
 #define DM_MEM_CAP_DEFAULT_GB 24
 #else
@@ -275,9 +276,9 @@ NVN(nvnMemoryPoolBuilderSetDevice, void, NVNmemoryPoolBuilder *b, NVNdevice *d) 
 NVN(nvnMemoryPoolBuilderSetStorage, void, NVNmemoryPoolBuilder *b, void *m, size_t n) { ((pool_builder_t *)b)->mem = m; ((pool_builder_t *)b)->size = n; }
 NVN(nvnMemoryPoolBuilderSetFlags, void, NVNmemoryPoolBuilder *b, int f) { ((pool_builder_t *)b)->flags = f; }
 // TOTK: logging switches checked on per-call paths (command memory, recording, submits) are read once.
-static int cmdlog_env(void) { static int on = -1; if (on < 0) on = getenv("TOTK_CMD_LOG") != NULL; return on; }
-static int chainlog_env(void) { static int on = -1; if (on < 0) on = getenv("TOTK_CHAIN_LOG") != NULL; return on; }   // once: EndRecording runs per command buffer
-static int poollog_env(void) { static int on = -1; if (on < 0) on = getenv("TOTK_POOL_LOG") != NULL; return on; }
+static int cmdlog_env(void) { static _Atomic int on = -1; int v = atomic_load_explicit(&on, memory_order_relaxed); if (v < 0) { v = getenv("TOTK_CMD_LOG") != NULL; atomic_store_explicit(&on, v, memory_order_relaxed); } return v; }
+static int chainlog_env(void) { static _Atomic int on = -1; int v = atomic_load_explicit(&on, memory_order_relaxed); if (v < 0) { v = getenv("TOTK_CHAIN_LOG") != NULL; atomic_store_explicit(&on, v, memory_order_relaxed); } return v; }   // once: EndRecording runs per command buffer
+static int poollog_env(void) { static _Atomic int on = -1; int v = atomic_load_explicit(&on, memory_order_relaxed); if (v < 0) { v = getenv("TOTK_POOL_LOG") != NULL; atomic_store_explicit(&on, v, memory_order_relaxed); } return v; }
 static void guest_chain(const char *what);
 NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBuilder *b) {
     const pool_builder_t *s = (const pool_builder_t *)b; pool_t *o = (pool_t *)p;
@@ -307,11 +308,14 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
 }
 NVN(nvnMemoryPoolFinalize, void, NVNmemoryPool *p) {
     pool_t *o = (pool_t *)p;
+    if (!o) return;
     totk_prompt_remove_pool(o->mem, (size_t)o->size);
     /* The same condition nvnMemoryPoolInitialize registered the pool under: an empty pool (size 0) was given no
        buffer and no dirty range, so its teardown is a no-op — a removal by address could otherwise hit a live
        neighbour's range when the game's allocator handed the empty pool an address next to one (#1367). */
     if (o->mem && o->size && !(o->flags & NVN_MEMORY_POOL_FLAGS_GPU_NO_ACCESS)) { replay_enter(); nvn_dirty_remove_range(o->mem); mtl_pool_del(o->mem); replay_leave(); }
+    if (((uintptr_t)o & (_Alignof(_Atomic uint32_t) - 1)) == 0)
+        atomic_store_explicit(&o->address_issued, 0, memory_order_release);
     mtl_pool_forget_address(o); totk_vpool_fini(o); o->magic = 0;
 }
 /* A mirrored render target has private Metal storage. Reconcile GPU writes at mapped-range cache maintenance too:
@@ -341,17 +345,19 @@ static void pool_mark_addressed(const pool_t *p) {
     if(!p)return;
     int once=atomic_load_explicit(&g_pool_issue_once,memory_order_relaxed);
     if(once<0){const char*s=getenv("OOT_POOL_ISSUE_ONCE");
-#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+#if (defined(GAME_OOT) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
         once=s?atoi(s)!=0:1;
 #else
         once=s&&atoi(s);
 #endif
-        atomic_store(&g_pool_issue_once,once);}
+        int expected=-1;
+        atomic_compare_exchange_strong(&g_pool_issue_once,&expected,once);
+        once=atomic_load_explicit(&g_pool_issue_once,memory_order_relaxed);}
     int stats=atomic_load_explicit(&g_pool_issue_stats,memory_order_relaxed);
     int aligned=((uintptr_t)p&(_Alignof(_Atomic uint32_t)-1))==0;
     if(stats)atomic_fetch_add_explicit(&g_pool_issue_calls,1,memory_order_relaxed);
     // This belongs to the pool object, not an address cache. Initialize clears
-    // the object; Finalize removes this owner's registration before reuse.
+    // the object; Finalize clears address_issued and removes this owner's registration before reuse.
     // Publish only AFTER registration. Concurrent first queries may register
     // redundantly under the existing mutex; every returning caller is covered.
     if(once&&aligned&&atomic_load_explicit(&p->address_issued,memory_order_acquire)){
@@ -362,6 +368,7 @@ static void pool_mark_addressed(const pool_t *p) {
         atomic_store_explicit(&((pool_t*)p)->address_issued,1,memory_order_release);
     if(stats)atomic_fetch_add_explicit(&g_pool_issue_marks,1,memory_order_relaxed);
 }
+void nvn_pool_mark_addressed(const pool_t *p) { totk_vpool_note_taken(p); pool_mark_addressed(p); }
 /* A shader-code pool's own address (NVN_MEMORY_POOL_FLAGS_SHADER_CODE without VIRTUAL) is asked for to place programs:
    nvnProgramSetShaders takes code addresses. The GPU never reads that code (the shaders run translated, their constants
    are copied into host buffers), so it stays out of the raw pool table, which would make the pool resident and, on iOS,
@@ -387,14 +394,14 @@ NVN(nvnBufferBuilderSetDevice, void, NVNbufferBuilder *b,NVNdevice *d){((totk_bu
 NVN(nvnBufferBuilderSetDefaults, void, NVNbufferBuilder *b){NVNdevice *d=((totk_buffer_builder *)b)->dev;memset(b,0,sizeof(totk_buffer_builder));((totk_buffer_builder *)b)->dev=d;}
 NVN(nvnBufferBuilderSetStorage, void, NVNbufferBuilder *b,NVNmemoryPool *p,ptrdiff_t off,size_t size){totk_buffer_builder *v=(void *)b;v->pool=(void *)p;v->off=off;v->size=size;}
 NVN(nvnBufferInitialize, NVNboolean, NVNbuffer *b,const NVNbufferBuilder *builder){const totk_buffer_builder *v=(const void *)builder;
- if(!buffer_storage(v->pool,v->off,v->size))return 0;pool_mark_addressed(v->pool);totk_vpool_note_taken(v->pool);*(totk_buffer *)b=(totk_buffer){MAGIC('B','U','F',0),v->pool,v->off,v->size};return 1;}
+ if(!buffer_storage(v->pool,v->off,v->size))return 0;totk_vpool_note_taken(v->pool);pool_mark_addressed(v->pool);*(totk_buffer *)b=(totk_buffer){MAGIC('B','U','F',0),v->pool,v->off,v->size};return 1;}
 NVN(nvnBufferFinalize, void, NVNbuffer *b){memset(b,0,sizeof(totk_buffer));}
 NVN(nvnBufferMap, void *, const NVNbuffer *b){const totk_buffer *v=(const void *)b;
 #ifdef GAME_BOTW
  if(!(v->pool&&v->pool->mem)){static int n;if(n++<12)LOG("【红】nvnBufferMap(%p) -> NULL: magic %#x pool %p offset %lld size %llu",(void *)b,v->magic,(void *)v->pool,(long long)v->off,(unsigned long long)v->size);}
 #endif
  return v->pool&&v->pool->mem?v->pool->mem+v->off:NULL;}
-NVN(nvnBufferGetAddress, NVNbufferAddress, const NVNbuffer *b){pool_mark_addressed(((const totk_buffer *)b)->pool);totk_vpool_note_taken(((const totk_buffer *)b)->pool);return (uintptr_t)h_nvnBufferMap(b);}
+NVN(nvnBufferGetAddress, NVNbufferAddress, const NVNbuffer *b){totk_vpool_note_taken(((const totk_buffer *)b)->pool);pool_mark_addressed(((const totk_buffer *)b)->pool);return (uintptr_t)h_nvnBufferMap(b);}
 NVN(nvnBufferGetMemoryPool, NVNmemoryPool *, const NVNbuffer *b){return (void *)((const totk_buffer *)b)->pool;}
 NVN(nvnBufferGetMemoryOffset, ptrdiff_t, const NVNbuffer *b){return ((const totk_buffer *)b)->off;}
 NVN(nvnBufferGetSize, size_t, const NVNbuffer *b){return ((const totk_buffer *)b)->size;}
@@ -412,29 +419,37 @@ NVN(nvnBufferFlushMappedRange, void, const NVNbuffer *b,ptrdiff_t off,size_t siz
    registers textures in some scenes, which overwrote the first one's IDs in one table (2026-11-04). */
 enum { NDPOOL = 16 };
 static struct dpool_base { const void *pool; int base; } g_tpb[NDPOOL], g_spb[NDPOOL];
-static int g_ntpb, g_nspb, g_tnext, g_snext;
+static _Atomic int g_ntpb, g_nspb;
+static int g_tnext, g_snext;
 static pthread_mutex_t g_dpool_mu = PTHREAD_MUTEX_INITIALIZER;
-static int dpool_add(struct dpool_base *t, int *nt, int *next, const void *pool, int n, const char *kind) {   // -> the pool's base
+static int dpool_add(struct dpool_base *t, _Atomic int *nt, int *next, const void *pool, int n, const char *kind) {   // -> the pool's base
     pthread_mutex_lock(&g_dpool_mu);
-    int i = 0; while (i < *nt && t[i].pool != pool) i++;
-    if (i == *nt) {
-        if (*nt == NDPOOL) { pthread_mutex_unlock(&g_dpool_mu); LOG("【红】%s 描述符池超过 %d 个：后面的和第一个池共用编号", kind, NDPOOL); return 0; }
-        t[i] = (struct dpool_base){pool, *next}; (*nt)++; *next += (n + 255) & ~255;
+    int cur = atomic_load_explicit(nt, memory_order_relaxed);
+    int i = 0; while (i < cur && t[i].pool != pool) i++;
+    if (i == cur) {
+        if (cur == NDPOOL) { pthread_mutex_unlock(&g_dpool_mu); LOG("【红】%s 描述符池超过 %d 个：后面的和第一个池共用编号", kind, NDPOOL); return 0; }
+        t[i] = (struct dpool_base){pool, *next}; atomic_store_explicit(nt, cur + 1, memory_order_release); *next += (n + 255) & ~255;
         if (i) LOG("[nvn] %s pool #%d (%d entries): numbered from %d in the host table, apart from the earlier pools", kind, i + 1, n, t[i].base);
     }
     int b = t[i].base; pthread_mutex_unlock(&g_dpool_mu); return b;
 }
-static int dpool_base(const struct dpool_base *t, int nt, const void *pool) { for (int i = 0; i < nt; i++) if (t[i].pool == pool) return t[i].base; return 0; }
-int nvn_samp_pool_base(const void *pool) { return dpool_base(g_spb, g_nspb, pool); }
-int nvn_tex_pool_base(const void *pool) { return dpool_base(g_tpb, g_ntpb, pool); }   // nvn_mtl.m: the bound pool's part of the table
+static int dpool_base(const struct dpool_base *t, const _Atomic int *nt, const void *pool) { int n = atomic_load_explicit(nt, memory_order_acquire); for (int i = 0; i < n; i++) if (t[i].pool == pool) return t[i].base; return 0; }
+int nvn_samp_pool_base(const void *pool) { return dpool_base(g_spb, &g_nspb, pool); }
+int nvn_tex_pool_base(const void *pool) { return dpool_base(g_tpb, &g_ntpb, pool); }   // nvn_mtl.m: the bound pool's part of the table
 /* The pools each command buffer last bound, as bases (only command buffers that bound a pool other than the first). */
-static struct { const void *cmd; int tb, sb; } g_cbpool[64]; static _Atomic int g_ncbpool;
+static struct { const void *cmd; _Atomic int tb, sb; } g_cbpool[64]; static _Atomic int g_ncbpool;
 static void cb_pool_set(const void *c, int tex, int base) {
     pthread_mutex_lock(&g_dpool_mu);
-    int i = 0, n = atomic_load(&g_ncbpool); while (i < n && g_cbpool[i].cmd != c) i++;
-    if (i == n && base && n < 64) { g_cbpool[n] = (typeof(g_cbpool[0])){c, 0, 0}; atomic_store(&g_ncbpool, n + 1); }
-    if (i < atomic_load(&g_ncbpool)) { if (tex) g_cbpool[i].tb = base; else g_cbpool[i].sb = base; }
-    else if (base) LOG("【红】超过 64 个命令缓冲绑定了非首个描述符池：多出的按第一个池算");
+    int i = 0, n = atomic_load_explicit(&g_ncbpool, memory_order_relaxed); while (i < n && g_cbpool[i].cmd != c) i++;
+    if (i == n && base && n < 64) {
+        g_cbpool[n].cmd = c;
+        atomic_store_explicit(&g_cbpool[n].tb, tex ? base : 0, memory_order_relaxed);
+        atomic_store_explicit(&g_cbpool[n].sb, tex ? 0 : base, memory_order_relaxed);
+        atomic_store_explicit(&g_ncbpool, n + 1, memory_order_release);
+    } else if (i < n) {
+        if (tex) atomic_store_explicit(&g_cbpool[i].tb, base, memory_order_relaxed);
+        else atomic_store_explicit(&g_cbpool[i].sb, base, memory_order_relaxed);
+    } else if (base) LOG("【红】超过 64 个命令缓冲绑定了非首个描述符池：多出的按第一个池算");
     pthread_mutex_unlock(&g_dpool_mu);
 }
 NVN(nvnTexturePoolInitialize, NVNboolean, NVNtexturePool *tp, const NVNmemoryPool *p, ptrdiff_t off, int n) {
@@ -462,7 +477,7 @@ NVN(nvnTexturePoolRegisterTexture, void, const NVNtexturePool *tp, int id, const
         if ((want >= 0 && id == want) || (rf0 >= 0 && (long)g_frame_pub >= rf0 && (long)g_frame_pub <= rf1)) { const tex_t *x = (const tex_t *)t; const view_t *vv = (const view_t *)v;
             LOG("[reglog] F%llu id=%d ser=%llu fmt=%#x %ux%u lv%u flags=%#x mem=%p pool=%p off=%lld view=%s vfmt=%#x vlv=%d+%d", (unsigned long long)g_frame_pub, id, (unsigned long long)x->serial, x->d.format, x->d.width, x->d.height, x->d.levels, x->d.flags, (void *)x->mem, (void *)x->pool, (long long)x->off,
                 vv ? "yes" : "no", vv && vv->set_format ? vv->format : 0, vv && vv->set_levels ? vv->base_level : -1, vv && vv->set_levels ? vv->nlevels : 0); } }
-    id += dpool_base(g_tpb, g_ntpb, tp);   // this pool's part of the host table
+    id += dpool_base(g_tpb, &g_ntpb, tp);   // this pool's part of the host table
     totk_life_reg(id, (const tex_t *)t);
     if (v && totk_life_match((const tex_t *)t)) { const view_t *vv = (const view_t *)v;   // DM_NVN_LIFELOG: what the view changes of the texture's own description
         totk_life_log("reg id=%d view format=%s%#x levels=%s%u+%u layers=%s%u+%u target=%s%d swizzle=%s%u%u%u%u stencil=%d", id, vv->set_format ? "" : "(none)", vv->set_format ? vv->format : 0,
@@ -476,7 +491,7 @@ NVN(nvnTexturePoolRegisterTexture, void, const NVNtexturePool *tp, int id, const
 NVN(nvnTexturePoolRegisterImage, void, const NVNtexturePool *tp, int id, const NVNtexture *t, const NVNtextureView *v) { pool_reg_note(tp, id, 1);
     { static int on = -1, left = 40; if (on < 0) on = getenv("TOTK_BIND_TRACE") != NULL;   // with the bind trace: each image registration (id -> serial)
       if (on && left > 0) { left--; LOG("[bind] RegisterImage id %d ser %llu %ux%u fmt %#x mem %p", id, (unsigned long long)((const tex_t *)t)->serial, ((const tex_t *)t)->d.width, ((const tex_t *)t)->d.height, ((const tex_t *)t)->d.format, (void *)((const tex_t *)t)->mem); } }
-    id += dpool_base(g_tpb, g_ntpb, tp);   // this pool's part of the host table
+    id += dpool_base(g_tpb, &g_ntpb, tp);   // this pool's part of the host table
     totk_life_reg(id, (const tex_t *)t);
     mtl_reg_tex(id, (const tex_t *)t, (const view_t *)v); }
 
@@ -488,7 +503,7 @@ NVN(nvnSamplerPoolInitialize, NVNboolean, NVNsamplerPool *sp, const NVNmemoryPoo
     return 1;
 }
 NVN(nvnSamplerPoolFinalize, void, NVNsamplerPool *sp) { (void)sp; }
-NVN(nvnSamplerPoolRegisterSampler, void, const NVNsamplerPool *sp, int id, const NVNsampler *s) { mtl_reg_samp(dpool_base(g_spb, g_nspb, sp) + id, &((const samp_t *)s)->p); }
+NVN(nvnSamplerPoolRegisterSampler, void, const NVNsamplerPool *sp, int id, const NVNsampler *s) { mtl_reg_samp(dpool_base(g_spb, &g_nspb, sp) + id, &((const samp_t *)s)->p); }
 
 // ---------- 贴图 ----------
 // ---------- Textures ----------
@@ -587,8 +602,8 @@ NVN(nvnTextureInitialize, NVNboolean, NVNtexture *t, const NVNtextureBuilder *b)
     o->d.gob_switch2 = tex_gob_switch2(s);   /* its device's order inside a GOB */
     o->has_layout = s->has_layout; memcpy(o->layout, s->layout, 8);
     nvn_tex_layout(&o->d, &o->L);
+    totk_vpool_note_taken(s->pool);   // freeze virtual pool storage before reading s->pool->mem
     o->mem = s->pool && s->pool->mem ? s->pool->mem + s->off : NULL;
-    totk_vpool_note_taken(s->pool);   // the texture keeps this address
     { extern void mtl_wb_storage_reused(const uint8_t *mem, uint64_t n); if (o->mem && !s->pkg_data) mtl_wb_storage_reused(o->mem, o->L.size); }
     if (s->pkg_data) {
         if (!o->mem) die("packaged texture data without CPU-visible storage");
@@ -845,8 +860,9 @@ static uint64_t g_frame;   // tentative; defined with the frame bookkeeping belo
    frames, in call order with its queue, to see how a game orders work across its queues (Pokemon Pokopia, 2026-11-03) */
 static void qtrace(const char *what, const void *q, long a, long b) {
     static long f0 = -1, nf; if (f0 < 0) { const char *e = getenv("TOTK_QUEUE_TRACE"); f0 = e ? atol(e) : 0; nf = e && strchr(e, ':') ? atol(strchr(e, ':') + 1) : (e ? 3 : 0); }
-    if (!nf || (long)g_frame < f0 || (long)g_frame >= f0 + nf) return;
-    LOG("[qtrace] F%llu %s q=%p %ld %ld", (unsigned long long)g_frame, what, q, a, b);
+    uint64_t fr = __atomic_load_n(&g_frame, __ATOMIC_RELAXED);
+    if (!nf || (long)fr < f0 || (long)fr >= f0 + nf) return;
+    LOG("[qtrace] F%llu %s q=%p %ld %ld", (unsigned long long)fr, what, q, a, b);
 }
 static uint64_t g_game_sys;
 extern _Atomic int runtime_survey_pending;
@@ -860,7 +876,7 @@ static void survey_wait_debug(const NVNsync *s) {
     if (on < 0) { const char *e = getenv("TOTK_SURVEY_DEBUG"); on = e && !strcmp(e, "1"); }
     if (!on || atomic_fetch_sub(&left, 1) <= 0) return;
     uint64_t sv = (uintptr_t)s, tid = 0; pthread_threadid_np(NULL, &tid);
-    LOG("[survey] wait sync=%p frame=%llu thread=%llu", (const void *)s, (unsigned long long)g_frame, (unsigned long long)tid);
+    LOG("[survey] wait sync=%p frame=%llu thread=%llu", (const void *)s, (unsigned long long)__atomic_load_n(&g_frame, __ATOMIC_RELAXED), (unsigned long long)tid);
     for (uint64_t o = 0; g_game_sys && o < 0x800; o += 8) {
         uint64_t q;
         if (!vm_read8(g_game_sys + o, &q) || !q) continue;
@@ -881,14 +897,14 @@ static void survey_after_wait(const NVNsync *s) {
 #ifdef GAME_TOTK2
         if (!at) at = runtime_survey_sync_address();
 #endif
-        if (at && (uintptr_t)s == at) runtime_survey_tick(g_frame);
+        if (at && (uintptr_t)s == at) runtime_survey_tick(__atomic_load_n(&g_frame, __ATOMIC_RELAXED));
     }
 }
 /* TOTK_SYNC_CHAIN=<n>[:<from frame>] */
 static int sync_chain_left(int k) {
     static int lim = -2; static uint64_t from; static _Atomic int used[2];
     if (lim == -2) { const char *e = getenv("TOTK_SYNC_CHAIN"); lim = e ? atoi(e) : 0; from = e && strchr(e, ':') ? strtoull(strchr(e, ':') + 1, NULL, 10) : 0; }
-    return lim > 0 && g_frame >= from && atomic_fetch_add(&used[k], 1) < lim;
+    return lim > 0 && __atomic_load_n(&g_frame, __ATOMIC_RELAXED) >= from && atomic_fetch_add(&used[k], 1) < lim;
 }
 NVN(nvnQueueFenceSync, void, NVNqueue *q, NVNsync *s, NVNsyncCondition c, int f) { qtrace("fence", q, (long)(uintptr_t)s, 0); (void)c; (void)f; if (!async_replay() && qo_fence_sync(q, (sync_t *)s)) return; int tok; uint64_t v = fence_now(&tok); qo_sync_publish((sync_t *)s, tok ? 5u : 1u, v);
     if (sync_chain_left(0)) { char w[96]; snprintf(w, sizeof w, "FenceSync sync=%p fence=%llu cond=%d flags=%d", (void *)s, (unsigned long long)v, (int)c, f); guest_chain(w); } }
@@ -991,8 +1007,8 @@ NVN(nvnEventBuilderSetDefaults, void, NVNeventBuilder *b) { memset(b, 0, sizeof(
 NVN(nvnEventBuilderSetStorage, void, NVNeventBuilder *b, const NVNmemoryPool *p, int64_t off) { *(ev_builder_t *)b = (ev_builder_t){(const pool_t *)p, off}; }
 NVN(nvnEventInitialize, NVNboolean, NVNevent *e, const NVNeventBuilder *b) {
     const ev_builder_t *s = (const ev_builder_t *)b;
+    if (s->pool) totk_vpool_note_taken(s->pool);
     if (!s->pool || !s->pool->mem) { LOG("【红】EventInitialize 没有存储"); return 0; }
-    totk_vpool_note_taken(s->pool);
     *(ev_t *)e = (ev_t){MAGIC('E', 'V', 'N', 'T'), (volatile uint32_t *)(s->pool->mem + s->off)}; return 1;
 }
 NVN(nvnEventFinalize, void, NVNevent *e) { ((ev_t *)e)->magic = 0; }
@@ -1073,13 +1089,21 @@ static void cb_check(const cmd_t *o, const char *where) {
 #endif
 #define OP_RESERVE 24                             // 段尾永远留够一条 JUMP / END | Always keep enough room at the segment end for one JUMP / END
 
+static _Atomic size_t g_rec_pins_n;
+static void rec_pins_clear(cmd_t *o);
+static void rec_pins_end(cmd_t *o);
+static void rec_pins_add_ops(cmd_t *o, const uint8_t *p);
 NVN(nvnCommandBufferInitialize, NVNboolean, NVNcommandBuffer *c, NVNdevice *d) {
+    if (atomic_load_explicit(&g_rec_pins_n, memory_order_relaxed)) rec_pins_clear(CB(c));
     memset(c, 0, sizeof(cmd_t)); CB(c)->magic = MAGIC('C', 'M', 'D', 'B'); CB(c)->dev = d; CB(c)->inline_cur = ~0ull; CB(c)->inline_end = 0; return 1;
 }
-NVN(nvnCommandBufferFinalize, void, NVNcommandBuffer *c) { free(CB(c)->seg); CB(c)->seg = CB(c)->cur = CB(c)->end = NULL; CB(c)->magic = 0; }
+NVN(nvnCommandBufferFinalize, void, NVNcommandBuffer *c) {
+    if (CB(c)->has_rec_pins) { rec_pins_clear(CB(c)); CB(c)->has_rec_pins = 0; }
+    free(CB(c)->seg); CB(c)->seg = CB(c)->cur = CB(c)->end = NULL; CB(c)->magic = 0;
+}
 /* TOTK_CTL_LOG (diagnostic): memory callbacks, control memory additions, and the first recording of each command buffer
    past the control memory it was given (how a game sizes and refills its control memory; Pokemon Pokopia, 2026-11-03) */
-static int ctl_log_left(void) { static int on = -1; static _Atomic int left = 200; if (on < 0) on = getenv("TOTK_CTL_LOG") != NULL; return on && atomic_fetch_sub(&left, 1) > 0; }
+static int ctl_log_left(void) { static _Atomic int on = -1; static _Atomic int left = 200; int v = atomic_load_explicit(&on, memory_order_relaxed); if (v < 0) { v = getenv("TOTK_CTL_LOG") != NULL; atomic_store_explicit(&on, v, memory_order_relaxed); } return v && atomic_fetch_sub_explicit(&left, 1, memory_order_relaxed) > 0; }
 void runtime_describe_address(uint64_t a, char *out, size_t n);
 NVN(nvnCommandBufferSetMemoryCallback, void, NVNcommandBuffer *c, PFNNVNCOMMANDBUFFERMEMORYCALLBACKPROC cb) { CB(c)->cb = cb;
     if (ctl_log_left()) { char w[96] = ""; runtime_describe_address((uint64_t)(uintptr_t)cb, w, sizeof w); LOG("[ctl] SetMemoryCallback cb=%p fn=%s", (void *)c, w); } }
@@ -1088,10 +1112,11 @@ NVN(nvnCommandBufferSetMemoryCallbackData, void, NVNcommandBuffer *c, void *d) {
 // 各类命令的条数与字节（找「我们的记录比真机命令大多少」）。只计数，不改录制 / 回放
 // Diagnostic DM_NVN_CMDSTAT=1: every 300 frames log one line of command recording usage -- how many bytes / records were recorded per frame, how large a command memory segment the game gives each time, how many out-of-memory callbacks per frame, how many host-supplied segments,
 // and the count and bytes of each command type (to find "how much larger our records are than real-device commands"). Counts only; does not change recording / replay
-static struct { int on; uint64_t bytes, recs, grants, grant_bytes, grant_min, grant_max, cbs, hostseg, op_n[64], op_b[64], frame0, waste; } g_cs = { .on = -1 };
+static _Atomic int g_cs_on = -1;
+static struct { uint64_t bytes, recs, grants, grant_bytes, grant_min, grant_max, cbs, hostseg, op_n[64], op_b[64], frame0, waste; } g_cs;
 static pthread_mutex_t g_cs_mu = PTHREAD_MUTEX_INITIALIZER;
 uint64_t dm_nvn_frame_count(void);
-static int cs_on(void) { if (g_cs.on < 0) g_cs.on = getenv("DM_NVN_CMDSTAT") != NULL; return g_cs.on; }
+static int cs_on(void) { int v = atomic_load_explicit(&g_cs_on, memory_order_relaxed); if (v < 0) { v = getenv("DM_NVN_CMDSTAT") != NULL; atomic_store_explicit(&g_cs_on, v, memory_order_relaxed); } return v; }
 static void cs_op(uint32_t op, uint32_t size) { if (!cs_on() || op >= 64) return; pthread_mutex_lock(&g_cs_mu); g_cs.op_n[op]++; g_cs.op_b[op] += size; pthread_mutex_unlock(&g_cs_mu); }
 static void cs_dump(void) {   // 每帧调一次（出图处） | Called once per frame (at present)
     if (!cs_on()) return; uint64_t f = dm_nvn_frame_count(); if (f - g_cs.frame0 < 300) return;
@@ -1100,7 +1125,7 @@ static void cs_dump(void) {   // 每帧调一次（出图处） | Called once pe
         k += snprintf(top + k, sizeof top - k, " 命令%d：%.0f 条×%.0f 字节=%.1f KB；", bi, g_cs.op_n[bi] / n, (double)g_cs.op_b[bi] / (double)g_cs.op_n[bi], g_cs.op_b[bi] / n / 1024.0); }
     LOG("[nvn] 命令内存 至帧 %llu：每帧录 %.1f KB / %.0f 条；游戏给段 每帧 %.2f 次，每段 均 %.1f KB（最小 %.1f / 最大 %.1f）；补内存回调 每帧 %.2f 次；宿主补段 每帧 %.3f 次；换段丢弃的段尾 每帧 %.1f KB｜每帧%s",
         (unsigned long long)f, g_cs.bytes / n / 1024.0, g_cs.recs / n, g_cs.grants / n, g_cs.grants ? g_cs.grant_bytes / (double)g_cs.grants / 1024.0 : 0, g_cs.grant_min / 1024.0, g_cs.grant_max / 1024.0, g_cs.cbs / n, g_cs.hostseg / n, g_cs.waste / n / 1024.0, top);
-    int on = g_cs.on; memset(&g_cs, 0, sizeof g_cs); g_cs.on = on; g_cs.frame0 = f; pthread_mutex_unlock(&g_cs_mu);
+    memset(&g_cs, 0, sizeof g_cs); g_cs.frame0 = f; pthread_mutex_unlock(&g_cs_mu);
 }
 static __thread uint32_t t_rec_hist[OP_COUNT_]; static __thread uint32_t t_rec_n;
 static void put_hdr(uint8_t *p, uint32_t op, uint32_t size) { op_hdr h = {op, size}; memcpy(p, &h, sizeof h); if (op) { cs_op(op, size); if (op < OP_COUNT_) t_rec_hist[op]++; } }
@@ -1138,18 +1163,27 @@ static void release_copies(uintptr_t lo, uintptr_t hi);
 NVN(nvnCommandBufferAddCommandMemory, void, NVNcommandBuffer *c, const NVNmemoryPool *p, ptrdiff_t off, size_t n) {
     if (cmdlog_env()) LOG("[cmd] AddCommandMemory cb=%p size=%#zx (accounting only)", (void *)c, n);
     /* Command memory can be shared by independent recordings with distinct control memory. */
-    uintptr_t base = (uintptr_t)(p ? ((const pool_t *)p)->mem : NULL) + (uintptr_t)off;
     totk_vpool_note_taken((const pool_t *)p);
+    uintptr_t base = (uintptr_t)(p ? ((const pool_t *)p)->mem : NULL) + (uintptr_t)off;
     CB(c)->cmd_base = base; CB(c)->game_size = n; CB(c)->cmd_used = 0; CB(c)->hw_used = 0;
 }
 // The SDK encodes handles in control memory (sdk+0x444530). Reusing that storage retires its copies.
 NVN(nvnCommandBufferAddControlMemory, void, NVNcommandBuffer *c, void *m, size_t n) {
     if (cmdlog_env()) LOG("[cmd] AddControlMemory cb=%p mem=%p size=%#zx", (void *)c, m, n);
-    if (ctl_log_left()) LOG("[ctl] F%llu AddControlMemory cb=%p mem=%p size=%#zx (was %p used %#zx of %#zx)", (unsigned long long)g_frame_pub, (void *)c, m, n, CB(c)->ctl, CB(c)->ctl_used, CB(c)->ctl_size);
+    if (ctl_log_left()) LOG("[ctl] F%llu AddControlMemory cb=%p mem=%p size=%#zx (was %p used %#zx of %#zx)", (unsigned long long)__atomic_load_n(&g_frame_pub, __ATOMIC_ACQUIRE), (void *)c, m, n, CB(c)->ctl, CB(c)->ctl_used, CB(c)->ctl_size);
 #ifndef GAME_BOTW   /* NVN 53 handles do not live in control memory: Breath of the Wild re-adds a command buffer's control memory and keeps calling handles recorded before (botw.md) */
-    release_copies((uintptr_t)m, (uintptr_t)m + n);
+    { uintptr_t lo = (uintptr_t)m;
+      if (lo && n) {
+          if (n > UINTPTR_MAX - lo) {
+              static _Atomic int warned;
+              if (!atomic_exchange_explicit(&warned, 1, memory_order_relaxed))
+                  LOG("【红】[cmd] AddControlMemory range wraps (%p + %#zx): ignored", m, n);
+          } else {
+              release_copies(lo, lo + n);
+          }
+      } }
 #endif
-    CB(c)->ctl = m; CB(c)->ctl_size = n; CB(c)->ctl_used = 0;
+    CB(c)->ctl = m; CB(c)->ctl_size = (m && n > UINTPTR_MAX - (uintptr_t)m) ? 0 : n; CB(c)->ctl_used = 0;
 }
 NVN(nvnCommandBufferGetControlMemorySize, size_t, const NVNcommandBuffer *c) { return ((const cmd_t *)c)->ctl_size; }
 /* Usage is reported (records live in host memory, but the game decides from it whether a recording is empty);
@@ -1209,12 +1243,13 @@ static void hw_fix(cmd_t *o, size_t bytes) { o->hw_used += bytes; o->hw_used -= 
 #define HW2(c, bytes) ((void)0)
 #endif
 #include "nvn_record_compact.h"
-static int reclog_limit(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_RECLOG"); v = e ? atoi(e) : 0; } return v; }
+static int reclog_limit(void) { static _Atomic int v = -1; int r = atomic_load_explicit(&v, memory_order_relaxed); if (r < 0) { const char *e = getenv("DM_NVN_RECLOG"); r = e ? atoi(e) : 0; atomic_store_explicit(&v, r, memory_order_relaxed); } return r; }
 extern void runtime_frametrace_event(int kind) __attribute__((weak_import));   // "frametrace" diagnostic (Mac runtime)
 NVN(nvnCommandBufferBeginRecording, void, NVNcommandBuffer *c) {
     if (runtime_frametrace_event) runtime_frametrace_event(10);
     cmd_t *o = CB(c);
     if (o->recording) LOG("【红】BeginRecording 重入");
+    if (o->has_rec_pins) { rec_pins_clear(o); o->has_rec_pins = 0; }
     o->recording = 1; o->cur = o->seg;   /* the previous recording was copied at EndRecording */
 #ifdef GAME_BOTW
     cb_seen_set(o);
@@ -1229,9 +1264,122 @@ NVN(nvnCommandBufferBeginRecording, void, NVNcommandBuffer *c) {
 // host memory (following segment jumps), and the copy lives until the same control memory is added again.
 typedef struct { uintptr_t ctl_lo, ctl_hi; uint8_t *copy; uint64_t stale_at; uint32_t token; } cmd_copy;   // stale_at: submit count when its memory was re-added (0 = live); token: its mark is in the control memory (copy_token_write)
 static uint64_t g_submits;
-/* Recently freed handles, to report what a later use of a freed handle looked like. */
+static inline uint64_t submits_now(void) { return __atomic_load_n(&g_submits, __ATOMIC_RELAXED); }
+/* Recently freed handles, to report what a later use of a freed handle looked like.
+   FREED_RING is 131072 (~7.0 MiB BSS) on macOS (exceeding bw2's ~120,760 pre-world-entry drops) and 65536 (~3.5 MiB)
+   on iOS; g_freed_token (4096 entries, ~224 KiB) preserves mark-gone releases separately from AddControlMemory churn. */
+#if TARGET_OS_IPHONE
 #define FREED_RING 65536
-static struct { uintptr_t h; uint64_t freed_at, stale_at, used_at, made_at; uintptr_t lo; } g_freed[FREED_RING]; static unsigned g_nfreed;
+#else
+#define FREED_RING 131072
+#endif
+#define FREED_TOKEN_RING 4096
+typedef struct { uintptr_t h; uint64_t freed_at, stale_at, used_at, made_at; uintptr_t lo; uint8_t by_token; } freed_rec;
+static freed_rec g_freed[FREED_RING]; static unsigned g_nfreed;
+static freed_rec g_freed_token[FREED_TOKEN_RING]; static unsigned g_nfreed_token;
+/* Sharded live copy-pointer index: 64 cacheline-aligned shards let !GAME_BOTW copy_acquire / copy_acquire_batch
+   verify liveness and acquire a per-copy reference under ONLY the target handle's shard lock (zero g_copy_mu on the
+   hot path), eliminating multi-core contention while preserving UAF/ABA safety.
+   Strict lock hierarchy: g_copy_mu -> g_pin_mu -> shard->lock (never reverse). */
+#define COPY_REFCOUNT_AVAILABLE 1
+#define LIVE_SHARDS 64u
+#define LIVE_SHARD_MASK (LIVE_SHARDS - 1u)
+typedef struct {
+    _Alignas(128) os_unfair_lock lock;
+    uint8_t **tab;
+    size_t cap, n;
+} live_shard;
+_Static_assert(sizeof(live_shard) >= 64 && sizeof(live_shard) % 64 == 0 && _Alignof(live_shard) >= 64, "live_shard must be cacheline-aligned");
+static live_shard g_live_shards[LIVE_SHARDS];
+static inline uint64_t live_copy_hash(const uint8_t *p) {
+    uint64_t x = ((uintptr_t)p >> 4) * UINT64_C(0x9E3779B97F4A7C15);
+    return x ^ (x >> 33);
+}
+static inline size_t live_copy_shard_idx(uint64_t h) { return (size_t)(h >> 58) & LIVE_SHARD_MASK; }
+static inline size_t live_copy_slot_hash(uint64_t h, size_t cap) { return (size_t)(h >> 16) & (cap - 1); }
+static void live_shard_add_locked(live_shard *s, uint8_t *p, uint64_t h) {   /* s->lock held */
+    if ((s->n + 1) * 2 > s->cap) {
+        size_t nc = s->cap ? s->cap * 2 : 64;
+        uint8_t **nt = calloc(nc, sizeof *nt); if (!nt) die("live copy index");
+        for (size_t i = 0; i < s->cap; i++) if (s->tab[i]) {
+            size_t j = live_copy_slot_hash(live_copy_hash(s->tab[i]), nc);
+            while (nt[j]) j = (j + 1) & (nc - 1);
+            nt[j] = s->tab[i];
+        }
+        free(s->tab); s->tab = nt; s->cap = nc;
+    }
+    size_t j = live_copy_slot_hash(h, s->cap);
+    while (s->tab[j]) j = (j + 1) & (s->cap - 1);
+    s->tab[j] = p; s->n++;
+}
+static int live_shard_has_locked(const live_shard *s, const uint8_t *p, uint64_t h) {   /* s->lock held; never dereferences p */
+    if (!p || !s->cap) return 0;
+    for (size_t j = live_copy_slot_hash(h, s->cap); s->tab[j]; j = (j + 1) & (s->cap - 1))
+        if (s->tab[j] == p) return 1;
+    return 0;
+}
+static void live_shard_del_locked(live_shard *s, const uint8_t *p, uint64_t h) {   /* s->lock held; Knuth Algorithm R (zero tombstones) */
+    if (!p || !s->cap) return;
+    size_t i = live_copy_slot_hash(h, s->cap);
+    while (s->tab[i] && s->tab[i] != p) i = (i + 1) & (s->cap - 1);
+    if (!s->tab[i]) return;
+    for (size_t j = i;;) {
+        s->tab[i] = NULL;
+        for (;;) {
+            j = (j + 1) & (s->cap - 1);
+            if (!s->tab[j]) { s->n--; return; }
+            size_t k = live_copy_slot_hash(live_copy_hash(s->tab[j]), s->cap);
+            if (i <= j ? (i < k && k <= j) : (i < k || k <= j)) continue;
+            break;
+        }
+        s->tab[i] = s->tab[j]; i = j;
+    }
+}
+static void live_copy_add(uint8_t *p) {   /* g_copy_mu held; lock order: g_copy_mu -> shard->lock */
+    uint64_t h = live_copy_hash(p);
+    live_shard *s = &g_live_shards[live_copy_shard_idx(h)];
+    os_unfair_lock_lock(&s->lock);
+    live_shard_add_locked(s, p, h);
+    os_unfair_lock_unlock(&s->lock);
+}
+__attribute__((unused)) static int live_copy_has(const uint8_t *p) {   /* shard->lock only; safe with or without g_copy_mu */
+    if (!p) return 0;
+    uint64_t h = live_copy_hash(p);
+    live_shard *s = &g_live_shards[live_copy_shard_idx(h)];
+    os_unfair_lock_lock(&s->lock);
+    int found = live_shard_has_locked(s, p, h);
+    os_unfair_lock_unlock(&s->lock);
+    return found;
+}
+static void live_copy_del(const uint8_t *p) {   /* g_copy_mu held; lock order: g_copy_mu -> shard->lock */
+    if (!p) return;
+    uint64_t h = live_copy_hash(p);
+    live_shard *s = &g_live_shards[live_copy_shard_idx(h)];
+    os_unfair_lock_lock(&s->lock);
+    live_shard_del_locked(s, p, h);
+    os_unfair_lock_unlock(&s->lock);
+}
+__attribute__((unused)) static size_t live_copy_count(void) {   /* diagnostic / probe helper; lock order: (optional g_copy_mu) -> shard->lock */
+    size_t total = 0;
+    for (size_t i = 0; i < LIVE_SHARDS; i++) {
+        os_unfair_lock_lock(&g_live_shards[i].lock);
+        total += g_live_shards[i].n;
+        os_unfair_lock_unlock(&g_live_shards[i].lock);
+    }
+    return total;
+}
+#ifndef NVN_COPY_HOOK_AFTER_INLINE_ACQUIRE
+#define NVN_COPY_HOOK_AFTER_INLINE_ACQUIRE(h) ((void)0)
+#endif
+#ifndef NVN_COPY_HOOK_BEFORE_SUBMIT_EXEC
+#define NVN_COPY_HOOK_BEFORE_SUBMIT_EXEC(h, n) ((void)0)
+#endif
+#ifndef NVN_COPY_HOOK_BEFORE_QO_SUBMIT
+#define NVN_COPY_HOOK_BEFORE_QO_SUBMIT(h, n) ((void)0)
+#endif
+#ifndef NVN_COPY_HOOK_BEFORE_X_PUSH
+#define NVN_COPY_HOOK_BEFORE_X_PUSH(h, n) ((void)0)
+#endif
 static size_t g_ncopies;
 /* TOTK: copies indexed by the 4 KiB page of their control-memory position (a copy covers one byte, ctl_lo). Releasing a
    re-added control region looks at its pages only: it used to scan all ~30,000 live copies under one lock on every
@@ -1257,11 +1405,30 @@ static pthread_mutex_t g_copy_mu = PTHREAD_MUTEX_INITIALIZER;
 /* The opaque handle points past this host-only validation and accounting prefix. */
 #define COPY_MAGIC 0x59504f43444d43ull   /* "CMDCOPY" */
 #ifdef GAME_BOTW
-typedef struct { uint64_t magic; _Atomic uint64_t used_at; uint64_t made_at; uint32_t body_bytes, last_size; _Atomic uint32_t used; uint32_t pad_; uint64_t *ubo, *call; uint32_t nubo, ncall; uint32_t *ubo_last, *call_off; uint32_t len, pad2_; uint64_t pad3_; } copy_prefix;   // used: called or submitted at least once (NVN 53 lifetime, release_copies)
+typedef struct copy_prefix {
+    _Atomic uint64_t magic; _Atomic uint64_t used_at; uint64_t made_at;
+    uint32_t body_bytes, last_size; _Atomic uint32_t used; _Atomic uint32_t refs;
+    uint64_t *ubo, *call; uint32_t nubo, ncall; uint32_t *ubo_last, *call_off;
+    uint32_t len; _Atomic uint8_t detached; uint8_t has_deferred, has_pins, pad_b1_;
+    struct copy_prefix *det_prev, *det_next;
+    uint64_t pad3_;
+} copy_prefix;   // used: called or submitted at least once (NVN 53 lifetime, release_copies); refs: 1 = live table + active readers/submissions
 #else
-typedef struct { uint64_t magic; _Atomic uint64_t used_at; uint64_t made_at; uint32_t body_bytes, last_size, hw_bytes, pad_;
-    uint64_t *ubo, *call; uint32_t nubo, ncall; uint32_t *ubo_last, *call_off; uint32_t len, pad2_; uint64_t pad3_; } copy_prefix;   // hw_bytes: the recording's command memory on hardware (EndRecording); ubo / call: the recording's uniform ranges and OP_CALL; ubo_last / call_off / len: see flat_note (2026-11-10)
+typedef struct copy_prefix {
+    _Atomic uint64_t magic; _Atomic uint64_t used_at; uint64_t made_at;
+    uint32_t body_bytes, last_size, hw_bytes; _Atomic uint32_t refs;
+    uint64_t *ubo, *call; uint32_t nubo, ncall; uint32_t *ubo_last, *call_off;
+    uint32_t len; _Atomic uint8_t detached; uint8_t has_deferred, has_pins;
+#ifdef GAME_BOTW2
+    _Atomic uint8_t used;
+#else
+    uint8_t pad_b1_;
 #endif
+    struct copy_prefix *det_prev, *det_next;
+    uint64_t pad3_;
+} copy_prefix;   // hw_bytes: the recording's command memory on hardware (EndRecording); refs: 1 = live table + active readers/submissions; ubo / call: the recording's uniform ranges and OP_CALL; ubo_last / call_off / len: see flat_note (2026-11-10)
+#endif
+_Static_assert(sizeof(copy_prefix) % 16 == 0, "copy_prefix must preserve 16-byte handle alignment");
 static _Atomic uint64_t g_copy_bytes;   /* live recording-copy bytes (logged with the copy count) */
 static copy_prefix *copy_of(NVNcommandHandle h) { copy_prefix *c = (copy_prefix *)(uintptr_t)h - 1; return c; }
 static uint8_t *flatten_recording_ops(const uint8_t *p);
@@ -1413,6 +1580,7 @@ typedef struct {
     uint64_t *ubo, *call; uint32_t *coff; uint32_t nubo, cubo, ncall, ccall;
     flat_scratch *sc; int sc_owned, ht_active, unsorted;
     uint64_t *ref_ubo; uint32_t ref_nubo, ref_cubo;
+    uint8_t has_deferred, has_pins;
 } flat_lists;
 static void flat_lists_abort(flat_lists *l) {
     if (l->sc) { if (l->sc_owned) flat_scratch_free(l->sc); else l->sc->in_use = 0; l->sc = NULL; }
@@ -1496,6 +1664,14 @@ static void flat_note(flat_lists *l, const op_hdr *h, const uint8_t *q, size_t o
         uint64_t t; memcpy(&t, q + 8, 8);
         if (l->ncall == l->ccall) { l->ccall = l->ccall ? l->ccall * 2 : 4; l->call = realloc(l->call, (size_t)l->ccall * sizeof *l->call); l->coff = realloc(l->coff, (size_t)l->ccall * sizeof *l->coff); if (!l->call || !l->coff) die("call list"); }
         l->coff[l->ncall] = (uint32_t)off; l->call[l->ncall++] = t;
+        l->has_deferred = 1;
+#ifndef FLAT_SORT_INC
+    } else if (h->op == OP_BIND_TEX || h->op == OP_BIND_IMG || h->op == OP_BIND_SAMP) {
+        const p_bind_handles *b = (const p_bind_handles *)(const void *)(q + 8);
+        if (b->src && b->n > 0 && b->n <= 32) l->has_deferred = 1;
+    } else if (h->op == OP_SET_RT || h->op == OP_COPY_B2T || h->op == OP_COPY_T2B || h->op == OP_CLEAR_TEX || h->op == OP_COPY_T2T) {
+        l->has_pins = 1;
+#endif
     }
 }
 static int flat_rng_cmp(const void *a, const void *b) { const uint64_t *x = a, *y = b; return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] < y[1] ? -1 : x[1] > y[1]; }
@@ -1538,7 +1714,19 @@ static void flat_store(copy_prefix *c, flat_lists *l, size_t len) {
     if (l->sc) { if (l->sc_owned) flat_scratch_free(l->sc); else l->sc->in_use = 0; l->sc = NULL; }
     free(l->ref_ubo); l->ref_ubo = NULL;
     c->ubo = l->ubo; c->nubo = l->nubo; c->call = l->call; c->ncall = l->ncall; c->ubo_last = last; c->call_off = l->coff;
-    c->len = len <= UINT32_MAX ? (uint32_t)len : 0; c->pad2_ = 0; c->pad3_ = 0;
+    c->len = len <= UINT32_MAX ? (uint32_t)len : 0;
+#ifdef FLAT_SORT_INC
+    c->pad2_ = 0; c->pad3_ = 0;
+#else
+    atomic_store_explicit(&c->detached, 0, memory_order_relaxed);
+    c->has_deferred = l->has_deferred; c->has_pins = l->has_pins;
+#ifdef GAME_BOTW2
+    atomic_store_explicit(&c->used, 0, memory_order_relaxed);
+#else
+    c->pad_b1_ = 0;
+#endif
+    c->det_prev = c->det_next = NULL; c->pad3_ = 0;
+#endif
 }
 /* flat_sort_end */
 /* When TOTK_FLAT_SORT_FAST=1, ubo_last is packed right after the 2*nubo uint64_t pairs in c->ubo's single allocation.
@@ -1553,7 +1741,7 @@ static void copy_lists_free(copy_prefix *c) {
    coff[i] >= *off are still to come), or -1 when h is not a copy, has no length or cur lies outside it. */
 int hle_copy_ubo_rest(uint64_t h, const uint8_t *cur, const uint64_t **ubo, const uint32_t **last, int *nubo, const uint64_t **call, const uint32_t **coff, int *ncall, uint32_t *off) {
     const copy_prefix *c = copy_of((NVNcommandHandle)h);
-    if (!h || c->magic != COPY_MAGIC || !c->len) return -1;
+    if (!h || atomic_load_explicit(&c->magic, memory_order_acquire) != COPY_MAGIC || !c->len) return -1;
     const uint8_t *base = (const uint8_t *)(uintptr_t)h;
     if (cur < base || cur >= base + c->len) return -1;
     *ubo = c->ubo; *last = c->ubo_last; *nubo = (int)c->nubo; *call = c->call; *coff = c->call_off; *ncall = (int)c->ncall; *off = (uint32_t)(cur - base); return 0;
@@ -1561,7 +1749,7 @@ int hle_copy_ubo_rest(uint64_t h, const uint8_t *cur, const uint64_t **ubo, cons
 /* For the replay's uniform snapshot: the lists a flattened copy gathered, or -1 for a handle that is not one (a probe's stream). */
 int hle_copy_ubo_lists(uint64_t h, const uint64_t **ubo, int *nubo, const uint64_t **call, int *ncall) {
     const copy_prefix *c = copy_of((NVNcommandHandle)h);
-    if (!h || c->magic != COPY_MAGIC) return -1;
+    if (!h || atomic_load_explicit(&c->magic, memory_order_acquire) != COPY_MAGIC) return -1;
     *ubo = c->ubo; *nubo = (int)c->nubo; *call = c->call; *ncall = (int)c->ncall; return 0;
 }
 /* TOTK_FLATTEN_FAST (default on; =0 the op-by-op copy, =2 both and compare), 2026-10-24: a recording sits contiguous in
@@ -1569,7 +1757,7 @@ int hle_copy_ubo_lists(uint64_t h, const uint64_t **ubo, int *nubo, const uint64
    a header walk that checks the ops and works out what the op-by-op copy derives. The op-by-op copy grew its buffer from
    4 KiB by doubling (realloc moved the bytes each time) and called memcpy per op: ~0.5 ms per frame on the game's main
    thread at Kakariko (tl-dghot: memmove 51 + realloc 32 samples of 965 busy). A recording with a jump goes the old way. */
-static int flatten_fast_mode(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_FLATTEN_FAST"); v = e ? atoi(e) : 1; } return v; }
+static int flatten_fast_mode(void) { static _Atomic int v = -1; int r = atomic_load_explicit(&v, memory_order_relaxed); if (r < 0) { const char *e = getenv("TOTK_FLATTEN_FAST"); r = e ? atoi(e) : 1; atomic_store_explicit(&v, r, memory_order_relaxed); } return r; }
 static uint8_t *flatten_recording(const uint8_t *p) {
     int mode = flatten_fast_mode();
     if (!mode) return flatten_recording_ops(p);
@@ -1601,15 +1789,17 @@ static uint8_t *flatten_recording(const uint8_t *p) {
         }
         memcpy(dst,span,(size_t)(q-span));
     }
-    copy_prefix *c = (copy_prefix *)out; c->magic = COPY_MAGIC; c->used_at = 0; c->made_at = g_submits; flat_store(c, &fl, len);
+    copy_prefix *c = (copy_prefix *)out; atomic_store_explicit(&c->used_at, 0, memory_order_relaxed); c->made_at = submits_now(); flat_store(c, &fl, len);
 #ifdef GAME_BOTW
-    c->used = 0;
+    atomic_store_explicit(&c->used, 0, memory_order_relaxed);
 #else
     c->hw_bytes = 0;
 #endif
     size_t body = n >= sizeof(copy_prefix) + 16 ? n - sizeof(copy_prefix) - 16 : 0;
     c->body_bytes = bulk_ok && end_size == 8 && body <= UINT32_MAX ? (uint32_t)body : 0;
     c->last_size = c->body_bytes ? last_size : 0;
+    atomic_store_explicit(&c->refs, 1, memory_order_relaxed);
+    atomic_store_explicit(&c->magic, COPY_MAGIC, memory_order_release);
     g_copy_bytes += malloc_size(out);
     if (mode == 2) {   /* self-check: the op-by-op copy must be byte-identical, prefix fields included */
         uint8_t *ref = flatten_recording_ops(p); copy_prefix *r = (copy_prefix *)ref - 1;
@@ -1640,97 +1830,338 @@ static uint8_t *flatten_recording_ops(const uint8_t *p) {
         memcpy(out + n, record, h.size); n += h.size;
         if (h.op == OP_END) {
             uint8_t *trimmed = realloc(out, n); if (trimmed) out = trimmed;
-            copy_prefix *c = (copy_prefix *)out; c->magic = COPY_MAGIC; c->used_at = 0; c->made_at = g_submits; flat_store(c, &fl, n - sizeof(copy_prefix));
+            copy_prefix *c = (copy_prefix *)out; atomic_store_explicit(&c->used_at, 0, memory_order_relaxed); c->made_at = submits_now(); flat_store(c, &fl, n - sizeof(copy_prefix));
 #ifdef GAME_BOTW
-            c->used = 0;
+            atomic_store_explicit(&c->used, 0, memory_order_relaxed);
 #endif
             size_t body = n >= sizeof(copy_prefix) + 16 ? n - sizeof(copy_prefix) - 16 : 0;
             c->body_bytes = bulk_ok && h.size == 8 && body <= UINT32_MAX ? (uint32_t)body : 0;
             c->last_size = c->body_bytes ? last_size : 0;
+            atomic_store_explicit(&c->refs, 1, memory_order_relaxed);
+            atomic_store_explicit(&c->magic, COPY_MAGIC, memory_order_release);
             g_copy_bytes += malloc_size(out); return out + sizeof(copy_prefix);
         }
         p += step;
     }
 }
-/* Track handle use for diagnostics; lifetime depends on control-memory reuse, never elapsed frames. */
-static void copy_touch(NVNcommandHandle h, uint64_t now) {
-    copy_prefix *c = copy_of(h);
-    if (c->magic != COPY_MAGIC) {
-        for (unsigned i = 0; i < FREED_RING && i < g_nfreed; i++) if (g_freed[i].h == (uintptr_t)h)
-            LOG("【红】handle %#llx made at submit %llu was freed at submit %llu (memory start %#lx re-added at submit %llu, last use at submit %llu); now submit %llu",
-                (unsigned long long)h, (unsigned long long)g_freed[i].made_at, (unsigned long long)g_freed[i].freed_at, (unsigned long)g_freed[i].lo,
-                (unsigned long long)g_freed[i].stale_at, (unsigned long long)g_freed[i].used_at, (unsigned long long)now);
-        die("command handle %#llx is not a live recording (freed or never recorded)", (unsigned long long)h);
+static uint64_t g_copy_drop_readd, g_copy_drop_token, g_copy_mark_faults;   /* why copies were released: their control memory was added again / their mark there is gone (of those: unmapped) */
+static uint64_t g_copy_mark_late;   /* Breath of the Wild: handles called after their mark was found gone (botw_resolve_locked; the copy was kept) */
+/* Intrusive doubly-linked list of copies detached from g_cbk (or private per-submit deferred-bind clones) that still have
+   refs > 0 (held by an in-flight inline_recording, sync submit, x_thread, or QO item). Guarded by g_copy_mu.
+   pin_decide walks this list (under g_copy_mu + g_pin_mu) so texture pins referenced by unflushed / in-flight recordings
+   are never freed prematurely even after AddControlMemory removes them from g_cbk. */
+static copy_prefix *g_detached_head;
+static size_t g_ndetached;
+static void detached_add_locked(copy_prefix *pf) {   /* g_copy_mu held */
+    if (atomic_load_explicit(&pf->detached, memory_order_relaxed)) return;
+    pf->det_prev = NULL;
+    pf->det_next = g_detached_head;
+    if (g_detached_head) g_detached_head->det_prev = pf;
+    g_detached_head = pf;
+    g_ndetached++;
+    atomic_store_explicit(&pf->detached, 1, memory_order_release);
+}
+static void detached_del_locked(copy_prefix *pf) {   /* g_copy_mu held */
+    if (!atomic_load_explicit(&pf->detached, memory_order_relaxed)) return;
+    if (pf->det_prev) pf->det_prev->det_next = pf->det_next;
+    else g_detached_head = pf->det_next;
+    if (pf->det_next) pf->det_next->det_prev = pf->det_prev;
+    pf->det_prev = pf->det_next = NULL;
+    atomic_store_explicit(&pf->detached, 0, memory_order_relaxed);
+    g_ndetached--;
+}
+static void copy_destroy_now(copy_prefix *pf) {
+    copy_lists_free(pf);
+    g_copy_bytes -= malloc_size(pf);
+    free(pf);
+}
+static void copy_unref_locked(copy_prefix *pf) {   /* g_copy_mu held */
+    if (!pf) return;
+    if (atomic_fetch_sub_explicit(&pf->refs, 1, memory_order_acq_rel) != 1) return;
+    if (atomic_load_explicit(&pf->detached, memory_order_relaxed)) detached_del_locked(pf);
+    copy_destroy_now(pf);
+}
+static void copy_unref(copy_prefix *pf) {   /* g_copy_mu NOT held: only locks g_copy_mu when refs hits 0 and pf->detached is set */
+    if (!pf) return;
+    if (atomic_fetch_sub_explicit(&pf->refs, 1, memory_order_acq_rel) != 1) return;
+    if (atomic_load_explicit(&pf->detached, memory_order_acquire)) {
+        pthread_mutex_lock(&g_copy_mu);
+        if (atomic_load_explicit(&pf->detached, memory_order_relaxed)) detached_del_locked(pf);
+        pthread_mutex_unlock(&g_copy_mu);
     }
-    c->used_at = now;
+    copy_destroy_now(pf);
+}
+/* Clone a live recording copy for a submission that resolves deferred binds, so the shared live copy in g_cbk is never
+   mutated in place across concurrent or back-to-back submissions. Linked into g_detached_live for pin_scan protection. */
+static copy_prefix *copy_clone_for_submit(const copy_prefix *src) {
+    size_t body_len = src->len;
+    if (!body_len) {
+        const uint8_t *p = (const uint8_t *)(src + 1);
+        for (;;) {
+            op_hdr hh; memcpy(&hh, p, sizeof hh);
+            if (hh.size < 8 || (hh.size & 7)) die("corrupt recording at %p while cloning deferred bind copy", (const void *)p);
+            body_len += hh.size;
+            if (hh.op == OP_END) break;
+            p += hh.size;
+        }
+    }
+    size_t total = sizeof(copy_prefix) + body_len;
+    uint8_t *out = malloc(total);
+    if (!out) die("deferred bind command copy clone");
+    copy_prefix *dst = (copy_prefix *)out;
+    memset(dst, 0, sizeof *dst);
+    dst->made_at = src->made_at;
+    dst->body_bytes = src->body_bytes;
+    dst->last_size = src->last_size;
+#ifndef GAME_BOTW
+    dst->hw_bytes = src->hw_bytes;
+#endif
+    dst->nubo = src->nubo;
+    dst->ncall = src->ncall;
+    dst->len = src->len;
+    dst->has_deferred = src->has_deferred;
+    dst->has_pins = src->has_pins;
+    memcpy(out + sizeof(copy_prefix), src + 1, body_len);
+    if (src->nubo) {
+        uint64_t *ub = malloc((size_t)src->nubo * (2 * sizeof(uint64_t) + sizeof(uint32_t)));
+        if (!ub) die("deferred bind clone uniform lists");
+        uint32_t *ul = (uint32_t *)(ub + 2 * (size_t)src->nubo);
+        memcpy(ub, src->ubo, (size_t)src->nubo * 2 * sizeof *ub);
+        memcpy(ul, src->ubo_last, (size_t)src->nubo * sizeof *ul);
+        dst->ubo = ub;
+        dst->ubo_last = ul;
+    }
+    if (src->ncall) {
+        dst->call = malloc((size_t)src->ncall * sizeof *dst->call);
+        dst->call_off = malloc((size_t)src->ncall * sizeof *dst->call_off);
+        if (!dst->call || !dst->call_off) die("deferred bind clone call lists");
+        memcpy(dst->call, src->call, (size_t)src->ncall * sizeof *dst->call);
+        memcpy(dst->call_off, src->call_off, (size_t)src->ncall * sizeof *dst->call_off);
+    }
+    atomic_store_explicit(&dst->detached, 0, memory_order_relaxed);
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
+    atomic_store_explicit(&dst->used, 1, memory_order_relaxed);
+#endif
+    atomic_store_explicit(&dst->refs, 1, memory_order_relaxed);
+    atomic_store_explicit(&dst->magic, COPY_MAGIC, memory_order_release);
+    g_copy_bytes += malloc_size(out);
+    pthread_mutex_lock(&g_copy_mu);
+    detached_add_locked(dst);
+    pthread_mutex_unlock(&g_copy_mu);
+    return dst;
+}
+/* g_copy_mu held: log provenance and abort when h is not in g_live_tab (releases g_copy_mu before die). */
+static void copy_not_live_die_locked(NVNcommandHandle h, uint64_t now) {
+    int logged = 0;
+    for (unsigned i = 0; i < FREED_RING && i < g_nfreed; i++) if (g_freed[i].h == (uintptr_t)h) {
+        LOG("【红】handle %#llx made at submit %llu was freed at submit %llu (%s, memory start %#lx, stale %llu, last use %llu); now submit %llu",
+            (unsigned long long)h, (unsigned long long)g_freed[i].made_at, (unsigned long long)g_freed[i].freed_at,
+            g_freed[i].by_token ? "by missing control-memory mark" : "by re-added control memory",
+            (unsigned long)g_freed[i].lo, (unsigned long long)g_freed[i].stale_at, (unsigned long long)g_freed[i].used_at, (unsigned long long)now);
+        logged = 1;
+    }
+    if (!logged) for (unsigned i = 0; i < FREED_TOKEN_RING && i < g_nfreed_token; i++) if (g_freed_token[i].h == (uintptr_t)h)
+        LOG("【红】handle %#llx made at submit %llu was freed at submit %llu (by missing control-memory mark, memory start %#lx, stale %llu, last use %llu); now submit %llu",
+            (unsigned long long)h, (unsigned long long)g_freed_token[i].made_at, (unsigned long long)g_freed_token[i].freed_at,
+            (unsigned long)g_freed_token[i].lo, (unsigned long long)g_freed_token[i].stale_at, (unsigned long long)g_freed_token[i].used_at, (unsigned long long)now);
+    pthread_mutex_unlock(&g_copy_mu);
+    die("command handle %#llx is not a live recording (freed or never recorded)", (unsigned long long)h);
+}
+/* s->lock held: validate handle membership in shard s without dereferencing h first, update used_at/used,
+   and optionally acquire a caller reference before unlocking s->lock. Returns 0 on failure. */
+static int copy_validate_in_shard(live_shard *s, NVNcommandHandle h, uint64_t hh, uint64_t now, int add_ref) {
+    if (!live_shard_has_locked(s, (const uint8_t *)(uintptr_t)h, hh)) return 0;
+    copy_prefix *c = copy_of(h);
+    if (atomic_load_explicit(&c->magic, memory_order_acquire) != COPY_MAGIC) return 0;
+    if (atomic_load_explicit(&c->used_at, memory_order_relaxed) != now)
+        atomic_store_explicit(&c->used_at, now, memory_order_relaxed);
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
+    if (!atomic_load_explicit(&c->used, memory_order_relaxed))
+        atomic_store_explicit(&c->used, 1, memory_order_relaxed);
+#endif
+    if (add_ref) atomic_fetch_add_explicit(&c->refs, 1, memory_order_acq_rel);
+    return 1;
+}
+/* Track handle use for diagnostics (probes); lifetime depends on control-memory reuse, never elapsed frames. */
+static void copy_touch(NVNcommandHandle h, uint64_t now) {
+    uint64_t hh = live_copy_hash((const uint8_t *)(uintptr_t)h);
+    live_shard *s = &g_live_shards[live_copy_shard_idx(hh)];
 #ifdef GAME_BOTW
-    c->used = 1;
+    pthread_mutex_lock(&g_copy_mu);
+    os_unfair_lock_lock(&s->lock);
+    int ok = copy_validate_in_shard(s, h, hh, now, 0);
+    os_unfair_lock_unlock(&s->lock);
+    if (!ok) copy_not_live_die_locked(h, now);
+    pthread_mutex_unlock(&g_copy_mu);
+#else
+    os_unfair_lock_lock(&s->lock);
+    int ok = copy_validate_in_shard(s, h, hh, now, 0);
+    os_unfair_lock_unlock(&s->lock);
+    if (!ok) {
+        pthread_mutex_lock(&g_copy_mu);
+        copy_not_live_die_locked(h, now);
+    }
+#endif
+}
+#ifdef GAME_BOTW
+/* g_copy_mu held: resolve a BotW control-memory position handle to its current live copy (or keep h if direct). */
+static NVNcommandHandle botw_resolve_locked(NVNcommandHandle h) {
+    copy_bucket *b = cbk_get((uintptr_t)h >> COPY_PAGE_SHIFT, 0);
+    if (b) for (uint32_t i = 0; i < b->n; i++) if (b->v[i].ctl_lo == (uintptr_t)h) {
+        cmd_copy *c = &b->v[i];
+        if (c->stale_at) {   /* called after the sweep found its mark gone: the mark rule is wrong for this position; keep it for good */
+            static uint64_t n; if (n++ < 16) LOG("【红】[cmd] handle %#llx was called %llu submits after its control-memory mark was found gone: its copy stays (no more reclaiming at this position)",
+                                              (unsigned long long)(uintptr_t)h, (unsigned long long)(submits_now() - c->stale_at));
+            g_copy_mark_late++; c->stale_at = 0; c->token = 0;
+        }
+        return (NVNcommandHandle)(uintptr_t)c->copy;
+    }
+    return h;
+}
+__attribute__((unused)) static NVNcommandHandle botw_handle_copy(NVNcommandHandle h) {
+    pthread_mutex_lock(&g_copy_mu);
+    NVNcommandHandle r = botw_resolve_locked(h);
+    pthread_mutex_unlock(&g_copy_mu);
+    return r;
+}
+#endif
+/* Validate h and acquire one caller reference (released via copy_unref(copy_of(ret))).
+   On !GAME_BOTW, acquires ONLY the target handle's shard lock (zero g_copy_mu on the hot path). */
+static NVNcommandHandle copy_acquire(NVNcommandHandle h, uint64_t now) {
+#ifdef GAME_BOTW
+    pthread_mutex_lock(&g_copy_mu);
+    h = botw_resolve_locked(h);
+    uint64_t hh = live_copy_hash((const uint8_t *)(uintptr_t)h);
+    live_shard *s = &g_live_shards[live_copy_shard_idx(hh)];
+    os_unfair_lock_lock(&s->lock);
+    int ok = copy_validate_in_shard(s, h, hh, now, 1);
+    os_unfair_lock_unlock(&s->lock);
+    if (!ok) copy_not_live_die_locked(h, now);
+    pthread_mutex_unlock(&g_copy_mu);
+#else
+    uint64_t hh = live_copy_hash((const uint8_t *)(uintptr_t)h);
+    live_shard *s = &g_live_shards[live_copy_shard_idx(hh)];
+    os_unfair_lock_lock(&s->lock);
+    int ok = copy_validate_in_shard(s, h, hh, now, 1);
+    os_unfair_lock_unlock(&s->lock);
+    if (!ok) {
+        pthread_mutex_lock(&g_copy_mu);
+        copy_not_live_die_locked(h, now);
+    }
+#endif
+    return h;
+}
+static void copy_release_batch(const NVNcommandHandle *h, int n) {
+    for (int i = 0; i < n; i++) copy_unref(copy_of(h[i]));
+}
+/* Validate and acquire one caller reference for every handle in a submission.
+   On !GAME_BOTW, each handle takes ONLY its own shard lock (zero g_copy_mu on the hot path). */
+static void copy_acquire_batch(const NVNcommandHandle *in, NVNcommandHandle *out, int n, uint64_t now) {
+#ifdef GAME_BOTW
+    pthread_mutex_lock(&g_copy_mu);
+    for (int i = 0; i < n; i++) {
+        NVNcommandHandle cur = botw_resolve_locked(in[i]);
+        uint64_t hh = live_copy_hash((const uint8_t *)(uintptr_t)cur);
+        live_shard *s = &g_live_shards[live_copy_shard_idx(hh)];
+        os_unfair_lock_lock(&s->lock);
+        int ok = copy_validate_in_shard(s, cur, hh, now, 1);
+        os_unfair_lock_unlock(&s->lock);
+        if (!ok) {
+            for (int k = 0; k < i; k++) copy_unref_locked(copy_of(out[k]));
+            copy_not_live_die_locked(cur, now);
+        }
+        out[i] = cur;
+    }
+    pthread_mutex_unlock(&g_copy_mu);
+#else
+    for (int i = 0; i < n; i++) {
+        NVNcommandHandle cur = in[i];
+        uint64_t hh = live_copy_hash((const uint8_t *)(uintptr_t)cur);
+        live_shard *s = &g_live_shards[live_copy_shard_idx(hh)];
+        os_unfair_lock_lock(&s->lock);
+        int ok = copy_validate_in_shard(s, cur, hh, now, 1);
+        os_unfair_lock_unlock(&s->lock);
+        if (!ok) {
+            for (int k = 0; k < i; k++) copy_unref(copy_of(out[k]));
+            pthread_mutex_lock(&g_copy_mu);
+            copy_not_live_die_locked(cur, now);
+        }
+        out[i] = cur;
+    }
 #endif
 }
 
-/* A released copy may still be in a submission the translation thread has not replayed yet: NVN's control memory is the
-   CPU's, read at the submit call, so a game may add it again for its next recording as soon as nvnQueueSubmitCommands
-   returns (Donkey Kong Bananza does; TOTK waits for the GPU first). Its memory is freed once every submission made before
-   the release has been replayed (g_xsub_done); its magic is cleared at once, so a later submit of the handle is still
-   reported. Held under g_copy_mu. */
+/* Per-copy reference counting guarantees every in-flight inline_recording, synchronous submit, translation-thread job,
+   and guest-queue-order item holds its own reference on each copy it uses until that specific operation finishes.
+   copy_drop revokes future lookup from g_live_tab and drops the table's reference: if no caller holds a ref it frees
+   immediately; otherwise the copy stays on g_detached_live (keeping its texture pins marked in pin_scan) until its last
+   in-flight holder releases its ref, without any cross-queue global watermark or g_retired starvation. */
 static int async_replay(void);
-static uint64_t xsub_pushed(void), xsub_replayed(void);
-static int qo_replay_async(void); static uint64_t qo_pushed(void), qo_replayed(void);   /* nvn_queue_order.inc: queued replay (OOT_QO_ASYNC) */
-/* The guest-queue ordering (nvn_queue_order.inc, on by default) replays a submission after its submit call returns when
-   it parks it at a cross-queue wait or defers it to nvnQueueFlush: a copy released meanwhile waits until every queue item
-   pushed before the release has run (qo_after, g_qo_seq). Donkey Kong Bananza adds a submitted command buffer's control
-   memory again at once; without this its parked submission read a freed copy (2026-11-13, F162: FATAL corrupt recording
-   while copying uniforms). */
+static int qo_replay_async(void);
 static int qo_on(void);
-typedef struct { copy_prefix *pf; uint64_t after, qo_after; } retired_copy;
-static retired_copy *g_retired; static size_t g_nretired, g_cretired;
-static void retired_sweep(void) {
-    if (!g_nretired) return;
-    uint64_t done = xsub_replayed(), qo_done = qo_on() ? qo_replayed() : UINT64_MAX; size_t k = 0;
-    for (size_t i = 0; i < g_nretired; i++) {
-        if (g_retired[i].after <= done && g_retired[i].qo_after <= qo_done) { copy_lists_free(g_retired[i].pf); g_copy_bytes -= malloc_size(g_retired[i].pf); free(g_retired[i].pf); }
-        else g_retired[k++] = g_retired[i];
-    }
-    g_nretired = k;
-}
-static void copy_free(copy_prefix *pf) {
-    uint64_t after = async_replay() || qo_replay_async() ? xsub_pushed() : 0, qo_after = qo_on() ? qo_pushed() : 0;
-    if ((!after || after <= xsub_replayed()) && (!qo_after || qo_after <= qo_replayed())) { copy_lists_free(pf); g_copy_bytes -= malloc_size(pf); free(pf); return; }
-    if (g_nretired == g_cretired) {
-        size_t cap = g_cretired ? g_cretired * 2 : 256; retired_copy *r = realloc(g_retired, cap * sizeof *r);
-        if (!r) die("retired command copies");
-        g_retired = r; g_cretired = cap;
-    }
-    g_retired[g_nretired++] = (retired_copy){pf, after, qo_after};
-}
-static uint64_t g_copy_drop_readd, g_copy_drop_token, g_copy_mark_faults;   /* why copies were released: their control memory was added again / their mark there is gone (of those: unmapped) */
-static uint64_t g_copy_mark_late;   /* Breath of the Wild: handles called after their mark was found gone (botw_handle_copy; the copy was kept) */
 static void copy_drop(copy_bucket *b, uint32_t i, int by_token) {   /* g_copy_mu held: release copy i of bucket b */
     cmd_copy *c = &b->v[i];
-    c->stale_at = g_submits + 1;
+    uint64_t now = submits_now();
+    c->stale_at = now + 1;
     copy_prefix *pf = (copy_prefix *)(c->copy - sizeof(copy_prefix));
     if (cmdlog_env()) LOG("[cmd] free copy=%p%s", (void *)c->copy, by_token ? " (its mark in the control memory is gone)" : "");
-    g_freed[g_nfreed++ % FREED_RING] = (typeof(g_freed[0])){(uintptr_t)c->copy, g_submits, c->stale_at, pf->used_at, pf->made_at, c->ctl_lo};
-    pf->magic = 0; copy_free(pf); b->v[i] = b->v[--b->n]; g_ncopies--;
+    freed_rec rec = {(uintptr_t)c->copy, now, c->stale_at, atomic_load_explicit(&pf->used_at, memory_order_relaxed), pf->made_at, c->ctl_lo, (uint8_t)(by_token != 0)};
+    g_freed[g_nfreed++ % FREED_RING] = rec;
+    if (by_token) g_freed_token[g_nfreed_token++ % FREED_TOKEN_RING] = rec;
+    live_copy_del(c->copy);
+    atomic_store_explicit(&pf->magic, 0, memory_order_release);
+    if (atomic_load_explicit(&pf->refs, memory_order_acquire) == 1) {
+        atomic_store_explicit(&pf->refs, 0, memory_order_relaxed);
+        copy_destroy_now(pf);
+    } else {
+        detached_add_locked(pf);
+        copy_unref_locked(pf);
+    }
+    b->v[i] = b->v[--b->n]; g_ncopies--;
     if (by_token) g_copy_drop_token++; else g_copy_drop_readd++;
     if (!b->n && !b->empty) { b->empty = 1; g_cbk_empty++; }
+}
+static void release_bucket_range_locked(copy_bucket *b, uintptr_t lo, uintptr_t hi) {   /* g_copy_mu held */
+    for (uint32_t i = 0; i < b->n;) {
+        cmd_copy *c = &b->v[i];
+        if (!(c->ctl_lo < hi && lo < c->ctl_hi)) { i++; continue; }
+#ifdef GAME_BOTW
+        /* Breath of the Wild (NVN 53): a recording the game has not used yet stays when control memory is re-added
+           (boot37 / boot38). Once used (called or submitted), re-adding control memory retires it immediately. */
+        if (!atomic_load_explicit(&((const copy_prefix *)(c->copy - sizeof(copy_prefix)))->used, memory_order_relaxed)) { i++; continue; }
+#elif defined(GAME_BOTW2)
+        /* Breath of the Wild Switch 2 Edition (NVN2): preserve ONLY boot-time (made_at == 0) unused copies across
+           AddControlMemory so submit-0 boot handles survive until first call at world entry, while post-boot
+           (made_at > 0) and already-used copies retire immediately so live copy count stays strictly bounded. */
+        {
+            const copy_prefix *pf_ = (const copy_prefix *)(c->copy - sizeof(copy_prefix));
+            if (pf_->made_at == 0 && !atomic_load_explicit(&pf_->used, memory_order_relaxed)) { i++; continue; }
+        }
+#endif
+        copy_drop(b, i, 0);
+    }
 }
 static void release_copies(uintptr_t lo, uintptr_t hi) {
     if (hi <= lo) return;
     pthread_mutex_lock(&g_copy_mu);
-    retired_sweep();
-    for (uintptr_t pg = lo >> COPY_PAGE_SHIFT; pg <= (hi - 1) >> COPY_PAGE_SHIFT; pg++) {
-        copy_bucket *b = cbk_get(pg, 0); if (!b) continue;
-        for (uint32_t i = 0; i < b->n;) {
-            cmd_copy *c = &b->v[i];
-            if (!(c->ctl_lo < hi && lo < c->ctl_hi)) { i++; continue; }
-#ifdef GAME_BOTW
-            /* NVN 53 (botw.md): a recording the game has not used yet stays, though the command memory it went into is handed
-               out again: Breath of the Wild recycles its 512-byte command chunks within a frame and calls such handles later
-               in the same frame (boot37 / boot38). Once used, a recycled chunk retires it. */
-            if (!((const copy_prefix *)(c->copy - sizeof(copy_prefix)))->used) { i++; continue; }
-#endif
-            copy_drop(b, i, 0);
+    if (g_cbk_cap) {
+        /* A 16-byte copy_token mark placed in the last 15 bytes of a 4 KiB page straddles into the next page;
+           include the preceding page bucket when lo lies within 16 bytes of a page start. */
+        uintptr_t pg0 = lo >> COPY_PAGE_SHIFT;
+        if (pg0 > 0 && (lo & ((1u << COPY_PAGE_SHIFT) - 1)) < 16) pg0--;
+        uintptr_t pg1 = (hi - 1) >> COPY_PAGE_SHIFT;
+        uintptr_t span = pg1 - pg0 + 1;
+        if (span > g_cbk_cap) {
+            for (size_t k = 0; k < g_cbk_cap; k++) {
+                copy_bucket *b = &g_cbk[k];
+                if (!b->used || b->empty || b->page < pg0 || b->page > pg1) continue;
+                release_bucket_range_locked(b, lo, hi);
+            }
+        } else {
+            for (uintptr_t pg = pg0; pg <= pg1; pg++) {
+                copy_bucket *b = cbk_get(pg, 0); if (!b) continue;
+                release_bucket_range_locked(b, lo, hi);
+            }
         }
     }
     pthread_mutex_unlock(&g_copy_mu);
@@ -1744,7 +2175,7 @@ static void release_copies(uintptr_t lo, uintptr_t hi) {
    copy recorded there behind: 88,000 -> 483,000 live copies (29 -> 146 MiB) in a 27-minute session (analysis/long19),
    and the sweep walks them all. TOTK_COPY_TOKEN=0: no marks (the old behaviour). */
 #define COPY_TOKEN_MAGIC 0x4e454b4f54594d43ull
-extern __thread sigjmp_buf *runtime_fault_guard;   // runtime/loader.c: a guarded read of guest memory survives a fault
+__attribute__((weak)) __thread sigjmp_buf *runtime_fault_guard;   // runtime/loader.c (strong): weak TLS fallback keeps offline auto-stubbed probes valid
 static int async_replay(void);   /* below: TOTK_ASYNC_REPLAY */
 /* With the translation thread (TOTK_ASYNC_REPLAY=1) the game may reuse a submitted command buffer's control memory as soon
    as the submit call returns, before the queued replay used the copy. Marks are used there too: a copy whose mark is gone
@@ -1752,10 +2183,26 @@ static int async_replay(void);   /* below: TOTK_ASYNC_REPLAY */
    replayed (g_retired). They were off in that mode until 2026-11-03, from before copy_free waited for the replay: Pokemon
    Pokopia (translation thread on, control memory never added again) kept every recording, 100,000 live copies (2 GiB) in
    four minutes, and the sweep's walk over them (pin_scan) stopped the replay for 0.4-0.6 s every 1.5 s. */
-static int copy_token_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_COPY_TOKEN"); v = !(e && !strcmp(e, "0"));
-    if (!v) LOG("[cmd] 录制副本记号：关（TOTK_COPY_TOKEN=0）：副本只在控制内存被重新加入时释放"); } return v; }
+static int copy_token_on(void) { static _Atomic int v = -1; int r = atomic_load_explicit(&v, memory_order_relaxed); if (r < 0) { const char *e = getenv("TOTK_COPY_TOKEN"); r = !(e && !strcmp(e, "0"));
+    int exp = -1; if (atomic_compare_exchange_strong(&v, &exp, r) && !r) LOG("[cmd] 录制副本记号：关（TOTK_COPY_TOKEN=0）：副本只在控制内存被重新加入时释放"); r = atomic_load_explicit(&v, memory_order_relaxed); } return r; }
 static void copy_token_write(uintptr_t at, const uint8_t *copy) { uint64_t v[2] = {COPY_TOKEN_MAGIC, (uint64_t)(uintptr_t)copy}; memcpy((void *)at, v, sizeof v); }
-static int copy_token_negative(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_PROBE_NEGATIVE"); v = e && atoi(e) == 22; } return v; }   /* probe negative 22: marks never checked */
+/* Guarded 16-byte mark write under g_copy_mu: noinline + compiler memory barriers ensure -O2 cannot eliminate
+   or reorder runtime_fault_guard around the store, and sigsetjmp(jb, 1) restores the signal mask on fault. */
+static __attribute__((noinline)) int copy_token_write_guarded(uintptr_t at, const uint8_t *copy) {
+    sigjmp_buf jb;
+    sigjmp_buf *volatile prev_guard = runtime_fault_guard;
+    if (sigsetjmp(jb, 1)) {
+        runtime_fault_guard = prev_guard;
+        return 0;
+    }
+    runtime_fault_guard = &jb;
+    __asm__ volatile("" ::: "memory");
+    copy_token_write(at, copy);
+    __asm__ volatile("" ::: "memory");
+    runtime_fault_guard = prev_guard;
+    return 1;
+}
+static int copy_token_negative(void) { static _Atomic int v = -1; int r = atomic_load_explicit(&v, memory_order_relaxed); if (r < 0) { const char *e = getenv("TOTK_PROBE_NEGATIVE"); r = e && atoi(e) == 22; atomic_store_explicit(&v, r, memory_order_relaxed); } return r; }   /* probe negative 22: marks never checked */
 /* Reading a mark (pin_scan): the fault guard is armed only around the 16-byte read; the jump buffer is set once per walked
    slice with the signal mask saved (sigsetjmp(…, 1)) -- the crash handler runs with SIGSEGV / SIGBUS blocked, and a jump out
    of it that does not restore the mask leaves them blocked for good: the thread's next fault (a dirty-page write) then
@@ -1764,9 +2211,12 @@ static sigjmp_buf *g_mark_jb;   /* only the replay thread walks copies (g_copy_m
 static int copy_token_intact(const cmd_copy *c) {
     if (copy_token_negative()) return 1;
     uint64_t v[2];
+    sigjmp_buf *prev_guard = runtime_fault_guard;
     runtime_fault_guard = g_mark_jb;
+    __asm__ volatile("" ::: "memory");
     memcpy(v, (const void *)c->ctl_lo, sizeof v);
-    runtime_fault_guard = NULL;
+    __asm__ volatile("" ::: "memory");
+    runtime_fault_guard = prev_guard;
     return v[0] == COPY_TOKEN_MAGIC && v[1] == (uint64_t)(uintptr_t)c->copy;
 }
 /* Drop the buckets whose copies are all gone (g_copy_mu held, between sweep windows: the walk keeps bucket positions). */
@@ -1789,15 +2239,15 @@ static void cbk_compact(void) {
    Pokemon Pokopia gives each command buffer its control memory once and refills it only from its callback (main+0x1144990),
    so its recordings went past the memory after about 1,900 frames, carried no mark, and none was ever released: 100,000
    live copies (2 GiB) in four minutes and a sweep over them that stopped the replay for half a second every 1.5 s. */
-static uint64_t g_ctl_refills, g_ctl_refill_short;
+static _Atomic uint64_t g_ctl_refills, g_ctl_refill_short;
 static void ctl_ensure(NVNcommandBuffer *c, cmd_t *o) {
-    if (!o->ctl || o->ctl_used + 64 <= o->ctl_size || !o->cb) return;
+    if (!o->ctl || (o->ctl_used <= o->ctl_size && o->ctl_size - o->ctl_used >= 64) || !o->cb || o->ctl_cb_off) return;
     o->cb(c, NVN_COMMAND_BUFFER_MEMORY_EVENT_OUT_OF_CONTROL_MEMORY, 64, o->cb_data);   /* game code: it adds control memory (nvnCommandBufferAddControlMemory) */
-    g_ctl_refills++;
-    if (o->ctl_used + 64 > o->ctl_size && !g_ctl_refill_short++)
+    uint64_t refills = atomic_fetch_add_explicit(&g_ctl_refills, 1, memory_order_relaxed) + 1;
+    if ((o->ctl_used > o->ctl_size || o->ctl_size - o->ctl_used < 64) && !atomic_fetch_add_explicit(&g_ctl_refill_short, 1, memory_order_relaxed))
         LOG("【红】控制内存回调之后仍然不够（cb=%p，%#zx 已用 / %#zx）：这次录制不写记号，副本只能等控制内存被重新加入时释放", (void *)c, o->ctl_used, o->ctl_size);
-    if (ctl_log_left()) LOG("[ctl] F%llu cb=%p out of control memory: memory callback called (%llu so far), now %p %#zx used of %#zx", (unsigned long long)g_frame_pub, (void *)c,
-                            (unsigned long long)g_ctl_refills, o->ctl, o->ctl_used, o->ctl_size);
+    if (ctl_log_left()) LOG("[ctl] F%llu cb=%p out of control memory: memory callback called (%llu so far), now %p %#zx used of %#zx", (unsigned long long)__atomic_load_n(&g_frame_pub, __ATOMIC_ACQUIRE), (void *)c,
+                            (unsigned long long)refills, o->ctl, o->ctl_used, o->ctl_size);
 }
 #endif
 NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
@@ -1814,72 +2264,115 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
 #endif
     if (call_stats_on()) call_stats_end(c, copy);
     /* Finalizing the recorder does not retire its handle; only reusing the backing control region does. */
+    int has_room = o->ctl != NULL && o->ctl_used <= o->ctl_size && o->ctl_size - o->ctl_used >= 64;
 #ifdef GAME_BOTW
     /* NVN 53 (Breath of the Wild, botw.md): the handle is the recording's position in the command buffer's control memory,
        as the original driver returns a descriptor address there. The game records into the same control memory position
        frame after frame and keeps calling the handle value it got once: it means "what was last recorded here". So the
-       handle returned is that position (a guest address), the copy is found by it at every call (botw_handle_copy), and a
+       handle returned is that position (a guest address), the copy is found by it at every call (botw_resolve_locked), and a
        new recording at the same position replaces the old copy. Re-adding control or command memory releases nothing:
        2026-10-19 runs with either rule died calling a handle whose memory had been added again (boot33, boot35-40). */
-    uintptr_t lo = o->ctl && o->ctl_used + 64 <= o->ctl_size ? (uintptr_t)o->ctl + o->ctl_used : 0;
-    uintptr_t hi = lo ? lo + 1 : 0;
+    uintptr_t lo = has_room && (uintptr_t)o->ctl <= UINTPTR_MAX - o->ctl_used ? (uintptr_t)o->ctl + o->ctl_used : 0;
     /* The mark goes at the position too (copy_token_write), as the original driver writes its descriptor there: once the
        game reuses that control memory for something else or gives it back to its heap, the handle is gone on hardware as
        well, and the sweep releases the copy after a grace window (botw_mark_gone_keep). Without it every position the
        game stopped recording at kept its copy for the whole session (#1117, 1.9.0: 352,000 live copies and 256,000
        finalised textures kept for them after 44 minutes). */
-    int token = lo && copy_token_on();
+    int token = lo != 0 && lo <= UINTPTR_MAX - 16 && copy_token_on();
+    uintptr_t hi = lo ? (token ? lo + 16 : (lo < UINTPTR_MAX ? lo + 1 : UINTPTR_MAX)) : 0;
 #else
     ctl_ensure(c, o);
-    uintptr_t lo = (uintptr_t)o->ctl + (o->ctl_used < o->ctl_size ? o->ctl_used : 0);
-    uintptr_t hi = o->ctl ? lo + 1 : 0;
-    int token = o->ctl && o->ctl_used + 64 <= o->ctl_size && copy_token_on();   /* only inside the control memory the game gave */
+    has_room = o->ctl != NULL && o->ctl_used <= o->ctl_size && o->ctl_size - o->ctl_used >= 64;
+    int in_ctl = o->ctl != NULL && o->ctl_used < o->ctl_size;
+    size_t ctl_off = in_ctl ? o->ctl_used : 0;
+    uintptr_t lo = o->ctl && (uintptr_t)o->ctl <= UINTPTR_MAX - ctl_off ? (uintptr_t)o->ctl + ctl_off : 0;
+    int token = has_room && lo != 0 && lo <= UINTPTR_MAX - 16 && copy_token_on();   /* only inside the control memory the game gave */
+    /* Track the full 16-byte mark span [lo, lo+16) so adjacent 8-byte-aligned AddControlMemory cleanly retires it. */
+    uintptr_t hi = token ? lo + 16 : (lo ? (lo < UINTPTR_MAX ? lo + 1 : UINTPTR_MAX) : 0);
 #endif
-    if (o->ctl && o->ctl_used + 64 > o->ctl_size && o->ctl_used <= o->ctl_size && ctl_log_left())
-        LOG("[ctl] F%llu cb=%p recording past its control memory %p (%#zx used of %#zx), memory callback %s", (unsigned long long)g_frame_pub, (void *)o, o->ctl, o->ctl_used, o->ctl_size, o->cb ? "set" : "none");
-    o->ctl_used += 64;
-    if (token) copy_token_write(lo, copy);
+    if (o->ctl && !has_room && o->ctl_used <= o->ctl_size && ctl_log_left())
+        LOG("[ctl] F%llu cb=%p recording past its control memory %p (%#zx used of %#zx), memory callback %s", (unsigned long long)__atomic_load_n(&g_frame_pub, __ATOMIC_ACQUIRE), (void *)o, o->ctl, o->ctl_used, o->ctl_size, o->cb ? "set" : "none");
+    o->ctl_used = o->ctl_used <= SIZE_MAX - 64 ? o->ctl_used + 64 : SIZE_MAX;
     pthread_mutex_lock(&g_copy_mu);
+    if (token && !copy_token_write_guarded(lo, copy)) {
+        pthread_mutex_unlock(&g_copy_mu);
+        copy_destroy_now(copy_of((NVNcommandHandle)(uintptr_t)copy));
+        die("control memory %#lx is not writable while writing recording mark", (unsigned long)lo);
+    }
+#if defined(GAME_BOTW2) && !defined(GAME_BOTW)
+    /* Retire any prior copy whose slot is overwritten by this recording, EXCEPT unused submit-0 boot handles
+       (made_at == 0 && !used):
+       - when token is set, copy_token_write_guarded just overwrote [lo, hi): for any overlapping [ctl_lo, ctl_hi)
+         copy (including page-straddling marks) regardless of ec->token, if epf_->made_at == 0 && !used clear
+         ec->token = 0 (so pin_scan does not drop it for the overwritten mark before its first call at world entry)
+         and preserve it, otherwise copy_drop(ob, i, 0);
+       - when !token && in_ctl, for any prior copy at the same slot ob->v[i].ctl_lo == lo, preserve if
+         epf_->made_at == 0 && !used, otherwise copy_drop(ob, i, 0). */
+    if (lo && g_cbk_cap) {
+        if (token) {
+            uintptr_t pg0 = lo >> COPY_PAGE_SHIFT;
+            if (pg0 > 0 && (lo & ((1u << COPY_PAGE_SHIFT) - 1)) < 16) pg0--;
+            uintptr_t pg1 = (hi - 1) >> COPY_PAGE_SHIFT;
+            for (uintptr_t pg = pg0; pg <= pg1; pg++) {
+                copy_bucket *ob = cbk_get(pg, 0);
+                if (!ob) continue;
+                for (uint32_t i = 0; i < ob->n;) {
+                    cmd_copy *ec = &ob->v[i];
+                    if (ec->ctl_lo < hi && lo < ec->ctl_hi) {
+                        const copy_prefix *epf_ = (const copy_prefix *)(ec->copy - sizeof(copy_prefix));
+                        if (epf_->made_at == 0 && !atomic_load_explicit(&epf_->used, memory_order_relaxed)) {
+                            ec->token = 0;
+                            i++;
+                        } else {
+                            copy_drop(ob, i, 0);
+                        }
+                    } else {
+                        i++;
+                    }
+                }
+            }
+        } else if (in_ctl) {
+            copy_bucket *ob = cbk_get(lo >> COPY_PAGE_SHIFT, 0);
+            if (ob) {
+                for (uint32_t i = 0; i < ob->n;) {
+                    cmd_copy *ec = &ob->v[i];
+                    if (ec->ctl_lo == lo) {
+                        const copy_prefix *epf_ = (const copy_prefix *)(ec->copy - sizeof(copy_prefix));
+                        if (epf_->made_at == 0 && !atomic_load_explicit(&epf_->used, memory_order_relaxed)) {
+                            i++;
+                        } else {
+                            copy_drop(ob, i, 0);
+                        }
+                    } else {
+                        i++;
+                    }
+                }
+            }
+        }
+    }
+#endif
     { copy_bucket *b = cbk_get(lo >> COPY_PAGE_SHIFT, 1);
 #ifdef GAME_BOTW
       if (lo) for (uint32_t i = 0; i < b->n; i++) if (b->v[i].ctl_lo == lo) { copy_drop(b, i, 0); break; }   /* re-recorded at this position */
 #endif
       if (b->empty) { b->empty = 0; g_cbk_empty--; }
       if (b->n == b->cap) { b->cap = b->cap ? b->cap * 2 : 8; b->v = realloc(b->v, b->cap * sizeof *b->v); if (!b->v) die("command copy table"); }
-      b->v[b->n++] = (cmd_copy){lo, hi, copy, 0, (uint32_t)token}; g_ncopies++; }
+      b->v[b->n++] = (cmd_copy){lo, hi, copy, 0, (uint32_t)token}; live_copy_add(copy); g_ncopies++; }
     { static uint64_t made; if (++made % 20000 == 0)
         LOG("[cmd] recording copies: %llu made, %zu live, %.1f MiB, submit %llu; released %llu at a re-added control memory, %llu whose mark there was gone (%llu unmapped, %llu called after it was gone and kept); index %zu buckets (%zu empty) of %zu, compacted %llu times",
-            (unsigned long long)made, g_ncopies, g_copy_bytes / 1048576.0, (unsigned long long)g_submits, (unsigned long long)g_copy_drop_readd, (unsigned long long)g_copy_drop_token, (unsigned long long)g_copy_mark_faults,
+            (unsigned long long)made, g_ncopies, g_copy_bytes / 1048576.0, (unsigned long long)submits_now(), (unsigned long long)g_copy_drop_readd, (unsigned long long)g_copy_drop_token, (unsigned long long)g_copy_mark_faults,
             (unsigned long long)g_copy_mark_late, g_cbk_used, g_cbk_empty, g_cbk_cap, (unsigned long long)g_cbk_compactions); }
     pthread_mutex_unlock(&g_copy_mu);
+    if (o->has_rec_pins) { rec_pins_end(o); o->has_rec_pins = 0; }
     if (cmdlog_env()) LOG("[cmd] EndRecording cb=%p recorded=%p copy=%p ctl=%p", (void *)c, (void *)o->seg, (void *)copy, o->ctl);
     if (totk_life_on() && totk_life_cb_take(c)) { totk_life_log("end cb=%p handle=%p", (void *)c, (void *)copy); totk_life_handle_add((uint64_t)(uintptr_t)copy); }
-    if (chainlog_env()) { static int n; if (n++ < 200) guest_chain("EndRecording"); }
+    if (chainlog_env()) { static _Atomic int n; if (atomic_fetch_add_explicit(&n, 1, memory_order_relaxed) < 200) guest_chain("EndRecording"); }
 #ifdef GAME_BOTW
     if (lo) return (NVNcommandHandle)lo;
-    { static uint64_t n; if (n++ < 4) LOG("[cmd] recording without room in its control memory: the handle is the copy itself (kept)"); }
+    { static _Atomic uint64_t n; if (atomic_fetch_add_explicit(&n, 1, memory_order_relaxed) < 4) LOG("[cmd] recording without room in its control memory: the handle is the copy itself (kept)"); }
 #endif
     return (NVNcommandHandle)copy;
 }
-#ifdef GAME_BOTW
-/* The copy a handle names now: a control-memory position (EndRecording) is looked up; anything else is a copy itself. */
-static NVNcommandHandle botw_handle_copy(NVNcommandHandle h) {
-    uint8_t *copy = NULL;
-    pthread_mutex_lock(&g_copy_mu);
-    copy_bucket *b = cbk_get((uintptr_t)h >> COPY_PAGE_SHIFT, 0);
-    if (b) for (uint32_t i = 0; i < b->n; i++) if (b->v[i].ctl_lo == (uintptr_t)h) {
-        cmd_copy *c = &b->v[i]; copy = c->copy;
-        if (c->stale_at) {   /* called after the sweep found its mark gone: the mark rule is wrong for this position; keep it for good */
-            static uint64_t n; if (n++ < 16) LOG("【红】[cmd] handle %#llx was called %llu submits after its control-memory mark was found gone: its copy stays (no more reclaiming at this position)",
-                                              (unsigned long long)(uintptr_t)h, (unsigned long long)(g_submits - c->stale_at));
-            g_copy_mark_late++; c->stale_at = 0; c->token = 0;
-        }
-        break;
-    }
-    pthread_mutex_unlock(&g_copy_mu);
-    return copy ? (NVNcommandHandle)(uintptr_t)copy : h;
-}
-#endif
 NVN(nvnCommandBufferIsRecording, NVNboolean, const NVNcommandBuffer *c) { return ((const cmd_t *)c)->recording != 0; }
 // TOTK: the referenced recording is copied into the caller at this point (it is complete and valid now). The game
 // recycles command memory in small steps, so a handle may be gone by the time the caller is submitted; inlining
@@ -1890,9 +2383,10 @@ NVN(nvnCommandBufferIsRecording, NVNboolean, const NVNcommandBuffer *c) { return
 static uint64_t g_frame;   // defined with the frame bookkeeping below
 typedef struct { uint64_t handle, hash, frame; } call_seen;
 #define CALL_SEEN 8192
+static pthread_mutex_t g_call_stats_mu = PTHREAD_MUTEX_INITIALIZER;
 static call_seen g_call_seen[CALL_SEEN];
 static uint64_t g_cs_calls, g_cs_draws, g_cs_same_calls, g_cs_same_draws, g_cs_bytes, g_cs_same_bytes;
-static int call_stats_on(void) { static int v = -1; if (v < 0) v = getenv("TOTK_CALL_STATS") != NULL; return v; }
+static int call_stats_on(void) { static _Atomic int v = -1; int r = atomic_load_explicit(&v, memory_order_relaxed); if (r < 0) { r = getenv("TOTK_CALL_STATS") != NULL; atomic_store_explicit(&v, r, memory_order_relaxed); } return r; }
 // Nested lists are inlined into their caller, so a draw would be counted at every level: each finished list keeps its
 // own draws only (total minus what was inlined into it while recording), in host-side direct-mapped tables.
 #define CS_TAB 16384
@@ -1900,9 +2394,12 @@ static struct { const void *cb; uint64_t inl; } g_cs_inl[CS_TAB];
 static struct { uint64_t handle, own; } g_cs_own[CS_TAB];
 static uint64_t list_draws(const uint8_t *q) { uint64_t d = 0; for (;;) { op_hdr x; memcpy(&x, q, sizeof x); if (x.op == OP_END || x.size < 8) break; if (x.op == OP_DRAW || x.op == OP_DRAW_IDX) d++; q += x.size; } return d; }
 static void call_stats_end(const void *cb, const uint8_t *copy) {
+    uint64_t all = list_draws(copy);
+    pthread_mutex_lock(&g_call_stats_mu);
     unsigned i = (unsigned)(((uintptr_t)cb >> 4) % CS_TAB); uint64_t inl = g_cs_inl[i].cb == cb ? g_cs_inl[i].inl : 0; g_cs_inl[i].cb = NULL; g_cs_inl[i].inl = 0;
-    uint64_t all = list_draws(copy); unsigned j = (unsigned)(((uintptr_t)copy >> 4) % CS_TAB);
+    unsigned j = (unsigned)(((uintptr_t)copy >> 4) % CS_TAB);
     g_cs_own[j].handle = (uint64_t)(uintptr_t)copy; g_cs_own[j].own = all > inl ? all - inl : 0;
+    pthread_mutex_unlock(&g_call_stats_mu);
 }
 static void call_stats_note(const void *cb, uint64_t hd, const uint8_t *p) {
     uint64_t h = 1469598103934665603ull, draws = 0, alld = 0, bytes = 0;
@@ -1910,13 +2407,16 @@ static void call_stats_note(const void *cb, uint64_t hd, const uint8_t *p) {
         if (x.op == OP_DRAW || x.op == OP_DRAW_IDX) alld++;
         for (uint32_t i = 0; i < x.size; i += 8) { uint64_t w; memcpy(&w, q + i, 8); h = (h ^ w) * 1099511628211ull; }
         bytes += x.size; q += x.size; }
+    uint64_t frame = __atomic_load_n(&g_frame, __ATOMIC_RELAXED);
+    pthread_mutex_lock(&g_call_stats_mu);
     { unsigned j = (unsigned)((hd >> 4) % CS_TAB); draws = g_cs_own[j].handle == hd ? g_cs_own[j].own : alld; }
     { unsigned i = (unsigned)(((uintptr_t)cb >> 4) % CS_TAB); if (g_cs_inl[i].cb != cb) { g_cs_inl[i].cb = cb; g_cs_inl[i].inl = 0; } g_cs_inl[i].inl += alld; }
     call_seen *e = &g_call_seen[(hd >> 4) % CALL_SEEN];
-    int same = e->handle == hd && e->hash == h && e->frame + 1 >= g_frame;
+    int same = e->handle == hd && e->hash == h && e->frame + 1 >= frame;
     g_cs_calls++; g_cs_draws += draws; g_cs_bytes += bytes;
     if (same) { g_cs_same_calls++; g_cs_same_draws += draws; g_cs_same_bytes += bytes; }
-    *e = (call_seen){hd, h, g_frame};
+    *e = (call_seen){hd, h, frame};
+    pthread_mutex_unlock(&g_call_stats_mu);
 }
 static _Atomic int g_inline_bulk_on = -1;
 static int g_inline_bulk_negative;
@@ -1950,6 +2450,10 @@ void dm_nvn_inline_bulk_set(int v) {
    bytes of command memory, a copy 48. */
 static void inline_recording_body(NVNcommandBuffer *c, NVNcommandHandle hd);
 static void inline_recording(NVNcommandBuffer *c, NVNcommandHandle hd, int call) {
+    if (!hd) die("CallCommands/CopyCommands with a null handle");
+    hd = copy_acquire(hd, submits_now());
+    NVN_COPY_HOOK_AFTER_INLINE_ACQUIRE(hd);
+    if (copy_of(hd)->has_pins) rec_pins_add_ops(CB(c), (const uint8_t *)(uintptr_t)hd);
 #ifdef GAME_BOTW
     (void)call; inline_recording_body(c, hd);
 #else
@@ -1957,11 +2461,10 @@ static void inline_recording(NVNcommandBuffer *c, NVNcommandHandle hd, int call)
     inline_recording_body(c, hd);
     o->hw_used = hw0 + (call ? 0 : copy_of(hd)->hw_bytes);
 #endif
+    copy_unref(copy_of(hd));
 }
 static void inline_recording_body(NVNcommandBuffer *c, NVNcommandHandle hd) {
     const uint8_t *p = (const uint8_t *)(uintptr_t)hd;
-    if (!p) die("CallCommands/CopyCommands with a null handle");
-    copy_touch(hd, g_submits);
     if (call_stats_on()) call_stats_note(c, hd, p);
     /* EndRecording already flattened and checked this contiguous body. Copy
        its bytes now, at exactly the original call position. Deferred bindings
@@ -1989,20 +2492,12 @@ static void life_call(NVNcommandBuffer *c, int n, const NVNcommandHandle *h, con
 }
 NVN(nvnCommandBufferCopyCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {
     life_call(c, n, h, "copy");
-#ifdef GAME_BOTW
-    for (int i = 0; i < n; i++) inline_recording(c, botw_handle_copy(h[i]), 0);
-#else
     for (int i = 0; i < n; i++) inline_recording(c, h[i], 0);
-#endif
 }
 NVN(nvnCommandBufferCallCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {
     if (cmdlog_env()) for (int i = 0; i < n; i++) LOG("[cmd] CallCommands cb=%p handle=%#llx", (void *)c, (unsigned long long)h[i]);
     life_call(c, n, h, "call");
-#ifdef GAME_BOTW
-    for (int i = 0; i < n; i++) inline_recording(c, botw_handle_copy(h[i]), 1);
-#else
     for (int i = 0; i < n; i++) inline_recording(c, h[i], 1);
-#endif
 }
 NVN(nvnCommandBufferSignalEvent, void, NVNcommandBuffer *c, const NVNevent *e, NVNeventSignalMode m, NVNeventSignalLocation loc, int flags, uint32_t v) {
     (void)loc; (void)flags;
@@ -2114,7 +2609,99 @@ static void pin_rebuild(size_t cap) {   /* g_pin_mu held: the serial table and t
     free(g_pin_tab); g_pin_tab = t2; g_pin_cap = cap;
     free(g_pin_ptrs.v); g_pin_ptrs = s2;
 }
-static const tex_t *tex_pin(const NVNtexture *nt) {
+/* Texture pins held by active in-progress cmd_t recorders (between BeginRecording and EndRecording/Finalize).
+   Guarded by g_pin_mu so pin_decide marks them without touching mutable cmd_t->seg buffers (zero race with cmd_reserve/realloc). */
+typedef struct { const cmd_t *cb; const void **pins; uint32_t n, cap; } rec_pin_entry;
+static rec_pin_entry *g_rec_pins; static size_t g_rec_pins_len, g_rec_pins_cap;
+static void rec_pins_add_one_locked(cmd_t *o, const void *p) {   /* g_pin_mu held */
+    if (!o || !p) return;
+    rec_pin_entry *e = NULL;
+    for (size_t i = 0; i < g_rec_pins_len; i++) if (g_rec_pins[i].cb == o) { e = &g_rec_pins[i]; break; }
+    if (!e) {
+        if (g_rec_pins_len == g_rec_pins_cap) {
+            size_t nc = g_rec_pins_cap ? g_rec_pins_cap * 2 : 16;
+            rec_pin_entry *ne = realloc(g_rec_pins, nc * sizeof *ne); if (!ne) die("active recorder pin table");
+            g_rec_pins = ne; g_rec_pins_cap = nc;
+        }
+        e = &g_rec_pins[g_rec_pins_len++];
+        *e = (rec_pin_entry){o, NULL, 0, 0};
+        atomic_store_explicit(&g_rec_pins_n, g_rec_pins_len, memory_order_relaxed);
+    }
+    for (uint32_t i = 0; i < e->n; i++) if (e->pins[i] == p) { o->has_rec_pins = 1; return; }
+    if (e->n == e->cap) {
+        uint32_t nc = e->cap ? e->cap * 2 : 8;
+        const void **np = realloc(e->pins, (size_t)nc * sizeof *np); if (!np) die("active recorder pin list");
+        e->pins = np; e->cap = nc;
+    }
+    e->pins[e->n++] = p;
+    o->has_rec_pins = 1;
+}
+static void rec_pins_add_batch(cmd_t *o, const void *const *pts, uint32_t n) {
+    if (!o || !n) return;
+    pthread_mutex_lock(&g_pin_mu);
+    for (uint32_t i = 0; i < n; i++) rec_pins_add_one_locked(o, pts[i]);
+    pthread_mutex_unlock(&g_pin_mu);
+}
+static void rec_pins_add_ops(cmd_t *o, const uint8_t *p) {   /* p is an immutable ref-held recording copy */
+    const void *batch[64]; uint32_t nb = 0;
+    for (;;) {
+        op_hdr h; memcpy(&h, p, sizeof h);
+        if (h.op == OP_END || h.size < 8) break;
+        const uint8_t *a = p + 8;
+        const void *found[10]; uint32_t nf = 0;
+        switch (h.op) {
+            case OP_SET_RT: {
+                const p_set_rt *r = (const void *)a; int n = r->n < 0 ? 0 : r->n > 8 ? 8 : r->n;
+                for (int i = 0; i < n; i++) if (r->color[i]) found[nf++] = r->color[i];
+                if (r->depth) found[nf++] = r->depth;
+                break;
+            }
+            case OP_COPY_B2T: case OP_COPY_T2B: {
+                const void *t = ((const p_copy_b2t *)(const void *)a)->tex;
+                if (t) found[nf++] = t;
+                break;
+            }
+            case OP_CLEAR_TEX: {
+                const void *t = ((const p_clear_tex *)(const void *)a)->tex;
+                if (t) found[nf++] = t;
+                break;
+            }
+            case OP_COPY_T2T: {
+                const p_copy_t2t *c = (const void *)a;
+                if (c->src) found[nf++] = c->src;
+                if (c->dst) found[nf++] = c->dst;
+                break;
+            }
+            default: break;
+        }
+        for (uint32_t k = 0; k < nf; k++) {
+            batch[nb++] = found[k];
+            if (nb == 64) { rec_pins_add_batch(o, batch, nb); nb = 0; }
+        }
+        p += h.size;
+    }
+    if (nb) rec_pins_add_batch(o, batch, nb);
+}
+static void pin_mark(const void *p);
+static void rec_pins_drop(cmd_t *o, int mark) {   /* g_pin_mu NOT held: mark=1 in EndRecording covers transfer to an already-scanned g_cbk bucket */
+    if (!o) return;
+    pthread_mutex_lock(&g_pin_mu);
+    for (size_t i = 0; i < g_rec_pins_len; i++) if (g_rec_pins[i].cb == o) {
+        if (mark) for (uint32_t k = 0; k < g_rec_pins[i].n; k++) pin_mark(g_rec_pins[i].pins[k]);
+        free(g_rec_pins[i].pins);
+        g_rec_pins[i] = g_rec_pins[--g_rec_pins_len];
+        atomic_store_explicit(&g_rec_pins_n, g_rec_pins_len, memory_order_relaxed);
+        break;
+    }
+    pthread_mutex_unlock(&g_pin_mu);
+}
+static void rec_pins_clear(cmd_t *o) { rec_pins_drop(o, 0); }
+static void rec_pins_end(cmd_t *o) { rec_pins_drop(o, 1); }
+static void rec_pins_mark_locked(void) {   /* g_pin_mu held */
+    for (size_t i = 0; i < g_rec_pins_len; i++)
+        for (uint32_t k = 0; k < g_rec_pins[i].n; k++) pin_mark(g_rec_pins[i].pins[k]);
+}
+static const tex_t *tex_pin(NVNcommandBuffer *cb, const NVNtexture *nt) {
     const tex_t *t = (const tex_t *)nt;
     if (!t) return NULL;
     if (!t->serial) die("recording references an uninitialized texture object %p", (const void *)t);
@@ -2127,8 +2714,9 @@ static const tex_t *tex_pin(const NVNtexture *nt) {
         c->t = *t; c->alive_sweep = g_pin_sweep_id; g_pin_tab[j] = c; g_pin_n++;
         ptrs_put(&g_pin_ptrs, c);   /* same capacity as the serial table, so it has room */
     }
-    g_pin_tab[j]->last_pin = __atomic_load_n(&g_submits, __ATOMIC_RELAXED);
+    g_pin_tab[j]->last_pin = submits_now();
     const tex_t *r = &g_pin_tab[j]->t;
+    if (cb) rec_pins_add_one_locked(CB(cb), r);
     pthread_mutex_unlock(&g_pin_mu);
     return r;
 }
@@ -2137,7 +2725,7 @@ static void pin_mark(const void *p) {   /* g_pin_mu held */
     for (size_t j = ptr_slot(p, g_pin_ptrs.cap); g_pin_ptrs.v[j]; j = (j + 1) & (g_pin_ptrs.cap - 1))
         if ((const void *)g_pin_ptrs.v[j] == p) { g_pin_ptrs.v[j]->alive_sweep = g_pin_sweep_id; g_pin_marks++; return; }
 }
-static int pin_negative(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_PROBE_NEGATIVE"); v = e && atoi(e) == 21; } return v; }
+static int pin_negative(void) { static _Atomic int v = -1; int r = atomic_load_explicit(&v, memory_order_relaxed); if (r < 0) { const char *e = getenv("TOTK_PROBE_NEGATIVE"); r = e && atoi(e) == 21; atomic_store_explicit(&v, r, memory_order_relaxed); } return r; }
 static void pin_mark_ops(const uint8_t *p) {   /* one recording copy: OP_BEGIN ... OP_END */
     for (;;) {
         op_hdr h; memcpy(&h, p, sizeof h);
@@ -2156,7 +2744,7 @@ static void pin_mark_ops(const uint8_t *p) {   /* one recording copy: OP_BEGIN .
     }
 }
 void mtl_pin_refs(void (*mark)(const void *));   /* nvn_mtl.m: the replay state that outlives a submit */
-static int pin_sweep_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_PIN_SWEEP"); v = !(e && !strcmp(e, "0")); if (!v) LOG("[nvn] TOTK_PIN_SWEEP=0：录制里的贴图副本一直保留（旧行为，长局内存会涨）"); } return v; }
+static int pin_sweep_on(void) { static _Atomic int v = -1; int r = atomic_load_explicit(&v, memory_order_relaxed); if (r < 0) { const char *e = getenv("TOTK_PIN_SWEEP"); r = !(e && !strcmp(e, "0")); int exp = -1; if (atomic_compare_exchange_strong(&v, &exp, r) && !r) LOG("[nvn] TOTK_PIN_SWEEP=0：录制里的贴图副本一直保留（旧行为，长局内存会涨）"); r = atomic_load_explicit(&v, memory_order_relaxed); } return r; }
 /* One window: the copy buckets are walked in slices (pin_scan), then pin_decide frees what no recording, no replay state
    and no recent recording refers to in this window and the one before. A bucket-table resize during the walk makes the
    window incomplete: no decision for it (a skipped bucket must not cost a reference). */
@@ -2169,17 +2757,19 @@ static void pin_window_start(uint64_t now) {   /* g_copy_mu held */
 /* Breath of the Wild: a copy whose mark is gone is released only after PIN_SWEEP_SUBMITS more submits; a call in between
    (botw_handle_copy) clears stale_at and keeps it. 1 = keep it for now. */
 static int botw_mark_gone_keep(cmd_copy *c) {
-    if (!c->stale_at) { c->stale_at = g_submits ? g_submits : 1; return 1; }
-    return g_submits < c->stale_at + PIN_SWEEP_SUBMITS;
+    uint64_t now = submits_now();
+    if (!c->stale_at) { c->stale_at = now ? now : 1; return 1; }
+    return now < c->stale_at + PIN_SWEEP_SUBMITS;
 }
 #endif
 static void pin_scan(size_t buckets) {   /* g_copy_mu and g_pin_mu held */
     if (g_pin_scan_done) return;
     if (g_cbk_cap != g_pin_scan_cap) { g_pin_scan_ok = 0; g_pin_scan_done = 1; return; }
-    size_t end = g_pin_scan_pos + buckets < g_pin_scan_cap ? g_pin_scan_pos + buckets : g_pin_scan_cap;
+    volatile size_t end = g_pin_scan_pos + buckets < g_pin_scan_cap ? g_pin_scan_pos + buckets : g_pin_scan_cap;
     volatile size_t k = g_pin_scan_pos; volatile uint32_t i = 0;
     sigjmp_buf jb;
-    if (sigsetjmp(jb, 1)) { runtime_fault_guard = NULL; copy_drop(&g_cbk[k], i, 1); g_copy_mark_faults++; }   /* reading copy (k, i)'s mark faulted: its control memory is unmapped */
+    sigjmp_buf *volatile prev_guard = runtime_fault_guard;
+    if (sigsetjmp(jb, 1)) { runtime_fault_guard = prev_guard; copy_drop(&g_cbk[k], i, 1); g_copy_mark_faults++; }   /* reading copy (k, i)'s mark faulted: its control memory is unmapped */
     g_mark_jb = &jb;
     for (; k < end; k++, i = 0) {
         copy_bucket *b = &g_cbk[k]; if (!b->used) continue;
@@ -2220,57 +2810,84 @@ static void pin_gone_flush(void) {   /* g_pin_mu not held */
     if (n) mtl_dead_forget(l, n);
     free(l);
 }
-#ifdef GAME_BOTW
+static int pin_has_serial_locked(uint64_t serial) {   /* g_pin_mu held */
+    if (!g_pin_cap) return 0;
+    for (size_t j = pin_slot(serial, g_pin_cap); g_pin_tab[j]; j = (j + 1) & (g_pin_cap - 1))
+        if (g_pin_tab[j]->t.serial == serial) return 1;
+    return 0;
+}
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* botw.md (the black save thumbnail): a recording copy whose serial was finalised is re-keyed to the texture now living at
    its storage (botw_tex_follow, nvn_mtl.m): the copy's fields become the live texture's, and it moves to the live serial's
    slot of the serial table (its address, which the ops hold, stays). 1 = copy was a pin and is re-keyed; 0 = not a pin. */
 int dm_nvn_pin_rekey(const tex_t *copy, const tex_t *live) {
+    uint64_t forget_serial = 0;
     pthread_mutex_lock(&g_pin_mu);
     size_t j = 0; int found = 0;
     if (g_pin_cap) for (j = pin_slot(copy->serial, g_pin_cap); g_pin_tab[j]; j = (j + 1) & (g_pin_cap - 1)) if (&g_pin_tab[j]->t == copy) { found = 1; break; }
     if (found) {
         pin_t *p = g_pin_tab[j];
+        uint64_t old_serial = p->t.serial;
         probe_delete(g_pin_tab, g_pin_cap, j, home_serial);
         p->t = *live;
         for (j = pin_slot(p->t.serial, g_pin_cap); g_pin_tab[j]; j = (j + 1) & (g_pin_cap - 1)) {}
         g_pin_tab[j] = p;
+        if (old_serial && old_serial != live->serial && !pin_has_serial_locked(old_serial))
+            forget_serial = old_serial;
     }
     pthread_mutex_unlock(&g_pin_mu);
+    if (forget_serial) mtl_dead_forget(&forget_serial, 1);
     return found;
 }
 #endif
 int dm_nvn_pin_has_serial(uint64_t serial) {   /* nvn_mtl.m (texture finalize): a recording may still bring this serial to the replay */
     pthread_mutex_lock(&g_pin_mu);
-    int has = 0;
-    if (g_pin_cap) for (size_t j = pin_slot(serial, g_pin_cap); g_pin_tab[j]; j = (j + 1) & (g_pin_cap - 1)) if (g_pin_tab[j]->t.serial == serial) { has = 1; break; }
+    int has = pin_has_serial_locked(serial);
     pthread_mutex_unlock(&g_pin_mu);
     return has;
 }
 static size_t home_ptr(const pin_t *p, size_t cap) { return ptr_slot(p, cap); }
 static size_t pin_decide(uint64_t now, size_t *recent_out) {   /* g_pin_mu held; the window's walk is complete */
     mtl_pin_refs(pin_mark);
+    rec_pins_mark_locked();
     size_t recent = 0, nf = 0;
-    static pin_t **gone; static size_t gone_cap;
+    static pin_t **gone; static uint64_t *gone_ser; static size_t gone_cap;
     for (size_t i = 0; i < g_pin_cap; i++) {
         pin_t *p = g_pin_tab[i]; if (!p) continue;
         if (p->last_pin + PIN_SWEEP_SUBMITS > now) { p->alive_sweep = g_pin_sweep_id; recent++; }
         if (g_pin_sweep_id - p->alive_sweep >= 2) {
-            if (nf == gone_cap) { gone_cap = gone_cap ? gone_cap * 2 : 4096; gone = realloc(gone, gone_cap * sizeof *gone); if (!gone) die("texture pin sweep list"); }
+            if (nf == gone_cap) {
+                gone_cap = gone_cap ? gone_cap * 2 : 4096;
+                gone = realloc(gone, gone_cap * sizeof *gone);
+                gone_ser = realloc(gone_ser, gone_cap * sizeof *gone_ser);
+                if (!gone || !gone_ser) die("texture pin sweep list");
+            }
             gone[nf++] = p;
         }
     }
     for (size_t f = 0; f < nf; f++) {   /* out of both tables in place (a rebuild of both took ~2 ms at 46,000 copies), then freed */
         pin_t *p = gone[f]; size_t j;
+        gone_ser[f] = p->t.serial;
         for (j = pin_slot(p->t.serial, g_pin_cap); g_pin_tab[j] != p; j = (j + 1) & (g_pin_cap - 1)) if (!g_pin_tab[j]) die("texture pin table lost an entry");
         probe_delete(g_pin_tab, g_pin_cap, j, home_serial);
         for (j = ptr_slot(p, g_pin_ptrs.cap); g_pin_ptrs.v[j] != p; j = (j + 1) & (g_pin_ptrs.cap - 1)) if (!g_pin_ptrs.v[j]) die("texture pin set lost an entry");
         probe_delete(g_pin_ptrs.v, g_pin_ptrs.cap, j, home_ptr);
-        if (g_pin_gone_n == g_pin_gone_cap) { g_pin_gone_cap = g_pin_gone_cap ? g_pin_gone_cap * 2 : 4096; g_pin_gone = realloc(g_pin_gone, g_pin_gone_cap * sizeof *g_pin_gone); if (!g_pin_gone) die("texture pin sweep list"); }
-        g_pin_gone[g_pin_gone_n++] = p->t.serial;
         g_pin_ptrs.n--; g_pin_n--; free(p);
+    }
+    for (size_t f = 0; f < nf; f++) {   /* only forget a serial once no live pin in g_pin_tab still references it */
+        if (pin_has_serial_locked(gone_ser[f])) continue;
+        if (g_pin_gone_n == g_pin_gone_cap) { g_pin_gone_cap = g_pin_gone_cap ? g_pin_gone_cap * 2 : 4096; g_pin_gone = realloc(g_pin_gone, g_pin_gone_cap * sizeof *g_pin_gone); if (!g_pin_gone) die("texture pin sweep list"); }
+        g_pin_gone[g_pin_gone_n++] = gone_ser[f];
     }
     g_pin_freed += nf; g_pin_sweep_id++; *recent_out = recent;
     return nf;
+}
+/* Mark texture pins held by recordings detached from g_cbk (or private deferred-bind clones) that still have refs > 0. */
+static void pin_mark_detached_locked(void) {   /* g_copy_mu and g_pin_mu held */
+    for (copy_prefix *pf = g_detached_head; pf; pf = pf->det_next) {
+        pin_mark_ops((const uint8_t *)(pf + 1));
+        g_pin_scanned++;
+    }
 }
 /* The replay thread, before a submit's replay (no replay state is being built). */
 static void pin_step(uint64_t now) {
@@ -2278,13 +2895,12 @@ static void pin_step(uint64_t now) {
     if (!pin_sweep_on()) return;
     uint64_t t0 = now_ns();
     pthread_mutex_lock(&g_copy_mu); pthread_mutex_lock(&g_pin_mu);
-    retired_sweep();   /* copies released by their marks wait here for the replay (copy_free), not only those of a re-added control memory */
     if (!g_pin_win_end) pin_window_start(now);
     pin_scan((g_pin_scan_cap + PIN_SCAN_SLICES - 1) / PIN_SCAN_SLICES);
     size_t freed = 0, recent = 0; int decided = 0;
     if (now >= g_pin_win_end && g_pin_scan_done) {
         uint64_t td = now_ns();
-        if (g_pin_scan_ok) { freed = pin_decide(now, &recent); decided = 1; } else skipped++;
+        if (g_pin_scan_ok) { pin_mark_detached_locked(); freed = pin_decide(now, &recent); decided = 1; } else skipped++;
         uint64_t dd = now_ns() - td; if (dd > ns_decide_max) ns_decide_max = dd;
         windows++; pin_window_start(now);
     }
@@ -2301,7 +2917,7 @@ static void pin_step(uint64_t now) {
 static void pin_sweep(uint64_t now, int force) {
     (void)force;
     pthread_mutex_lock(&g_copy_mu); pthread_mutex_lock(&g_pin_mu);
-    pin_window_start(now); pin_scan(g_cbk_cap); size_t recent; if (g_pin_scan_ok) pin_decide(now, &recent);
+    pin_window_start(now); pin_scan(g_cbk_cap); size_t recent; if (g_pin_scan_ok) { pin_mark_detached_locked(); pin_decide(now, &recent); }
     g_pin_win_end = 0;   /* the next pin_step starts a fresh window */
     pthread_mutex_unlock(&g_pin_mu); pthread_mutex_unlock(&g_copy_mu);
     pin_gone_flush();
@@ -2311,8 +2927,8 @@ NVN(nvnCommandBufferSetRenderTargets, void, NVNcommandBuffer *c, int n, const NV
     const NVNtexture *dt, const NVNtextureView *dv) {
     if (n < 0 || n > 8) { LOG("【红】SetRenderTargets 数量 %d", n); n = n < 0 ? 0 : 8; }
     p_set_rt *r = REC(c, OP_SET_RT, p_set_rt); r->n = n;
-    for (int i = 0; i < n; i++) { r->color[i] = ct ? tex_pin(ct[i]) : NULL; copy_view(&r->cview[i], &r->has_cview[i], cv ? cv[i] : NULL); }
-    r->depth = tex_pin(dt); copy_view(&r->dview, &r->has_dview, dv);
+    for (int i = 0; i < n; i++) { r->color[i] = ct ? tex_pin(c, ct[i]) : NULL; copy_view(&r->cview[i], &r->has_cview[i], cv ? cv[i] : NULL); }
+    r->depth = tex_pin(c, dt); copy_view(&r->dview, &r->has_dview, dv);
     if (totk_life_on()) for (int i = 0; i <= n; i++) {   // DM_NVN_LIFELOG: render targets of the followed size (i == n: depth)
         const tex_t *x = i < n ? (ct ? (const tex_t *)ct[i] : NULL) : (const tex_t *)dt;
         if (totk_life_match(x)) { totk_life_log("rt cb=%p %s%d ser=%llu mem=%p", (void *)c, i < n ? "c" : "d", i < n ? i : 0, (unsigned long long)x->serial, (void *)x->mem); totk_life_cb_mark(c); }
@@ -2435,7 +3051,7 @@ void dm_nvn_probe_commands(void) {
     NVNcommandHandle hc = h_nvnCommandBufferEndRecording(&caller);
     h_nvnCommandBufferAddControlMemory(&b, control[0], sizeof control[0]);
     if (g_ncopies != before + 2) die("command probe: control reuse retired wrong recordings");
-    copy_touch(hb, g_submits); copy_touch(hc, g_submits);
+    copy_touch(hb, submits_now()); copy_touch(hc, submits_now());
     const uint8_t *p = (const uint8_t *)(uintptr_t)hc;
     const p_scissor expected[] = {{11,22,33,44}, {55,66,77,88}};
     unsigned n = 0;
@@ -2477,12 +3093,12 @@ void dm_nvn_probe_copy_marks(void) {
     memcpy(m, ctl[2], sizeof m); if (m[0] == COPY_TOKEN_MAGIC) die("copy mark probe: a mark was written past the control memory the game gave");
     memset(ctl[0], 0xa5, 16); memset(ctl[2], 0xa5, 16);   /* the game reuses a's and c's control memory for its own data */
     if (mprotect(gone, pg, PROT_NONE)) die("copy mark probe: mprotect");   /* and d's is gone */
-    pin_sweep(g_submits, 1);
+    pin_sweep(submits_now(), 1);
     { sigset_t cur; sigprocmask(SIG_BLOCK, NULL, &cur); if (sigismember(&cur, SIGSEGV) || sigismember(&cur, SIGBUS)) die("copy mark probe: the fault guard left SIGSEGV / SIGBUS blocked"); }
     if (g_ncopies == before + 4) die("copy mark probe: a recording copy whose control memory was reused was not released");
     if (g_ncopies != before + 2 || g_copy_drop_token != by_mark0 + 2)
         die("copy mark probe: %zu of 4 copies left (expected 2: the intact mark and the one without a mark)", g_ncopies - before);
-    copy_touch(h[1], g_submits); copy_touch(h[2], g_submits);   /* the two kept ones are still live recordings */
+    copy_touch(h[1], submits_now()); copy_touch(h[2], submits_now());   /* the two kept ones are still live recordings */
     munmap(gone, pg);
     h_nvnCommandBufferAddControlMemory(&b, ctl[1], sizeof ctl[1]); h_nvnCommandBufferAddControlMemory(&c, ctl[2], 48);
     for (int i = 0; i < 4; i++) h_nvnCommandBufferFinalize(all[i]);
@@ -2522,7 +3138,7 @@ void dm_nvn_probe_texture_pins(void) {
     h_nvnCommandBufferBeginRecording(&rb); h_nvnCommandBufferSetRenderTargets(&rb, 1, &c2, NULL, NULL, NULL); (void)h_nvnCommandBufferEndRecording(&rb);
     if (dm_nvn_pin_count() != pins0 + 3) die("pin probe: three copies expected, %zu", dm_nvn_pin_count() - pins0);
     h_nvnCommandBufferAddControlMemory(&rb, ctl_b, 256);   /* re-adding its control memory retires rb's recording: t[2]'s copy has no reference now */
-    const uint64_t far = g_submits + 10 * PIN_SWEEP_SUBMITS;   /* long after the recordings: none counts as recent */
+    const uint64_t far = submits_now() + 10 * PIN_SWEEP_SUBMITS;   /* long after the recordings: none counts as recent */
     /* the window a copy is made in counts as referenced; it goes after two more windows without a reference */
     pin_sweep(far, 1); if (dm_nvn_pin_count() != pins0 + 3) die("pin probe: a copy went in the window it was made in");
     pin_sweep(far + 1, 1); if (dm_nvn_pin_count() != pins0 + 3) die("pin probe: a copy went after one window without a reference");
@@ -2542,7 +3158,7 @@ void dm_nvn_probe_texture_pins(void) {
     /* a copy pinned in the last window stays (a recording in progress may hold it) */
     h_nvnCommandBufferBeginRecording(&rb); h_nvnCommandBufferSetRenderTargets(&rb, 1, &c2, NULL, NULL, NULL); (void)h_nvnCommandBufferEndRecording(&rb);
     h_nvnCommandBufferAddControlMemory(&rb, ctl_b, 256);
-    const uint64_t now = g_submits; pin_sweep(now, 1); pin_sweep(now, 1); pin_sweep(now, 1);
+    const uint64_t now = submits_now(); pin_sweep(now, 1); pin_sweep(now, 1); pin_sweep(now, 1);
     if (dm_nvn_pin_count() != pins0 + 2) die("pin probe: a recently pinned copy was freed (%zu left)", dm_nvn_pin_count() - pins0);
     pin_sweep(far + 8, 1); pin_sweep(far + 9, 1);
     if (dm_nvn_pin_count() != pins0) die("pin probe: %zu copies stayed after nothing referred to them", dm_nvn_pin_count() - pins0);
@@ -2661,10 +3277,11 @@ static void bindprog_log(const prog_t *o, int stages) {
     static nvn_diag_range_cache range;
     static _Atomic unsigned lines;
     nvn_diag_range_value v = nvn_diag_range_get(&range, diag_env_once_on(), bindprog_env);
-    if (v.lo < 0 || (long)g_frame < v.lo || (long)g_frame > v.hi) return;
+    uint64_t fr = __atomic_load_n(&g_frame, __ATOMIC_RELAXED);
+    if (v.lo < 0 || (long)fr < v.lo || (long)fr > v.hi) return;
     if (atomic_load_explicit(&lines, memory_order_relaxed) >= 20000) return;
     if (atomic_fetch_add_explicit(&lines, 1, memory_order_relaxed) >= 20000) return;
-    char b[700]; int n = snprintf(b, sizeof b, "[bindprog] frame=%llu mask=%#x prog=%p serial=%llu nstage=%u data0=%#llx ctl0=%p chain:", (unsigned long long)g_frame, stages, (const void *)o, (unsigned long long)(o ? o->serial : 0), o ? o->nstage : 0, o && o->nstage ? (unsigned long long)o->sd[0].data : 0ull, o && o->nstage ? o->sd[0].control : NULL);
+    char b[700]; int n = snprintf(b, sizeof b, "[bindprog] frame=%llu mask=%#x prog=%p serial=%llu nstage=%u data0=%#llx ctl0=%p chain:", (unsigned long long)fr, stages, (const void *)o, (unsigned long long)(o ? o->serial : 0), o ? o->nstage : 0, o && o->nstage ? (unsigned long long)o->sd[0].data : 0ull, o && o->nstage ? o->sd[0].control : NULL);
     uint64_t *fp = __builtin_frame_address(0); uint64_t *sw = fp ? (uint64_t *)fp[0] : NULL;   /* our frame -> runtime_hle_switch frame record {guest fp, guest lr} */
     uint64_t gfp = sw ? sw[0] : 0, glr = sw ? sw[1] : 0;
     for (int d = 0; d < 8 && n < (int)sizeof b - 48; d++) {
@@ -2743,9 +3360,9 @@ static void bind_handles_rec(NVNcommandBuffer *c, int op, int st, int first, int
     if (n < 0 || n > 32) { LOG("【红】绑定句柄数 %d", n); return; }
     p_bind_handles *r = RECN(c, op, p_bind_handles, h, n); r->stage = st; r->first = first; r->n = n; r->pad_ = 0;
     r->src = deferred ? (uint64_t)(uintptr_t)h : 0; memcpy(r->h, h, 8 * n);
-    if (atomic_load(&g_ncbpool)) {   // a command buffer that bound a pool other than the first: its IDs into that pool's part of the table (texture ID bits 0-19, sampler ID from bit 20)
-        int tb = 0, sb = 0, nc = atomic_load(&g_ncbpool);
-        for (int i = 0; i < nc; i++) if (g_cbpool[i].cmd == (const void *)c) { tb = g_cbpool[i].tb; sb = g_cbpool[i].sb; break; }
+    if (atomic_load_explicit(&g_ncbpool, memory_order_acquire)) {   // a command buffer that bound a pool other than the first: its IDs into that pool's part of the table (texture ID bits 0-19, sampler ID from bit 20)
+        int tb = 0, sb = 0, nc = atomic_load_explicit(&g_ncbpool, memory_order_acquire);
+        for (int i = 0; i < nc; i++) if (g_cbpool[i].cmd == (const void *)c) { tb = atomic_load_explicit(&g_cbpool[i].tb, memory_order_relaxed); sb = atomic_load_explicit(&g_cbpool[i].sb, memory_order_relaxed); break; }
         if ((tb || sb) && deferred) { static _Atomic int said; if (!atomic_exchange(&said, 1)) LOG("【红】延迟绑定的句柄在提交时才读：非首个描述符池的编号偏移还没加到它们上"); }
         for (int i = 0; i < n && (tb || sb) && !deferred; i++) {
             uint64_t v = r->h[i], tid = v & 0xfffff, sid = v >> 20;
@@ -2770,7 +3387,7 @@ void nvn_bind_handles_deferred(NVNcommandBuffer *c, int op, int st, int first, i
     if (n >= 0 && n <= 32) HW2(c, 0);   /* the Switch 2 driver: 16 bytes of control memory, no command memory */
 }
 static _Atomic int g_def_on = -1;                   // TOTK_DEFERRED_BINDS=0 / runtime flag "deferred 0": keep the record-time handles (A/B)
-static uint64_t g_def_n, g_def_changed, g_def_logged, g_def_ns;
+static _Atomic uint64_t g_def_n, g_def_changed, g_def_logged, g_def_ns;
 void nvn_set_deferred_binds(int on) { atomic_store(&g_def_on, on); LOG("[flag] deferred = %d", on); }
 static void resolve_deferred(const uint8_t *p, int depth) {   // read the handles of every deferred bind in a submitted recording
     for (;;) {
@@ -2782,10 +3399,12 @@ static void resolve_deferred(const uint8_t *p, int depth) {   // read the handle
         else if (h.op == OP_BIND_TEX || h.op == OP_BIND_IMG || h.op == OP_BIND_SAMP) {
             p_bind_handles *b = (p_bind_handles *)(uintptr_t)(p + 8);
             if (b->src && b->n > 0 && b->n <= 32) {
-                uint64_t cur[32]; memcpy(cur, (const void *)(uintptr_t)b->src, 8 * (size_t)b->n); g_def_n++;
+                uint64_t cur[32]; memcpy(cur, (const void *)(uintptr_t)b->src, 8 * (size_t)b->n);
+                atomic_fetch_add_explicit(&g_def_n, 1, memory_order_relaxed);
                 if (memcmp(cur, b->h, 8 * (size_t)b->n)) {
-                    if (g_def_logged++ < 6) LOG("[nvn] 延迟绑定在提交时读到新句柄：阶段 %d 槽 %d 起，录制时 %#llx → 提交时 %#llx", b->stage, b->first, (unsigned long long)b->h[0], (unsigned long long)cur[0]);
-                    g_def_changed++; memcpy(b->h, cur, 8 * (size_t)b->n);
+                    if (atomic_fetch_add_explicit(&g_def_logged, 1, memory_order_relaxed) < 6) LOG("[nvn] 延迟绑定在提交时读到新句柄：阶段 %d 槽 %d 起，录制时 %#llx → 提交时 %#llx", b->stage, b->first, (unsigned long long)b->h[0], (unsigned long long)cur[0]);
+                    atomic_fetch_add_explicit(&g_def_changed, 1, memory_order_relaxed);
+                    memcpy(b->h, cur, 8 * (size_t)b->n);
                 }
             }
         }
@@ -2932,30 +3551,30 @@ NVN(nvnCommandBufferClearBuffer, void, NVNcommandBuffer *c, NVNbufferAddress add
     uint64_t *r = rec(c, OP_CLEAR_BUF, 24); r[0] = address; r[1] = size; r[2] = value; HW2(c, NVN2_CLEAR_BUFFER);
 }
 NVN(nvnCommandBufferSetTexturePool, void, NVNcommandBuffer *c, const NVNtexturePool *p) {
-    { static int on = -1, left = 20; static const void *last; if (on < 0) on = getenv("TOTK_BIND_TRACE") != NULL;   // diagnostic: changes of the bound texture pool
-      if (on && p != last && left > 0) { left--; last = p; LOG("[pool] F%llu SetTexturePool %p (%d descriptors)", (unsigned long long)g_frame, (const void *)p, p ? ((const dpool_t *)p)->n : 0); } }
-    REC(c, OP_SET_TEX_POOL, p_set_pool)->pool = (const dpool_t *)p; HW2(c, 0); cb_pool_set(c, 1, dpool_base(g_tpb, g_ntpb, p)); }
-NVN(nvnCommandBufferSetSamplerPool, void, NVNcommandBuffer *c, const NVNsamplerPool *p) { REC(c, OP_SET_SAMP_POOL, p_set_pool)->pool = (const dpool_t *)p; HW2(c, 0); cb_pool_set(c, 0, dpool_base(g_spb, g_nspb, p)); }
+    { static _Atomic int on = -1; static _Atomic int left = 20; static _Atomic(const void *) last; int v = atomic_load_explicit(&on, memory_order_relaxed); if (v < 0) { v = getenv("TOTK_BIND_TRACE") != NULL; atomic_store_explicit(&on, v, memory_order_relaxed); }   // diagnostic: changes of the bound texture pool
+      if (v && p != atomic_load_explicit(&last, memory_order_relaxed) && atomic_fetch_sub_explicit(&left, 1, memory_order_relaxed) > 0) { atomic_store_explicit(&last, p, memory_order_relaxed); LOG("[pool] F%llu SetTexturePool %p (%d descriptors)", (unsigned long long)__atomic_load_n(&g_frame, __ATOMIC_RELAXED), (const void *)p, p ? ((const dpool_t *)p)->n : 0); } }
+    REC(c, OP_SET_TEX_POOL, p_set_pool)->pool = (const dpool_t *)p; HW2(c, 0); cb_pool_set(c, 1, dpool_base(g_tpb, &g_ntpb, p)); }
+NVN(nvnCommandBufferSetSamplerPool, void, NVNcommandBuffer *c, const NVNsamplerPool *p) { REC(c, OP_SET_SAMP_POOL, p_set_pool)->pool = (const dpool_t *)p; HW2(c, 0); cb_pool_set(c, 0, dpool_base(g_spb, &g_nspb, p)); }
 
 NVN(nvnCommandBufferCopyBufferToTexture, void, NVNcommandBuffer *c, NVNbufferAddress src, const NVNtexture *t, const NVNtextureView *v,
     const NVNcopyRegion *r, int flags) {
-    p_copy_b2t *o = REC(c, OP_COPY_B2T, p_copy_b2t); o->src = src; o->tex = tex_pin(t); copy_view(&o->view, &o->has_view, v); o->r = *r; o->flags = flags;
+    p_copy_b2t *o = REC(c, OP_COPY_B2T, p_copy_b2t); o->src = src; o->tex = tex_pin(c, t); copy_view(&o->view, &o->has_view, v); o->r = *r; o->flags = flags;
 }
 NVN(nvnCommandBufferCopyTextureToBuffer, void, NVNcommandBuffer *c, const NVNtexture *t, const NVNtextureView *v, const NVNcopyRegion *r,
     NVNbufferAddress dst, int flags) {
-    p_copy_b2t *o = REC(c, OP_COPY_T2B, p_copy_b2t); o->src = dst; o->tex = tex_pin(t); copy_view(&o->view, &o->has_view, v); o->r = *r; o->flags = flags;
+    p_copy_b2t *o = REC(c, OP_COPY_T2B, p_copy_b2t); o->src = dst; o->tex = tex_pin(c, t); copy_view(&o->view, &o->has_view, v); o->r = *r; o->flags = flags;
 }
 // 用给定值清贴图区域（浮点 / 无符号整数两版；mask = 通道写掩码）
 // Clear a texture region with the given value (float / unsigned integer versions; mask = channel write mask)
 NVN(nvnCommandBufferClearTexture, void, NVNcommandBuffer *c, const NVNtexture *t, const NVNtextureView *v, const NVNcopyRegion *r, const float *rgba, int mask) {
-    p_clear_tex *o = REC(c, OP_CLEAR_TEX, p_clear_tex); o->tex = tex_pin(t); copy_view(&o->view, &o->has_view, v); o->r = *r; o->mask = mask; o->is_uint = 0; memcpy(o->c.f, rgba, 16);
+    p_clear_tex *o = REC(c, OP_CLEAR_TEX, p_clear_tex); o->tex = tex_pin(c, t); copy_view(&o->view, &o->has_view, v); o->r = *r; o->mask = mask; o->is_uint = 0; memcpy(o->c.f, rgba, 16);
 }
 NVN(nvnCommandBufferClearTextureui, void, NVNcommandBuffer *c, const NVNtexture *t, const NVNtextureView *v, const NVNcopyRegion *r, const uint32_t *rgba, int mask) {
-    p_clear_tex *o = REC(c, OP_CLEAR_TEX, p_clear_tex); o->tex = tex_pin(t); copy_view(&o->view, &o->has_view, v); o->r = *r; o->mask = mask; o->is_uint = 1; memcpy(o->c.u, rgba, 16);
+    p_clear_tex *o = REC(c, OP_CLEAR_TEX, p_clear_tex); o->tex = tex_pin(c, t); copy_view(&o->view, &o->has_view, v); o->r = *r; o->mask = mask; o->is_uint = 1; memcpy(o->c.u, rgba, 16);
 }
 NVN(nvnCommandBufferCopyTextureToTexture, void, NVNcommandBuffer *c, const NVNtexture *s, const NVNtextureView *sv, const NVNcopyRegion *sr,
     const NVNtexture *d, const NVNtextureView *dv, const NVNcopyRegion *dr, int flags) {
-    p_copy_t2t *o = REC(c, OP_COPY_T2T, p_copy_t2t); o->src = tex_pin(s); o->dst = tex_pin(d);
+    p_copy_t2t *o = REC(c, OP_COPY_T2T, p_copy_t2t); o->src = tex_pin(c, s); o->dst = tex_pin(c, d);
     copy_view(&o->sv, &o->has_sv, sv); copy_view(&o->dv, &o->has_dv, dv); o->sr = *sr; o->dr = *dr; o->flags = flags;
 }
 NVN(nvnCommandBufferSetCopyRowStride, void, NVNcommandBuffer *c, ptrdiff_t st) { *REC(c, OP_COPY_STRIDE, p_copy_stride) = (p_copy_stride){st, 0, 0}; HW2(c, 0); }
@@ -3138,7 +3757,7 @@ static void *x_thread(void *unused) {
         while (g_xq_done == g_xq_in) pthread_cond_wait(&g_xq_cv, &g_xq_mu);
         xjob j = g_xq[g_xq_done % XQ];
         pthread_mutex_unlock(&g_xq_mu);
-        if (j.kind == XJ_SUBMIT) { submit_exec(j.n, j.h, j.ucap); free(j.h); }
+        if (j.kind == XJ_SUBMIT) { submit_exec(j.n, j.h, j.ucap); copy_release_batch((const NVNcommandHandle *)j.h, j.n); free(j.h); }
         else if (j.kind == XJ_TEXREL) { void live_del_x(const tex_t *o); live_del_x(&j.tex); mtl_tex_release(&j.tex); }
         else {
             // Real-time like the game's render thread that used to replay (set at acquire): otherwise the game's ~50
@@ -3155,8 +3774,6 @@ static void *x_thread(void *unused) {
     }
     return NULL;
 }
-static uint64_t xsub_pushed(void) { if (qo_replay_async()) return qo_pushed(); pthread_mutex_lock(&g_xq_mu); uint64_t v = g_xsub_in; pthread_mutex_unlock(&g_xq_mu); return v; }
-static uint64_t xsub_replayed(void) { if (qo_replay_async()) return qo_replayed(); pthread_mutex_lock(&g_xq_mu); uint64_t v = g_xsub_done; pthread_mutex_unlock(&g_xq_mu); return v; }
 static uint64_t x_push(xjob *j) {   // returns the job number (1-based)
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     void x_start(void);
@@ -3248,26 +3865,41 @@ NVN(nvnQueueWaitSync, NVNboolean, NVNqueue *q, const NVNsync *s) { qtrace("queue
 NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h) {
     NVN_BLOCKING(); qtrace("submit", q, n, 0);
     if (runtime_frametrace_event) runtime_frametrace_event(8);
-#ifdef GAME_BOTW
-    NVNcommandHandle mapped[64]; NVNcommandHandle *heap = n > 64 ? malloc(sizeof *heap * (size_t)n) : NULL;
-    NVNcommandHandle *hv = heap ? heap : mapped; if (n > 64 && !heap) die("submit handle table");
-    for (int i = 0; i < n; i++) hv[i] = botw_handle_copy(h[i]);
-    h = hv;
-#endif
+    NVNcommandHandle pinned_stack[64];
+    NVNcommandHandle *pinned_heap = n > 64 ? malloc(sizeof *pinned_heap * (size_t)n) : NULL;
+    if (n > 64 && !pinned_heap) die("submit handle table");
+    NVNcommandHandle *hv = pinned_heap ? pinned_heap : pinned_stack;
     totk_tl(TL_SUB_IN, (uint64_t)n, 0);
-    { uint64_t now = __atomic_add_fetch(&g_submits, 1, __ATOMIC_RELAXED); for (int i = 0; i < n; i++) copy_touch(h[i], now); }
+    { uint64_t now = __atomic_add_fetch(&g_submits, 1, __ATOMIC_RELAXED); copy_acquire_batch(h, hv, n, now); }
+    h = hv;
     if (totk_life_on()) { int k = 0; for (int i = 0; i < n; i++) k += totk_life_handle_has(h[i]); totk_life_log("submit n=%d followed=%d", n, k); }
     ((queue_t *)q)->submits++;
     /* TOTK: what the console reads at the submit call is read here, on the game thread, before the submission may be handed
        to the translation thread: the handles of deferred binds (the game fills its handle tables for the next frame as soon
        as this call returns) and, with the translation thread, the bound uniform bytes (other game threads rebuild the
        constant pools right after the submit; see mtl_sub_capture_ubos). */
-    if (atomic_load(&g_def_on) < 0) { const char *e = getenv("TOTK_DEFERRED_BINDS"); atomic_store(&g_def_on, !(e && !strcmp(e, "0"))); LOG("[nvn] 延迟绑定：%s", atomic_load(&g_def_on) ? "提交时读句柄" : "录制时读句柄（TOTK_DEFERRED_BINDS=0，旧行为）"); }
-    if (atomic_load(&g_def_on)) {
+    if (atomic_load_explicit(&g_def_on, memory_order_relaxed) < 0) {
+        const char *e = getenv("TOTK_DEFERRED_BINDS");
+        int val = !(e && !strcmp(e, "0")), exp = -1;
+        if (atomic_compare_exchange_strong(&g_def_on, &exp, val))
+            LOG("[nvn] 延迟绑定：%s", val ? "提交时读句柄" : "录制时读句柄（TOTK_DEFERRED_BINDS=0，旧行为）");
+    }
+    if (atomic_load_explicit(&g_def_on, memory_order_relaxed)) {
         uint64_t r0 = now_ns();
-        for (int i = 0; i < n; i++) resolve_deferred((const uint8_t *)h[i], 0);
-        g_def_ns += now_ns() - r0;
-        if (((queue_t *)q)->submits % 600 == 0) LOG("[nvn] 延迟绑定 至提交 %llu：提交时读句柄 %llu 次，其中与录制时不同 %llu 次；每次提交读句柄平均 %.3f ms", (unsigned long long)((queue_t *)q)->submits, (unsigned long long)g_def_n, (unsigned long long)g_def_changed, g_def_ns / 1e6 / (double)((queue_t *)q)->submits);
+        int any_def = 0;
+        for (int i = 0; i < n; i++) if (copy_of(hv[i])->has_deferred) { any_def = 1; break; }
+        if (any_def) {
+            for (int i = 0; i < n; i++) {
+                copy_prefix *pf = copy_of(hv[i]);
+                if (!pf->has_deferred) continue;
+                copy_prefix *priv = copy_clone_for_submit(pf);
+                resolve_deferred((const uint8_t *)(priv + 1), 0);
+                copy_unref(pf);
+                hv[i] = (NVNcommandHandle)(uintptr_t)(priv + 1);
+            }
+            atomic_fetch_add_explicit(&g_def_ns, now_ns() - r0, memory_order_relaxed);
+        }
+        if (((queue_t *)q)->submits % 600 == 0) LOG("[nvn] 延迟绑定 至提交 %llu：提交时读句柄 %llu 次，其中与录制时不同 %llu 次；每次提交读句柄平均 %.3f ms", (unsigned long long)((queue_t *)q)->submits, (unsigned long long)atomic_load_explicit(&g_def_n, memory_order_relaxed), (unsigned long long)atomic_load_explicit(&g_def_changed, memory_order_relaxed), atomic_load_explicit(&g_def_ns, memory_order_relaxed) / 1e6 / (double)((queue_t *)q)->submits);
     }
     if (async_replay()) {
         if (atomic_load(&g_fence_sync_used)) { pthread_mutex_lock(&g_xq_mu); uint64_t next = g_xsub_in + 1; pthread_mutex_unlock(&g_xq_mu); for (int i = 0; i < n; i++) fence_syncs((const uint8_t *)h[i], 0, next, 1); }
@@ -3275,35 +3907,35 @@ NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h)
         if (!j.h) die("submit job");
         memcpy(j.h, h, sizeof(uint64_t) * (size_t)n);
         j.ucap = mtl_sub_capture_ubos((const uint64_t *)h, n);
-        x_push(&j);
+        NVN_COPY_HOOK_BEFORE_X_PUSH(h, n);
+        x_push(&j);   /* ownership of the n acquired refs transfers to x_thread */
         totk_tl(TL_SUB_OUT, 1, 0);
-#ifdef GAME_BOTW
-        free(heap);
-#endif
+        free(pinned_heap);
         return;
     }
     { extern _Atomic uint64_t g_pf3_fence; uint64_t f = atomic_exchange(&g_pf3_fence, 0); if (f) mtl_wait(f, UINT64_MAX); }
     if (qo_on()) {   // guest queue ordering: cross-queue waits honoured; fences and fenced syncs follow the committed work
-        qo_init(); qo_submit(q, n, (const uint64_t *)h);   // queues it (g_qo_mu); the replay runs on the queue-order thread
+        NVN_COPY_HOOK_BEFORE_QO_SUBMIT(h, n);
+        qo_init(); qo_submit(q, n, (const uint64_t *)h);   /* ownership of the n acquired refs transfers to qo_item */
     } else {
-    replay_enter(); { extern uint64_t g_qwait_queue; g_qwait_queue = (uint64_t)(uintptr_t)q; } submit_exec(n, (const uint64_t *)h, NULL); replay_leave();
-    if (atomic_load(&g_fence_sync_used)) for (int i = 0; i < n; i++) fence_syncs((const uint8_t *)h[i], 0, mtl_last_fence(), 0);   /* without the translation thread: the fence the submit ended with */
-    atomic_store(&g_sub_fence_prev, atomic_load(&g_sub_fence_last)); atomic_store(&g_sub_fence_last, mtl_last_fence());
+        NVN_COPY_HOOK_BEFORE_SUBMIT_EXEC(h, n);
+        replay_enter(); { extern uint64_t g_qwait_queue; g_qwait_queue = (uint64_t)(uintptr_t)q; } submit_exec(n, (const uint64_t *)h, NULL); replay_leave();
+        if (atomic_load(&g_fence_sync_used)) for (int i = 0; i < n; i++) fence_syncs((const uint8_t *)h[i], 0, mtl_last_fence(), 0);   /* without the translation thread: the fence the submit ended with */
+        atomic_store(&g_sub_fence_prev, atomic_load(&g_sub_fence_last)); atomic_store(&g_sub_fence_last, mtl_last_fence());
+        copy_release_batch(h, n);
     }
     totk_tl(TL_SUB_OUT, 0, 0);
-#ifdef GAME_BOTW
-    free(heap);
-#endif
+    free(pinned_heap);
 }
 static void submit_exec(int n, const uint64_t *h, void *ucap) {
     gfx_enter();
     totk_tl(TL_REP_BEGIN, 0, 0);
-    pin_step(__atomic_load_n(&g_submits, __ATOMIC_RELAXED));   /* TOTK: free texture copies no recording refers to any more */
+    pin_step(submits_now());   /* TOTK: free texture copies no recording refers to any more */
     if (cmdlog_env()) for (int i = 0; i < n; i++) {
         unsigned ops = 0, draws = 0, calls = 0; const uint8_t *p = (const uint8_t *)h[i];
         for (;;) { op_hdr hh; memcpy(&hh, p, sizeof hh); ops++; if (hh.op == OP_DRAW || hh.op == OP_DRAW_IDX) draws++; if (hh.op == OP_CALL) calls++; if (hh.op == OP_END || hh.size < 8 || ops > 1000000) break; p += hh.size; }
         LOG("[cmd] Submit %d/%d handle=%#llx ops=%u draws=%u calls=%u", i, n, (unsigned long long)h[i], ops, draws, calls); }
-    if (getenv("TOTK_CHAIN_LOG")) { static int k; if (k++ < 20) guest_chain("Submit"); }
+    if (chainlog_env()) { static _Atomic int k; if (atomic_fetch_add_explicit(&k, 1, memory_order_relaxed) < 20) guest_chain("Submit"); }
     uint64_t t0 = now_ns(), c0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID), i0, y0, s0 = thr_sys_ns(); thr_counts(&i0, &y0);
     /* TOTK diagnostic (TOTK_WATCH_ADDR): submissions in progress, and their start / end times, to line up guest writes with replay */
     atomic_fetch_add(&dm_submit_busy, 1);
@@ -3585,7 +4217,7 @@ __attribute__((weak)) uint32_t dm_guest_work_qos(unsigned *count) { if (count) *
 extern uint32_t mtl_present_qos(void);
 uint64_t g_frame_pub;
 static uint64_t g_acq_wait_ns, g_pq_wait_ns;   // 取图里节拍等待 / 等出图队列归还的累计，出图时按帧记（一帧内可有多次取图） | Accumulated display-link wait / wait for the present queue to return inside acquire, recorded per frame at present (there can be several acquires within one frame)
-uint64_t dm_nvn_frame_count(void) { return g_frame; }
+uint64_t dm_nvn_frame_count(void) { return __atomic_load_n(&g_frame, __ATOMIC_RELAXED); }
 /* nvn_pace_follow (after nxnative b010f2b8): a frame the display link paced restarts the beat at its present. TOTK_PACE_FOLLOW=0:
    every present steps the beat by one period, as before (it ran ahead of real time while the link paced faster than the period). */
 static int pace_follow_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("TOTK_PACE_FOLLOW"); on = !(e && !strcmp(e, "0")); if (!on) LOG("[nvn] TOTK_PACE_FOLLOW=0: the beat steps by one period at every present, also for frames the display link paced"); } return on; }
@@ -3688,32 +4320,33 @@ static void dump_frame(void) {
     }
     uint64_t total = 0; unsigned nfn = 0;
     char line[8192]; size_t o = 0; line[0] = 0;
+    uint64_t f0 = __atomic_load_n(&g_frame, __ATOMIC_RELAXED);
     for (unsigned i = 0; i < NVN_NFUNC; i++) {
         uint64_t c = atomic_load(&nvn_slot[i].cnt), d = c - g_prev[i];
         g_prev[i] = c;
         if (!d) continue;
         total += d; nfn++;
-        if (g_tsv && calls) tsv_put("%llu\t%s\t%llu\n", g_frame, nvn_names[i], d);
-        if (g_frame <= (uint64_t)nframes && o < sizeof line - 96) o += snprintf(line + o, sizeof line - o, " %s=%llu", nvn_names[i] + 3, d);
+        if (g_tsv && calls) tsv_put("%llu\t%s\t%llu\n", f0, nvn_names[i], d);
+        if (f0 <= (uint64_t)nframes && o < sizeof line - 96) o += snprintf(line + o, sizeof line - o, " %s=%llu", nvn_names[i] + 3, d);
     }
-    if (g_frame <= (uint64_t)nframes) LOG("[nvn] %s %llu：%u 个函数 %llu 次调用 |%s", g_frame ? "帧" : "初始化", g_frame, nfn, total, line);
-    else if (g_frame % 300 == 0) LOG("[nvn] 帧 %llu：%u 个函数 %llu 次调用", g_frame, nfn, total);
-    g_frame++; g_frame_pub = g_frame; cs_dump();
+    if (f0 <= (uint64_t)nframes) LOG("[nvn] %s %llu：%u 个函数 %llu 次调用 |%s", f0 ? "帧" : "初始化", f0, nfn, total, line);
+    else if (f0 % 300 == 0) LOG("[nvn] 帧 %llu：%u 个函数 %llu 次调用", f0, nfn, total);
+    uint64_t nf = __atomic_add_fetch(&g_frame, 1, __ATOMIC_RELAXED); __atomic_store_n(&g_frame_pub, nf, __ATOMIC_RELEASE); cs_dump();
     /* TOTK_BENCH_FRAMES=<file> (benchmark, 2026-10-20): "<frame> <ns>" at every game frame, on the clock the survey
        reports use (scripts/bench_run.py cuts the run into its fly segments by those frame numbers). */
     { static FILE *bf; static int on = -1;
       if (on < 0) { const char *e = getenv("TOTK_BENCH_FRAMES"); on = e && *e && (bf = fopen(e, "w")) != NULL; }
-      if (on) { fprintf(bf, "%llu %llu\n", (unsigned long long)g_frame, (unsigned long long)clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
-                if (!(g_frame % 60)) fflush(bf); } }
-    { void runtime_watch_tick(uint64_t); runtime_watch_tick(g_frame); }   // TOTK diagnostic write watchpoint (TOTK_WATCH_ADDR)
+      if (on) { fprintf(bf, "%llu %llu\n", (unsigned long long)nf, (unsigned long long)clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+                if (!(nf % 60)) fflush(bf); } }
+    { void runtime_watch_tick(uint64_t); runtime_watch_tick(nf); }   // TOTK diagnostic write watchpoint (TOTK_WATCH_ADDR)
     // 每 300 帧读一次常驻内存，交图形层打内存读数行（mtl_mem_stat，低频封顶）。内存看门狗：常驻超过上限就报红自行退出——只在 Mac 宿主上缺省开（24 GB：宿主内存失控
     // 会把整机拖进内核崩溃，同机别的程序两次如此），或测试时用 DM_MEM_CAP_GB=<整数> 指定；玩家的 iOS 包不设上限（被系统杀之前自己退没有意义，反而多一种闪退）
     // Every 300 frames read resident memory and hand it to the graphics layer to print the memory readout line (mtl_mem_stat, low frequency, capped). Memory watchdog: when resident memory exceeds the cap, log a failure and exit on its own. On by default only on the Mac host (24 GB: runaway host memory
     // drags the whole machine into a kernel panic, which happened twice with other programs on the same machine), or set for tests with DM_MEM_CAP_GB=<integer>; the player's iOS app has no cap (exiting before the system kills it is pointless and only adds another kind of crash)
-    if (g_frame % 300 == 0) { task_vm_info_data_t vi; mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
-        if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &cnt) == KERN_SUCCESS) { unsigned long long mb = (unsigned long long)(vi.phys_footprint >> 20); void mtl_mem_stat(unsigned long long, unsigned long long); mtl_mem_stat(g_frame, mb);
+    if (nf % 300 == 0) { task_vm_info_data_t vi; mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
+        if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &cnt) == KERN_SUCCESS) { unsigned long long mb = (unsigned long long)(vi.phys_footprint >> 20); void mtl_mem_stat(unsigned long long, unsigned long long); mtl_mem_stat(nf, mb);
             static long cap = -1; if (cap < 0) { const char *e = getenv("DM_MEM_CAP_GB"); cap = e ? atol(e) : DM_MEM_CAP_DEFAULT_GB; }
-            if (cap > 0 && mb > (unsigned long long)cap * 1024) { LOG("【红】内存看门狗：常驻 %llu MB 超过上限 %ld GB（帧 %llu），自行退出", mb, cap, (unsigned long long)g_frame); mng__fail(86, "exit-mem-watchdog", "the memory watchdog: footprint %llu MB over the %ld GB cap (frame %llu; DM_MEM_CAP_GB)", mb, cap, (unsigned long long)g_frame); } } }
+            if (cap > 0 && mb > (unsigned long long)cap * 1024) { LOG("【红】内存看门狗：常驻 %llu MB 超过上限 %ld GB（帧 %llu），自行退出", mb, cap, (unsigned long long)nf); mng__fail(86, "exit-mem-watchdog", "the memory watchdog: footprint %llu MB over the %ld GB cap (frame %llu; DM_MEM_CAP_GB)", mb, cap, (unsigned long long)nf); } } }
     dm_guest_frame_tick();   // 确定性客体时钟（DM_DETCLOCK，宿主 hle_os.c）：每次出图推进固定步长；未开为空操作 | Deterministic guest clock (DM_DETCLOCK, host hle_os.c): each present advances a fixed step; a no-op when not enabled
 }
 // ---------- 计时埋点（逐帧行写进 DM_NVN_TSV：frame / @指标 / 值；每 300 帧汇总 p50 / p95 / 最大） ----------
@@ -4366,10 +4999,13 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     if (g_frame % TWIN == 0) tsummary(g_frame);
     if (call_stats_on() && g_frame % 300 == 0) {
         static uint64_t pd; uint64_t ps2, dr2; mtl_stats(&ps2, &dr2); uint64_t all = dr2 - pd; pd = dr2;
-        LOG("[nvn] 调用列表 近 300 帧：每帧绘制 %.0f，其中来自被调用列表 %.0f（%.0f%%），与上一帧完全相同的列表里 %.0f（%.0f%%）；每帧调用 %.0f 次 / %.0f KB，相同的 %.0f 次 / %.0f KB",
-            all / 300.0, g_cs_draws / 300.0, all ? 100.0 * g_cs_draws / all : 0, g_cs_same_draws / 300.0, all ? 100.0 * g_cs_same_draws / all : 0,
-            g_cs_calls / 300.0, g_cs_bytes / 300.0 / 1024, g_cs_same_calls / 300.0, g_cs_same_bytes / 300.0 / 1024);
+        pthread_mutex_lock(&g_call_stats_mu);
+        uint64_t cs_calls = g_cs_calls, cs_draws = g_cs_draws, cs_same_calls = g_cs_same_calls, cs_same_draws = g_cs_same_draws, cs_bytes = g_cs_bytes, cs_same_bytes = g_cs_same_bytes;
         g_cs_calls = g_cs_draws = g_cs_same_calls = g_cs_same_draws = g_cs_bytes = g_cs_same_bytes = 0;
+        pthread_mutex_unlock(&g_call_stats_mu);
+        LOG("[nvn] 调用列表 近 300 帧：每帧绘制 %.0f，其中来自被调用列表 %.0f（%.0f%%），与上一帧完全相同的列表里 %.0f（%.0f%%）；每帧调用 %.0f 次 / %.0f KB，相同的 %.0f 次 / %.0f KB",
+            all / 300.0, cs_draws / 300.0, all ? 100.0 * cs_draws / all : 0, cs_same_draws / 300.0, all ? 100.0 * cs_same_draws / all : 0,
+            cs_calls / 300.0, cs_bytes / 300.0 / 1024, cs_same_calls / 300.0, cs_same_bytes / 300.0 / 1024);
     }
     if (!async_replay() && !g_qo_pdefer) mtl_set_frame(g_frame);   // a queued present sets it on the queue-order thread
     else if (g_frame % 300 == 0) { uint64_t d = atomic_exchange(&g_x_drains, 0), dn = atomic_exchange(&g_x_drain_ns, 0);

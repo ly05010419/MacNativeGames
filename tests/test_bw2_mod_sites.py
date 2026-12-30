@@ -227,7 +227,7 @@ class Bw2RuntimeSitesTable(unittest.TestCase):
                 [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wno-deprecated-declarations',
                  '-DGAME_BOTW2=1', '-DGAME_NS2=1',
                  '-I' + str(RUNTIME), '-I' + str(TOTK / 'third_party/d2r_gfx/gfx/nvn/include'),
-                 str(src), str(RUNTIME / 'game_patches_ns2.c'), '-o', str(exe)],
+                 str(src), str(RUNTIME / 'game_patches_ns2.c'), '-framework', 'CoreFoundation', '-o', str(exe)],
                 capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             clean_env = {k: v for k, v in os.environ.items() if not k.startswith('TOTK_')}
@@ -244,6 +244,20 @@ class Bw2RuntimeSitesTable(unittest.TestCase):
                                           cwd=run_dir, env=clean_env, timeout=30)
                     self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                     self.assertIn(f'ok sites={len(derived)}', done.stdout)
+            # TOTK_ASPECT and TOTK_PCHTXT are supported on GAME_BOTW2: no misleading "not supported" warning.
+            aspect_env = dict(clean_env, TOTK_ASPECT='21:9')
+            ran = subprocess.run([str(exe)], input=stdin, capture_output=True, text=True,
+                                 cwd=root / '4k', env=aspect_env, timeout=30)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            self.assertNotIn('TOTK_PCHTXT and TOTK_ASPECT are not supported', ran.stderr)
+
+    def test_bw2_pchtxt_header_and_dirty_split_parity(self):
+        import emit_botw_pchtxt_sites
+        self.assertEqual((RUNTIME / 'bw2_pchtxt_sites.h').read_text(), emit_botw_pchtxt_sites.render('bw2'))
+        dirty = (TOTK / 'third_party/d2r_gfx/gfx/nvn/nvn_dirty.c').read_text()
+        self.assertIn('defined(GAME_BOTW) || defined(GAME_BOTW2)', dirty)
+        obj = (TOTK / 'third_party/d2r_gfx/gfx/nvn/nvn_obj.h').read_text()
+        self.assertIn('#if defined(GAME_OOT) || defined(GAME_BOTW2)', obj)
 
 
 class Bw2ModExefs(unittest.TestCase):

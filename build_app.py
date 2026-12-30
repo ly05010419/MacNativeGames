@@ -143,13 +143,13 @@ IOS_APP_NAME = 'TOTK'   # the iPhone / iPad home screen name: "Tears of the King
 BUNDLE_ID = 'org.macnativegames.totk'
 # The languages the runtime gives the game (games/totk/runtime/services.c desired_language), as Info.plist
 # CFBundleLocalizations: macOS offers a per-app language in System Settings only for an app that lists them.
-# pt-BR only where the RomFS has the official USpt text (the 1.4.3 build, its Switch 2 Edition, Breath of the Wild 1.9.0).
+# pt-BR only where the RomFS has the official USpt text (the 1.4.3 build, its Switch 2 Edition, Breath of the Wild 1.9.0 and its Switch 2 Edition).
 GAME_LANGUAGES = ('en', 'ja', 'fr', 'de', 'es', 'it', 'nl', 'ru', 'ko', 'zh-Hans', 'zh-Hant')
 
 
 def bundle_localizations(version):
     """Info.plist CFBundleLocalizations: macOS offers a per-app language in System Settings only for languages listed here."""
-    return list(GAME_LANGUAGES) + (['pt-BR'] if version in ('v143', 'tk2', 'botw190') else [])
+    return list(GAME_LANGUAGES) + (['pt-BR'] if version in ('v143', 'tk2', 'botw190', 'bw2') else [])
 LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
 # Pinned upstream sources fetched at build time (repository, commit)
 SPIRV_CROSS = ('https://github.com/KhronosGroup/SPIRV-Cross.git', 'aa217aeb6c9f0ace7a0ab233b28807edf45eb165')
@@ -458,6 +458,8 @@ import tools.macos_sdk as macos_sdk  # noqa: E402   the SDK a compiling build us
 import tools.prebuilt as prebuilt  # noqa: E402   the release's programs of this source: no compiler needed for them
 import tools.translator_code as translator_code  # noqa: E402   a translator is its code: another signature is the same one
 from tools.app_seal import seal_problem  # noqa: E402   an app's own signature, and codesign's words about it
+import tools.app_strays as app_strays  # noqa: E402   a file somebody put beside an app's Contents
+import tools.work_env as work_env  # noqa: E402   whether a work folder's Python can be used
 import tools.finder_marks as finder_marks  # noqa: E402   what Finder puts on an app's folder and codesign refuses
 import tools.app_info as app_info  # noqa: E402   an app's Info.plist, whatever its paths hold
 import tools.code_number as code_number  # noqa: E402   which code this source is
@@ -608,7 +610,7 @@ def prepare_work(work, py, logs):
     if prebuilt.program(REPO, 'spirv-cross') is None:   # the release's program needs no sources (tools/prebuilt.py)
         spirv_cross_sources(tree, logs)
     venv = work / 'venv'
-    if not (venv / 'bin/python').exists():
+    if not work_env.usable(venv):
         say('Python environment for the build tools')
         run([py, '-m', 'venv', '--clear', venv], logs / 'venv.log')   # --clear: its Python can be gone (a Launcher moved away), and venv stops at such a link
     run([venv / 'bin/python', '-m', 'pip', 'install', '-q', '-r', tree / 'requirements.txt'], logs / 'pip.log')
@@ -2394,7 +2396,10 @@ def install_app(new, out, *, verify=None, remove=None):
             new.rmdir()
             leftovers.append(old)
         else:
+            old = None
             moves.move(new, out)
+    if old:
+        app_strays.move_out(out, replaced=old)   # the rest of it is deleted here, and those are not the app's
     for path in leftovers:
         remove(path)
     return kept

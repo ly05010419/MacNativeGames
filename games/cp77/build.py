@@ -13,6 +13,7 @@ import time
 
 GAME=Path(__file__).resolve().parent
 if str(GAME.parents[1]) not in sys.path:sys.path.append(str(GAME.parents[1]))   # the repository root, after this folder
+from tools import work_env  # noqa: E402  whether the work folder's Python can be used
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)   # first here (#2045)
 VERSION='cp77'
 TITLE='0400DDB020648000'
@@ -1119,7 +1120,7 @@ def build(args, source):
         print(name,flush=True)
         with (logs/(name+'.log')).open('w') as f:subprocess.run([str(x)for x in cmd],cwd=cwd,env=env,stdout=f,stderr=subprocess.STDOUT,check=True)
     py=work/'venv/bin/python'
-    if not py.exists():run([sys.executable,'-m','venv','--clear',work/'venv'],'python-environment',work)
+    if not work_env.usable(work/'venv'):run([sys.executable,'-m','venv','--clear',work/'venv'],'python-environment',work)
     dependencies=subprocess.run([py,'-c','import lz4.block,capstone,zbic'],capture_output=True)
     if dependencies.returncode:run([py,'-m','pip','install','-r',GAME/'requirements.txt'],'python-dependencies',work)
     extracted=tree/'extracted/cp77';index=extracted/'romfs/index.json'

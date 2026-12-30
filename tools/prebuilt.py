@@ -243,6 +243,7 @@ def build(source):
     # checked in, made from the runtime sources: a fresh checkout's file times must not ask make to make it again (that
     # needs the build's Python environment)
     (totk / 'runtime/botw_pchtxt_sites.h').touch()
+    (totk / 'runtime/bw2_pchtxt_sites.h').touch()
     with tempfile.TemporaryDirectory(prefix='mng-runtime-ent-') as entdir:
         ent = Path(entdir) / 'runtime.entitlements'
         ent.write_text(RUNTIME_ENTITLEMENTS)

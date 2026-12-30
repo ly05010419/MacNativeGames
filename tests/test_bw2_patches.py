@@ -42,7 +42,7 @@ class Bw2Patches(unittest.TestCase):
              '-DGAME_BOTW2=1', '-DGAME_NS2=1', '-I' + str(TOTK / 'runtime'),
              '-I' + str(TOTK / 'third_party/d2r_gfx/gfx/nvn/include'),
              str(ROOT / 'tests/test_bw2_patches.c'), str(TOTK / 'runtime/game_patches_ns2.c'),
-             '-o', str(cls.executable)], capture_output=True, text=True)
+             '-framework', 'CoreFoundation', '-o', str(cls.executable)], capture_output=True, text=True)
         if build.returncode:
             cls.directory.cleanup()
             raise AssertionError(build.stdout + build.stderr)
@@ -54,7 +54,7 @@ class Bw2Patches(unittest.TestCase):
     def run_mode(self, *arguments, cwd=None, **env):
         environment = {k: v for k, v in os.environ.items()
                        if k not in SWITCHES and k not in ('TOTK_REALTIME', 'TOTK_FOV_SCALE', 'TEST_FOV_FILE',
-                                                          'TOTK_SHADOW_RES', 'TEST_SHADOW_FILE')}
+                                                          'TOTK_SHADOW_RES', 'TEST_SHADOW_FILE', 'TOTK_MOVIE_30')}
         environment['TOTK_MOUSE_DIRECT'] = '0'   # non-mouse patch fixture; mouse camera is tested in test_bw2_mouse_camera.py
         environment.update(env)
         return subprocess.run([str(self.executable), *arguments], capture_output=True, text=True, env=environment, timeout=60,
@@ -146,6 +146,17 @@ class Bw2Patches(unittest.TestCase):
                 result = self.run_mode('mismatch', offset)
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
                 self.assertIn(f'runtime_fail: Breath of the Wild NS2: {message} code differs', result.stdout)
+
+    def test_movie_fps_limit_and_kill_switch(self):
+        default_res = self.run_mode('movie-fps')
+        self.assertEqual(default_res.returncode, 0, default_res.stdout + default_res.stderr)
+        self.assertIn('movie-fps active=30 cleared=0', default_res.stdout)
+        no_rt = self.run_mode('movie-fps', TOTK_REALTIME='0')
+        self.assertEqual(no_rt.returncode, 0, no_rt.stdout + no_rt.stderr)
+        self.assertIn('movie-fps active=30 cleared=0', no_rt.stdout)
+        off_res = self.run_mode('movie-fps', TOTK_MOVIE_30='0')
+        self.assertEqual(off_res.returncode, 0, off_res.stdout + off_res.stderr)
+        self.assertIn('movie-fps active=0 cleared=0', off_res.stdout)
 
     def test_veneer_space_in_use_is_refused(self):
         for at in (0, 33, 70, 100, 180, 260, 295, 340, 376, 412, 512, 520, 620):

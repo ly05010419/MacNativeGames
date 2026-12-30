@@ -220,7 +220,17 @@ BUILDS['botw190'] = dict(bid='CD57B23FA4BBAD65', game='Breath of the Wild 1.9.0'
 # [sp, #8] free on the normal path): hands [sp, #8] instead of the life address and answers "not changed", leaving felled
 # tree trunks and unrelated code untouched.
 BOTW2_DURABILITY = [(0x428b84, 0xaa0003e1, 0x910023e1), (0x428b98, 0x2a0003f5, 0x2a1f03f5)]
-BUILDS['bw2'] = dict(bid='417ADA05F4C747CD', game='Breath of the Wild Nintendo Switch 2 Edition', define='GAME_BOTW2', durability=BOTW2_DURABILITY)
+# Same three extra cheats as Breath of the Wild 1.9.0, ported to the NS2 Edition's main.elf (verified against retail NSO,
+# bw2_runtime_sites.txt and main.sites.tsv):
+# - Invincible (including ice water): PlayerInfo::setLife (0x961814 -> 0x96183c str w19,[x0]), PlayerLifeCondition::takeDamage
+#   (0x95f1b0 -> 0x95f3e8 str w25,[x21] and 0x95f3c8 bl 0x828174 LifeCondition::takeDamage).
+# - Infinite Stamina: PlayerInfo::setStamina (0x961afc -> 0x961b20 str s8,[x19,#0xa4]).
+# - Infinite Arrows: PauseMenuDataMgr::removeArrow (0xa3c398 -> 0xa3c544 sub w8,w9,w22 -> sub w8,w9,#0).
+BW2_INVINCIBLE = [(0x96183c, 0xb9000013, NOP), (0x95f3e8, 0xb90002b9, NOP), (0x95f3c8, 0x97fb236b, NOP)]
+BW2_STAMINA = [(0x961b20, 0xbd00a668, NOP)]
+BW2_ARROWS = [(0xa3c544, 0x4b160128, 0x51000128)]   # SUB W8, W9, #0: the count is left as it is
+BUILDS['bw2'] = dict(bid='417ADA05F4C747CD', game='Breath of the Wild Nintendo Switch 2 Edition', define='GAME_BOTW2',
+                     durability=BOTW2_DURABILITY, invincible=BW2_INVINCIBLE, stamina=BW2_STAMINA, arrows=BW2_ARROWS)
 
 ARMOR_PLACES = 300   # String64Array Pouch.Armor.Content.Name
 ARMOR_SETS = [  # the armour each "armour set" cheat adds (actor names)
@@ -259,8 +269,15 @@ def cheats(at=None):
     is a heading."""
     at = at or BUILDS['v143']
     if 'durability' in at:
-        return [('MacNativeGames', 'MacNativeGames 自带', []),
+        rows = [('MacNativeGames', 'MacNativeGames 自带', []),
                 ('MNG: Equipment Never Wears Out', '武器、弓和盾的耐久不减', patch_atomic(at['durability']))]
+        if 'invincible' in at:
+            rows.append(('MNG: Invincible (Including Ice Water)', '生命不减（含冰水）', patch(at['invincible'])))
+        if 'stamina' in at:
+            rows.append(('MNG: Infinite Stamina', '无限耐力', patch(at['stamina'])))
+        if 'arrows' in at:
+            rows.append(('MNG: Infinite Arrows', '箭矢不减', patch(at['arrows'])))
+        return rows
     life_guard = mov(E, F) + load(E, 0x18) + if_regs(8, EQ, E, D)   # the life component belongs to the actor
     rows = [
         ('MacNativeGames', 'MacNativeGames 自带', []),
@@ -312,7 +329,7 @@ def header():
              '#pragma once', '']
     tk2, botw190, bw2, v143 = BUILDS['tk2'], BUILDS['botw190'], BUILDS['bw2'], BUILDS['v143']
     assert [n for n, _, _ in cheats(tk2)] == [n for n, _, _ in cheats(v143)]
-    assert [n for n, _, _ in cheats(bw2)] == [n for n, _, _ in cheats(botw190)]
+    botw_same = [n for n, _, _ in cheats(bw2)] == [n for n, _, _ in cheats(botw190)]
     for k, at in enumerate((tk2, botw190, bw2, v143)):
         lines += [f'#{"elif" if k else "if"} defined({at["define"]})' if at['define'] else '#else',
                   f'#define MNG_CHEATS_BID "{at["bid"]}"',
@@ -322,7 +339,11 @@ def header():
         lines[-1] += ';'
     lines += ['#endif', '/* Their Chinese names (shown when the UI is Chinese). */',
               'static const struct { const char *name, *zh; } mng_cheat_names_zh[] = {']
-    lines += [f'#if defined({botw190["define"]}) || defined({bw2["define"]})'] + [f'    {{{c_string(n)}, {c_string(z)}}},' for n, z, _ in cheats(botw190)]
+    if botw_same:
+        lines += [f'#if defined({botw190["define"]}) || defined({bw2["define"]})'] + [f'    {{{c_string(n)}, {c_string(z)}}},' for n, z, _ in cheats(botw190)]
+    else:
+        lines += [f'#if defined({botw190["define"]})'] + [f'    {{{c_string(n)}, {c_string(z)}}},' for n, z, _ in cheats(botw190)]
+        lines += [f'#elif defined({bw2["define"]})'] + [f'    {{{c_string(n)}, {c_string(z)}}},' for n, z, _ in cheats(bw2)]
     lines += ['#else'] + [f'    {{{c_string(n)}, {c_string(z)}}},' for n, z, _ in cheats()] + ['#endif']
     lines += ['};', '']
     return '\n'.join(lines)

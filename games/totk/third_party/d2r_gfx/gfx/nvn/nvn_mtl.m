@@ -2016,7 +2016,7 @@ static inline void m4_end_render(id<MTL4RenderCommandEncoder> e) {   // end of a
 typedef struct { char kind; uint32_t w, h, fmt, nc, nload, nstore, depth, dispatches; uint64_t draw0, pass; char key[128]; } pt_ent;
 #define PT_MAX 2048
 static _Atomic uint64_t g_cur_frame; static uint64_t g_stat_draw, g_stat_pass;   // tentative declarations, defined further down
-#ifdef GAME_BOTW   /* #2138: what this frame drew of the world, for its present (botw_transition_hold.h, botw_th_present) */
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)   /* #2138: what this frame drew of the world, for its present (botw_transition_hold.h, botw_th_present) */
 #include "botw_transition_hold.h"
 static unsigned g_th_depth, g_th_dispatch;
 #define BOTW_TH_NOTE_DEPTH() (g_th_depth++)
@@ -3537,6 +3537,9 @@ static int ub_skip(const char *key) {   // 本相要不要丢掉这个片元着�
 static _Atomic int g_hdr_frame_enabled;
 static _Atomic int g_hdr_shader_failed;
 static int g_hdr_draw_native;
+#ifdef GAME_TOTK2
+static _Atomic int g_easu_copy = -1;   // easu_copy_draw; -1: TOTK_EASU_COPY not read yet
+#endif
 static int g_hdr_draw_rgb_only;   /* the companion stands in for a format without alpha (R11G11B10F): Ad reads as one */
 static TotkHDRUniform g_hdr_frame_uniform;
 static float g_hdr_frame_peak=1;
@@ -4825,6 +4828,9 @@ void dm_gfx_set_flag(const char *name, int v) {
 #endif
     if (!strcmp(name, "occl_visible")) { atomic_store(&g_occl_vis, v); MLOG("[flag] occl_visible = %d", v); return; }
     if (!strcmp(name, "drvfill")) { atomic_store(&g_drvfill_on, v != 0); MLOG("[flag] drvfill = %d", v != 0); return; }
+#ifdef GAME_TOTK2
+    if (!strcmp(name, "easu_copy")) { atomic_store(&g_easu_copy, v != 0); MLOG("[flag] easu_copy = %d", v != 0); return; }   // easu_copy_draw
+#endif
     if (!strcmp(name, "readback_wait")) { atomic_store(&g_rb_wait, v != 0); MLOG("[flag] readback_wait = %d", v != 0); return; }
     if (!strcmp(name, "ubo_snapshot")) { (void)usnap_on(); atomic_store(&g_usnap_on, v != 0); MLOG("[flag] ubo_snapshot = %d", v != 0); return; }
     if (ssao_flag(name, v)) return;
@@ -8747,7 +8753,7 @@ static int warm_resident_mode(void) {   // nvn_warm_resident.h: everything on th
     if (v < 0) {
 #if TARGET_OS_IPHONE
         const int fallback = WARM_RESIDENT_TITLE_LOCAL;
-#elif defined(GAME_OOT) || defined(GAME_BOTW190)
+#elif defined(GAME_OOT) || defined(GAME_BOTW190) || defined(GAME_BOTW2)
         /* user 2026-11-16: "launcher 里 增加一个 CheckBox 叫 开启省内存模式 我可以随时打开和关闭"; default on since the night
            ("目标 12g": every list kept is 12.4-13.1 GB on the user's route, the saver 10.5-11.6; nvn_warm_resident.h).
            Breath of the Wild 1.9.0 on the Mac, a recorded Kakariko route at 3840x2160, two runs each: footprint about 600 MB
@@ -9793,6 +9799,7 @@ static void treg_clear_view_locked(int tid) {
 // Lock-free copy of texture ID → serial (the replay hot path only needs the serial: store lookahead index, binding set of the clear-only hoist): texture IDs are 20 bits, fixed 1M entries (BSS, only touched pages are used),
 // release write at registration, relaxed atomic read on the reader side, without entering g_rmu (the former h_ser locked and unlocked on every lookup, thousands of times per frame in the camp)
 static _Atomic uint64_t g_tser[1 << 20];
+static _Atomic(const treg_t *) g_treg_pub;
 static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; static uint64_t *g_srid; static int g_nsreg;   // g_sview：采样器号 → MTLSamplerState（持有） | g_sview: sampler ID → MTLSamplerState (retained)
 #ifdef GAME_OOT   /* depth reads through plain texture2d slots (samp_depth_read, below): the same samplers without filtering */
 static void **g_sview_dr; static uint64_t *g_srid_dr; static int g_nsdr;
@@ -9804,7 +9811,7 @@ void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     int id_ = tid; if (id_ < 0) return;
     registry_lock();
     if (id_ >= TREG_MAX) { registry_unlock(); return; }   // no handle can name it
-    if (!g_treg) g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg);
+    if (!g_treg) { g_treg = table_reserve((size_t)TREG_MAX * sizeof *g_treg); atomic_store_explicit(&g_treg_pub, g_treg, memory_order_release); }
     if (id_ >= g_ntreg) g_ntreg = id_ + 1024 < TREG_MAX ? id_ + 1024 : TREG_MAX;
     /* TOTK: the game writes the same descriptor into a slot again and again; an identical registration changes nothing, so
        the slot keeps its view and no argument buffer has to be encoded again (g_reg_gen). */
@@ -15568,7 +15575,7 @@ static void pool_inputs_wait(uint64_t fence) {
         // Metal commit feedback may arrive after unrelated later work; wait on
         // the queue's real GPU event without advancing the CPU post-op fence.
         while(![g_ev waitUntilSignaledValue:fence timeoutMS:100]){
-            if(atomic_load(&g_last_commit_error))MDIE("descriptor input writer failed");
+            if(atomic_load(&g_last_commit_error))gpu_failure_stop("descriptor input writer failed");
             if(__atomic_load_n(&g_done,__ATOMIC_ACQUIRE)>=fence)break;
         }
         g_pool_wait_prior++;
@@ -15579,7 +15586,7 @@ static void pool_inputs_wait(uint64_t fence) {
         mtl_sub_split_done(ready);dispatch_semaphore_wait(ready,DISPATCH_TIME_FOREVER);
         g_pool_safe_epoch=g_pool_write_epoch;g_pool_wait_current++;
     }
-    if(atomic_load(&g_last_commit_error))MDIE("descriptor input synchronization failed");
+    if(atomic_load(&g_last_commit_error))gpu_failure_stop("descriptor input synchronization failed");
     g_pool_wait_ns+=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-begin;g_pool_demand_waits++;
 }
 static void pool_inputs_wait_range(const p_bind_buf *u) {
@@ -15594,7 +15601,7 @@ static void pool_inputs_wait_range(const p_bind_buf *u) {
     if(unknown||!ticket){pool_inputs_wait(fence);return;}
     if(g_pool_wait_probe_negative==9)return; // GPU-output negative control only
     uint64_t begin=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    while(![g_writer_event waitUntilSignaledValue:ticket timeoutMS:100])if(atomic_load(&g_last_commit_error))MDIE("descriptor writer boundary failed");
+    while(![g_writer_event waitUntilSignaledValue:ticket timeoutMS:100])if(atomic_load(&g_last_commit_error))gpu_failure_stop("descriptor writer boundary failed");
     g_writer_wait_ns+=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-begin;g_writer_waits++;
     // Only this exact range is safe. Later writers retain their own tickets.
 }
@@ -20569,7 +20576,8 @@ static void mfxup_queue_residency(void) {   // the upscaler's own output texture
    This is controlled only by the manual picture mode, not by the window's output resolution.
    easu_site: the checks above for one draw. -1: not the upscale draw; 0: it is, with its source, the canvas, the region
    and the colour mode; 1..5: it is, but stays (1 target / 2 blend, mask, depth / 3 textures, size / 4 viewport, scissor /
-   5 constants; the first of each kind is logged). mfxup_dock and tup_dock (TOTK_MFX_TEMPORAL) both start from it. */
+   5 constants; the first of each kind is logged). A 3 with source and canvas set: the region has the canvas's own size.
+   mfxup_dock and tup_dock (TOTK_MFX_TEMPORAL) both start from it, and easu_copy_draw (TOTK_EASU_COPY). */
 #if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* Per-frame compose color domain tracker: distinguishes verified SDR compose (1.9.0 f7ee6fe1 / 1.6.0 d14b1c38 / NS2
    8df2e4b9; including BT.2446 over SDR game input) from native/cached HDR compose (NS2 e1031201, hdr_compose, or
@@ -20657,6 +20665,7 @@ static int easu_site(__unsafe_unretained NvShader *fs, id<MTLTexture> *src_out, 
              k[0], k[1], k[2], k[3], ow, oh, (unsigned long)cw, (unsigned long)ch, why ? "：常量不符，保留游戏自己的放大" : ""); } }
     // the scene's content, not its texture, must be smaller than the canvas: a reused scene texture can be allocated
     // larger than the content the game drew (dynamic resolution, a size changed while playing) (from PR #42)
+    if (!why && cw == dst.width && ch == dst.height) { *src_out = src; *dst_out = dst; }   // still refused (3) for MetalFX: nothing to upscale; easu_copy_draw takes a 3 with both set
     if (!why && (cw >= dst.width || ch >= dst.height)) why = 3;
     if (why) {
         static int told[6]; if (!told[why]++)   // the first refusal of each kind, with what was seen
@@ -20777,6 +20786,27 @@ static float g_mfx_hdr_white[3] = {1, 1, 1}, g_mfx_hdr_peak[3] = {1, 1, 1};   //
 #else
 #define MFXUP_COMPOSE(fs) TAA_COMPOSE(fs)
 #endif
+#ifdef GAME_TOTK2
+/* TOTK_EASU_COPY=1 / "flag easu_copy 1" (off by default; a choice of picture, not a free optimization): at the docked
+   canvas's own size (native 4K) the game's upscale draw 1afa0655 has nothing to upscale and only sharpens what FXAA / SMAA
+   left. This copies the picture texel for texel instead, with the shader's own limits: smoother edges, softer
+   textures, and about 0.5 ms less GPU time (M5 Pro). A smaller scene and HDR drawing keep the game's draw. */
+static int easu_copy_draw(__unsafe_unretained NvShader *fs) {
+    int on = atomic_load_explicit(&g_easu_copy, memory_order_relaxed);
+    if (on < 0) { const char *e = getenv("TOTK_EASU_COPY"); on = e && !strcmp(e, "1"); atomic_store(&g_easu_copy, on); }
+    if (!on || g_hdr_draw_native || strncmp(fs->key, "1afa0655ea0aabad", 16)) return 0;
+    id<MTLTexture> src = nil, dst = nil; NSUInteger cw = 0, ch = 0; int mode = 0;
+    if (easu_site(fs, &src, &dst, &cw, &ch, &mode) != 3 || !src || !dst || !fin_ps(dst.pixelFormat, FIN_COPY_EASU)) return 0;   // 3 with both set: the canvas's own size
+    rp_end(); blit_close(); rs_sync();
+    pt_mark(g_cb, 'E', nil);
+    if (!fin_pass(src, dst, FIN_COPY_EASU)) return 0;
+    oot_bar_foreign();
+    R.clear_c[0] = 0;   // the canvas is written in full: a clear still pending for it would wipe the picture when the UI opens the pass
+    if (MFX_CANVAS_FMT_OK(dst.pixelFormat)) g_mfx.last_c0 = R.rt.color[0]->serial;   // no replay pass opened for it: canvas_learn's candidate, as in tup_dock
+    static int once; if (!once++) MLOG("[easu] the scene has the canvas's size (%lux%lu): copied instead of the game's upscale draw", (unsigned long)dst.width, (unsigned long)dst.height);
+    return 1;
+}
+#endif
 static int mfxup_draw(NvProg *pr) {
     if (g_mfxup_src || g_mfxup_out) { g_mfxup_src = nil; g_mfxup_out = nil; } g_mfxup_sh = nil;   // TOTK: nil stores were two objc_release calls on every draw
     if (!pr) return 0;
@@ -20784,6 +20814,9 @@ static int mfxup_draw(NvProg *pr) {
     if (!fs) return 0;
     scene_size_note(fs);
     if (fin_draw(fs)) return 1;   // FXAA off: our pass writes its image before the reader (totk_finish.h)
+#ifdef GAME_TOTK2
+    if (easu_copy_draw(fs)) return 1;
+#endif
 #ifdef BOTW_FINISH
     botw_fin_before(fs);   // the canvas sharpened before the first draw after the scene that writes or reads it (botw_finish.h)
 #endif
@@ -25745,10 +25778,10 @@ void mtl_present_hold(int on) { atomic_store(&g_present_hold, on != 0); }
    (2026-12-05, the 模型选择 swap; a trip to the background did the same). The record counts tickets as presents - this. */
 static _Atomic uint64_t g_present_skipped;
 uint64_t mtl_present_skipped(void) { return atomic_load_explicit(&g_present_skipped, memory_order_relaxed); }
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* #2138 (botw_transition_hold.h): 1 = leave this frame's present out, the screen keeps the last world picture. Called at
    every present (the frame's counters start over); allowed = 0 (frame interpolation, no window texture) only keeps count. */
-double runtime_frame_step_seconds(void) __attribute__((weak));   // runtime/game_patches_botw.c: the game time this frame added
+double runtime_frame_step_seconds(void) __attribute__((weak));   // runtime/game_patches_botw.c, ns2_edition_patches.h: the game time this frame added
 static int botw_th_present(int allowed) {
     static botw_th_state st; static uint64_t draw0, held, first, last, transitions; static int on = -1, run;
     if (on < 0) { const char *e = getenv("TOTK_TRANSITION_HOLD"); on = !(e && !strcmp(e, "0")); if (!on) MLOG("[botw] #2138 transition hold off (TOTK_TRANSITION_HOLD=0)"); }
@@ -25853,7 +25886,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     if (g_vr_cam_taken && !mfx_enabled()) { g_vr_cam_taken = 0; g_mfx.want_cam = 0; }
     if (g_camlog_taken) { g_camlog_taken = 0; g_mfx.want_cam = 0; }   // TOTK_MFX_CAMLOG with MetalFX off: next frame's camera
     int discard = atomic_load(&g_present_discard) || atomic_load(&g_present_hold);
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     if (botw_th_present(!discard && t && !mfx_enabled())) discard = 2;   // #2138: a cleared frame between the world and a menu
 #endif
     int islot = mfx_enabled() && t ? mfx_present_frame(t, period, discard) : -1;
@@ -26938,7 +26971,7 @@ int mtl_probe_reg_follow(void) {
     mtl_tex_release(&next);                                                                      /* (the live table names `again`) */
     checked += probe_reg_follow_read(ps, SLOT, W * H, own, "the next frame's sampled object living at the storage");
     if (g_reg_follow_other != others + 1) MDIE("reg-follow probe: an object with the slot's own selectors counted as other"); checked++;
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     { tex_t command = sampled; command.serial = target.serial + 4;                               /* the description a recorded command holds */
       mtl_reg_tex(SLOT + 1, &command, NULL);                                                     /* something still names the serial, so its finalize is remembered (a recording's copy in the game) */
       mtl_tex_release(&command); tex_t plain = target; plain.serial = target.serial + 5; live_put_x(&plain);
@@ -28390,7 +28423,7 @@ void oot_mfx_no_ui_scene(void) {
     if (canvas && canvas->serial == g_ui_canvas) mfx_scene_without_ui(canvas);
 }
 #endif
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* TOTK_T2B_LOG=1 (botw.md, the black save thumbnail: the game copies a texture into a buffer on a CPU-visible pool with
    nvnCommandBufferCopyTextureToBuffer and JPEG-encodes the pool bytes): each copy's source texture and destination, and
    once the GPU is done, how many destination bytes are not zero (first 4 MiB). Zero: the source was black; not zero
@@ -28679,7 +28712,7 @@ void botw_gpu_copy_supersedes_strided(const void *mbv, uint64_t mo, size_t packe
     botw_gpu_copy_supersedes_impl(mbv, mo, packed_row, row_stride, rows, img_stride, nz);
 }
 #endif
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* botw.md, the black save thumbnail: the game records the caption rendering and its copy into a buffer once and replays
    the recording at every save, while it finalises and re-initialises the 256x144 NVNtexture between saves. The recording's
    texture copy kept the finalised serial, so each use made a texture for a dead serial that was deleted when the
@@ -28690,7 +28723,11 @@ void botw_gpu_copy_supersedes_strided(const void *mbv, uint64_t mo, size_t packe
 int botw_serial_noted(uint64_t serial);
 void botw_tex_follow(const void *tv) {
     tex_t *t = (tex_t *)tv;
-    if (!t || !t->serial || !t->mem || !serial_is_dead(t->serial)) return;
+    /* Texture-pool slots (g_treg) follow their storage in tex_by_id_p, which updates g_treg_refs, g_tser and cached
+       views under g_rmu; mutating &g_treg[tid].t here would desync g_tser and g_treg_refs. */
+    const treg_t *treg = atomic_load_explicit(&g_treg_pub, memory_order_acquire);
+    if (!t || g_dead_by_id || (treg && (uintptr_t)t >= (uintptr_t)treg && (uintptr_t)t < (uintptr_t)(treg + TREG_MAX)) ||
+        !t->serial || !t->mem || !serial_is_dead(t->serial)) return;
     tex_t live; extern int nvn_tex_live_at(const void *mem, tex_t *out); extern int dm_nvn_pin_rekey(const tex_t *copy, const tex_t *live);
     int watched = botw_serial_noted(t->serial), have = nvn_tex_live_at(t->mem, &live);
     if (!have || live.serial == t->serial || serial_is_dead(live.serial)) {
@@ -28725,19 +28762,32 @@ void botw_tex_follow(const void *tv) {
    released when the pin sweep frees their copies (mtl_dead_forget -> botw_dead_forget). */
 static nvn_hmap g_bdead_kept = {.klen = 8};   /* finalised serials whose textures are kept for their recording copies (g_smu) */
 static uint64_t g_bdead_kept_n, g_bdead_freed_n;
+static void (*g_bdead_test_before_insert)(void);   /* test-only barrier hook (NULL in production) */
 int botw_dead_keep(uint64_t serial) {
     extern int dm_nvn_pin_has_serial(uint64_t serial);
     if (!dm_nvn_pin_has_serial(serial)) return 0;
+    if (g_bdead_test_before_insert) g_bdead_test_before_insert();
     pthread_mutex_lock(&g_smu);
-    if (!nvn_hm_get(&g_bdead_kept, &serial)) { nvn_hm_put(&g_bdead_kept, &serial, (void *)1); g_bdead_kept_n++; }
+    int added = !nvn_hm_get(&g_bdead_kept, &serial);
+    if (added) { nvn_hm_put(&g_bdead_kept, &serial, (void *)1); g_bdead_kept_n++; }
     uint64_t k = g_bdead_kept_n, live = g_bdead_kept.n;
     pthread_mutex_unlock(&g_smu);
-    if (k <= 4 || k % 1000 == 0) MLOG("[dead-keep] finalised serial %llu stays while a recording copy names it (%llu kept so far, %llu now)", (unsigned long long)serial, (unsigned long long)k, (unsigned long long)live);
+    /* Re-check after inserting (without nesting g_smu and g_pin_mu): if pin_sweep / dm_nvn_pin_rekey removed the last
+       pin and ran botw_dead_forget between our first check and insert, roll back so serial is never orphaned. */
+    if (!dm_nvn_pin_has_serial(serial)) {
+        pthread_mutex_lock(&g_smu);
+        if (nvn_hm_get(&g_bdead_kept, &serial)) { nvn_hm_del(&g_bdead_kept, &serial); g_bdead_freed_n++; }
+        pthread_mutex_unlock(&g_smu);
+        return 0;
+    }
+    if (added && (k <= 4 || k % 1000 == 0)) MLOG("[dead-keep] finalised serial %llu stays while a recording copy names it (%llu kept so far, %llu now)", (unsigned long long)serial, (unsigned long long)k, (unsigned long long)live);
     return 1;
 }
 void botw_dead_forget(const uint64_t *serials, size_t n) {
+    extern int dm_nvn_pin_has_serial(uint64_t serial);
     for (size_t i = 0; i < n; i++) {
         uint64_t k = serials[i];
+        if (dm_nvn_pin_has_serial(k)) continue;   /* another live pin still references k */
         pthread_mutex_lock(&g_smu); int kept = nvn_hm_get(&g_bdead_kept, &k) != NULL; if (kept) { nvn_hm_del(&g_bdead_kept, &k); g_bdead_freed_n++; } pthread_mutex_unlock(&g_smu);
         if (kept) { BOTW_SERIAL_NOTE(k, "dead copy swept: texture released") serial_del(k); treg_drop_serial(k); }
     }
@@ -28783,7 +28833,7 @@ __attribute__((weak)) int runtime_fov_scale_locked(void) { return 0; }
 __attribute__((weak)) int runtime_fov_available(void) { return 0; }
 #endif
 #endif
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* DM_NVN_TILELOG diagnostics: serials a [tile] line was logged for are remembered (what == NULL), and the serial table's
    deletions of them are logged with the reason (what), to see who drops a watched texture's host record. */
 static uint64_t g_bsn_seen[64]; static _Atomic int g_bsn_n;
