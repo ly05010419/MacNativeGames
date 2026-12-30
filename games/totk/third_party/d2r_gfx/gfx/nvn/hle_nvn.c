@@ -2810,29 +2810,39 @@ static void pin_gone_flush(void) {   /* g_pin_mu not held */
     if (n) mtl_dead_forget(l, n);
     free(l);
 }
-#ifdef GAME_BOTW
+static int pin_has_serial_locked(uint64_t serial) {   /* g_pin_mu held */
+    if (!g_pin_cap) return 0;
+    for (size_t j = pin_slot(serial, g_pin_cap); g_pin_tab[j]; j = (j + 1) & (g_pin_cap - 1))
+        if (g_pin_tab[j]->t.serial == serial) return 1;
+    return 0;
+}
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* botw.md (the black save thumbnail): a recording copy whose serial was finalised is re-keyed to the texture now living at
    its storage (botw_tex_follow, nvn_mtl.m): the copy's fields become the live texture's, and it moves to the live serial's
    slot of the serial table (its address, which the ops hold, stays). 1 = copy was a pin and is re-keyed; 0 = not a pin. */
 int dm_nvn_pin_rekey(const tex_t *copy, const tex_t *live) {
+    uint64_t forget_serial = 0;
     pthread_mutex_lock(&g_pin_mu);
     size_t j = 0; int found = 0;
     if (g_pin_cap) for (j = pin_slot(copy->serial, g_pin_cap); g_pin_tab[j]; j = (j + 1) & (g_pin_cap - 1)) if (&g_pin_tab[j]->t == copy) { found = 1; break; }
     if (found) {
         pin_t *p = g_pin_tab[j];
+        uint64_t old_serial = p->t.serial;
         probe_delete(g_pin_tab, g_pin_cap, j, home_serial);
         p->t = *live;
         for (j = pin_slot(p->t.serial, g_pin_cap); g_pin_tab[j]; j = (j + 1) & (g_pin_cap - 1)) {}
         g_pin_tab[j] = p;
+        if (old_serial && old_serial != live->serial && !pin_has_serial_locked(old_serial))
+            forget_serial = old_serial;
     }
     pthread_mutex_unlock(&g_pin_mu);
+    if (forget_serial) mtl_dead_forget(&forget_serial, 1);
     return found;
 }
 #endif
 int dm_nvn_pin_has_serial(uint64_t serial) {   /* nvn_mtl.m (texture finalize): a recording may still bring this serial to the replay */
     pthread_mutex_lock(&g_pin_mu);
-    int has = 0;
-    if (g_pin_cap) for (size_t j = pin_slot(serial, g_pin_cap); g_pin_tab[j]; j = (j + 1) & (g_pin_cap - 1)) if (g_pin_tab[j]->t.serial == serial) { has = 1; break; }
+    int has = pin_has_serial_locked(serial);
     pthread_mutex_unlock(&g_pin_mu);
     return has;
 }
@@ -2841,24 +2851,33 @@ static size_t pin_decide(uint64_t now, size_t *recent_out) {   /* g_pin_mu held;
     mtl_pin_refs(pin_mark);
     rec_pins_mark_locked();
     size_t recent = 0, nf = 0;
-    static pin_t **gone; static size_t gone_cap;
+    static pin_t **gone; static uint64_t *gone_ser; static size_t gone_cap;
     for (size_t i = 0; i < g_pin_cap; i++) {
         pin_t *p = g_pin_tab[i]; if (!p) continue;
         if (p->last_pin + PIN_SWEEP_SUBMITS > now) { p->alive_sweep = g_pin_sweep_id; recent++; }
         if (g_pin_sweep_id - p->alive_sweep >= 2) {
-            if (nf == gone_cap) { gone_cap = gone_cap ? gone_cap * 2 : 4096; gone = realloc(gone, gone_cap * sizeof *gone); if (!gone) die("texture pin sweep list"); }
+            if (nf == gone_cap) {
+                gone_cap = gone_cap ? gone_cap * 2 : 4096;
+                gone = realloc(gone, gone_cap * sizeof *gone);
+                gone_ser = realloc(gone_ser, gone_cap * sizeof *gone_ser);
+                if (!gone || !gone_ser) die("texture pin sweep list");
+            }
             gone[nf++] = p;
         }
     }
     for (size_t f = 0; f < nf; f++) {   /* out of both tables in place (a rebuild of both took ~2 ms at 46,000 copies), then freed */
         pin_t *p = gone[f]; size_t j;
+        gone_ser[f] = p->t.serial;
         for (j = pin_slot(p->t.serial, g_pin_cap); g_pin_tab[j] != p; j = (j + 1) & (g_pin_cap - 1)) if (!g_pin_tab[j]) die("texture pin table lost an entry");
         probe_delete(g_pin_tab, g_pin_cap, j, home_serial);
         for (j = ptr_slot(p, g_pin_ptrs.cap); g_pin_ptrs.v[j] != p; j = (j + 1) & (g_pin_ptrs.cap - 1)) if (!g_pin_ptrs.v[j]) die("texture pin set lost an entry");
         probe_delete(g_pin_ptrs.v, g_pin_ptrs.cap, j, home_ptr);
-        if (g_pin_gone_n == g_pin_gone_cap) { g_pin_gone_cap = g_pin_gone_cap ? g_pin_gone_cap * 2 : 4096; g_pin_gone = realloc(g_pin_gone, g_pin_gone_cap * sizeof *g_pin_gone); if (!g_pin_gone) die("texture pin sweep list"); }
-        g_pin_gone[g_pin_gone_n++] = p->t.serial;
         g_pin_ptrs.n--; g_pin_n--; free(p);
+    }
+    for (size_t f = 0; f < nf; f++) {   /* only forget a serial once no live pin in g_pin_tab still references it */
+        if (pin_has_serial_locked(gone_ser[f])) continue;
+        if (g_pin_gone_n == g_pin_gone_cap) { g_pin_gone_cap = g_pin_gone_cap ? g_pin_gone_cap * 2 : 4096; g_pin_gone = realloc(g_pin_gone, g_pin_gone_cap * sizeof *g_pin_gone); if (!g_pin_gone) die("texture pin sweep list"); }
+        g_pin_gone[g_pin_gone_n++] = gone_ser[f];
     }
     g_pin_freed += nf; g_pin_sweep_id++; *recent_out = recent;
     return nf;

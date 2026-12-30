@@ -44,6 +44,7 @@ extern int runtime_shadow_res_available(void);
 extern int runtime_shadow_res_locked(void);
 extern int runtime_shadow_res_saved(void);
 extern void runtime_shadow_res_save(int size);
+extern int runtime_game_fps_limit(void);
 
 static unsigned failures;
 #define CHECK(c, ...) do { if (!(c)) { failures++; printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -811,6 +812,17 @@ static void check_phys_tick(void) {
     runtime_frame_step_pin(0);
 }
 
+static _Atomic int g_movie_reader_stop;
+static _Atomic unsigned g_movie_reader_bad;
+static void *movie_fps_reader(void *arg) {
+    (void)arg;
+    while (!atomic_load_explicit(&g_movie_reader_stop, memory_order_acquire)) {
+        int v = runtime_game_fps_limit();
+        if (v != 0 && v != 30) { atomic_fetch_add_explicit(&g_movie_reader_bad, 1, memory_order_relaxed); break; }
+    }
+    return NULL;
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "patch";
     uint8_t *image = mmap(NULL, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -820,6 +832,9 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < sizeof SITES / sizeof *SITES; i++) put(SITES[i].off, SITES[i].word);
     if (!strcmp(mode, "mismatch")) put(strtoul(argv[2], NULL, 16), 0x12345678);
     if (!strcmp(mode, "tail-in-use")) m.base[BLOCK + strtoul(argv[2], NULL, 10)] = 1;
+    if (!strcmp(mode, "movie-fps")) {
+        CHECK(runtime_game_fps_limit() == 0, "movie fps limit before patches: %d", runtime_game_fps_limit());
+    }
     runtime_game_patches(&m);
     unsigned changed = 0;
     for (unsigned i = 0; i < sizeof SITES / sizeof *SITES; i++) if (word_at(SITES[i].off) != SITES[i].word) { changed++; printf("changed main+%#x\n", SITES[i].off); }
@@ -871,6 +886,29 @@ int main(int argc, char **argv) {
         CHECK(runtime_fov_scale() == 1.4 && fbits(fov_through(0.87f)) == fbits(0.87f * 1.4f), "FOV live toggle 1.4x");
         runtime_fov_scale_set(1.0);
         CHECK(runtime_fov_scale() == 1.0 && fbits(fov_through(3.0f)) == fbits(3.0f), "FOV live reset 1x");
+    } else if (!strcmp(mode, "movie-fps")) {
+        enum { MOVIE_WORD = 0x1f51f30 };
+        CHECK(runtime_game_fps_limit() == 0, "movie fps limit with null singleton: %d", runtime_game_fps_limit());
+        put64(MOVIE_WORD, 0x1234567890abcdefULL);
+        int active = runtime_game_fps_limit();
+        /* Concurrent reader check (present thread + background FPS board thread). */
+        pthread_t mthr;
+        if (pthread_create(&mthr, NULL, movie_fps_reader, NULL) == 0) {
+            for (int i = 0; i < 2000; i++) {
+                atomic_store_explicit((_Atomic uint64_t *)(void *)(m.base + MOVIE_WORD),
+                                      (i & 1) ? 0x1234567890abcdefULL : 0ULL, memory_order_relaxed);
+                int v = runtime_game_fps_limit();
+                CHECK(v == 0 || v == 30, "concurrent movie fps limit invalid: %d", v);
+            }
+            atomic_store_explicit(&g_movie_reader_stop, 1, memory_order_release);
+            pthread_join(mthr, NULL);
+            CHECK(atomic_load_explicit(&g_movie_reader_bad, memory_order_relaxed) == 0, "concurrent movie fps reader error");
+        } else {
+            CHECK(0, "pthread_create movie_fps_reader failed");
+        }
+        put64(MOVIE_WORD, 0);
+        int cleared = runtime_game_fps_limit();
+        printf("movie-fps active=%d cleared=%d\n", active, cleared);
     } else if (!strcmp(mode, "5k")) check_canvas(1);
     else printf("%u words changed\n", changed);
     printf("%u failures; %s\n", failures, mode);
