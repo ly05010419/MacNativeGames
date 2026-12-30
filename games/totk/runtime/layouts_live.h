@@ -8,10 +8,12 @@
    +0xb0 the name. A screen's root has no parent and is named RootPane; which layout it is, its panes' names tell.
    romfs-patches-16x10/live.tsv says what changes (scripts/live_layouts.py). A move is added and a scale multiplied, so what the game
    or an animation has done to a pane since stays. Heavy scanning runs off-thread with zero writes; archive and pane
-   targets are re-verified and committed inside a brief paused guest window (using the safe guest pause barrier when
-   linked, preserving any pre-existing user pause, or Mach guest-thread suspension under memory_lock otherwise) through
-   mach_vm_write, aborting cleanly with zero writes if re-verification fails. The boot and title archives' layouts are
-   listed as unchanged; a root that fits nothing listed gets what nearly every layout does, the scale. */
+   targets are re-verified and committed inside a brief paused guest window using the #2156 safe guest pause barrier
+   (which also blocks newly started guest threads in core_take until resume, and preserves any pre-existing user pause)
+   through mach_vm_write. Builds without that pause barrier fail closed with zero writes so no newly started guest
+   thread can race with live layout mutation; any re-verification failure also aborts cleanly with zero writes. The boot
+   and title archives' layouts are listed as unchanged; a root that fits nothing listed gets what nearly every layout
+   does, the scale. */
 #pragma once
 #if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE
 #include "ui_layouts.h"
@@ -20,8 +22,7 @@ extern int runtime_threads_pause(uint64_t timeout_ns) __attribute__((weak_import
 extern void runtime_threads_resume(void) __attribute__((weak_import));
 extern int runtime_threads_is_paused(void) __attribute__((weak_import));
 
-enum { LL_ROOTS = 512, LL_PANES = 6000, LL_NAMES = 192, LL_LINE = 16384, LL_MAX_WRITES = 8192, LL_MAX_THREADS = 512, LL_UNKNOWN_LOG = 32 };
-enum { LL_PAUSE_NONE = 0, LL_PAUSE_THREADS = 1, LL_PAUSE_MACH = 2 };
+enum { LL_ROOTS = 512, LL_PANES = 6000, LL_NAMES = 192, LL_LINE = 16384, LL_MAX_WRITES = 8192, LL_UNKNOWN_LOG = 32 };
 enum { LL_FAIL_NONE = 0, LL_FAIL_ARCHIVE_HEAD, LL_FAIL_ARCHIVE_WORD, LL_FAIL_PANE_VERIFY, LL_FAIL_ARCHIVE_WRITE, LL_FAIL_PANE_WRITE };
 #define LL_PAUSE_TIMEOUT_NS 1500000000ULL
 
@@ -30,7 +31,7 @@ typedef struct { char layout[32], pane[25], field[3]; float own, tall; int n; ch
 typedef struct { uint32_t at; uint8_t own[4], tall[4]; } LWord;
 typedef struct { uint64_t at, parent; char name[25]; } LPane;
 typedef struct { uint64_t field_at, flags_at; float old_val, new_val; uint8_t old_flags, new_flags; } LWrite;
-typedef struct { int mode, we_paused, mem_locked, nports; unsigned ports[LL_MAX_THREADS]; } LLPause;
+typedef struct { int active, we_paused, mem_locked; } LLPause;
 static struct { int nl, ne, nw; LLayout l[160]; LEdit e[96]; LWord w[1024]; uint8_t head[64]; } *ll;
 static double ll_shape;   /* 0: as the start loaded them */
 static pthread_mutex_t ll_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -44,54 +45,34 @@ double runtime_layout_aspect(void) {
 static int ll_write(uint64_t at, const void *from, size_t len) {
     return mach_vm_write(mach_task_self(), at, (vm_offset_t)(uintptr_t)from, (mach_msg_type_number_t)len) == KERN_SUCCESS;
 }
+static int ll_pause_available(void) {
+    return &runtime_threads_pause && &runtime_threads_resume && &runtime_threads_is_paused;
+}
 /* Enter a guest safe-point / paused window for re-verification and commit.
-   Prefers the safe guest pause barrier (#2156) when linked, preserving any pre-existing user pause so a user-paused
-   game is never accidentally resumed. Falls back to locking memory_lock and Mach-suspending all guest threads when the
-   pause barrier is not linked. While paused, callers must perform zero heap allocations, stdio, or host lock calls. */
+   Requires the safe guest pause barrier (#2156), which stops running guest threads at safe points and blocks newly
+   started guest threads in core_take() until runtime_threads_resume(). Preserves any pre-existing user pause so a
+   user-paused game is never accidentally resumed, and fails closed when the barrier is not linked. While paused,
+   callers must perform zero heap allocations, stdio, or host lock calls. */
 static int ll_pause_begin(LLPause *p) {
     memset(p, 0, sizeof *p);
-    if (&runtime_threads_pause && &runtime_threads_resume && &runtime_threads_is_paused) {
-        if (runtime_threads_is_paused()) {
-            pthread_mutex_lock(&memory_lock);
-            if (runtime_threads_is_paused()) {
-                p->mode = LL_PAUSE_THREADS; p->we_paused = 0; p->mem_locked = 1;
-                return 1;
-            }
-            pthread_mutex_unlock(&memory_lock);
-        }
-        if (runtime_threads_pause(LL_PAUSE_TIMEOUT_NS) != 0) return 0;
+    if (!ll_pause_available()) return 0;
+    if (runtime_threads_is_paused()) {
         pthread_mutex_lock(&memory_lock);
-        p->mode = LL_PAUSE_THREADS; p->we_paused = 1; p->mem_locked = 1;
-        return 1;
-    }
-    unsigned ports[LL_MAX_THREADS];
-    int n = runtime_guest_thread_ports(ports, LL_MAX_THREADS);
-    if (n < 0 || n >= LL_MAX_THREADS) return 0;
-    pthread_mutex_lock(&memory_lock);
-    thread_act_t self = mach_thread_self();
-    for (int i = 0; i < n; i++) {
-        if (ports[i] == self) continue;
-        kern_return_t kr = thread_suspend(ports[i]);
-        if (kr == KERN_SUCCESS) p->ports[p->nports++] = ports[i];
-        else if (kr != KERN_TERMINATED && kr != KERN_INVALID_ARGUMENT) {
-            for (int j = p->nports - 1; j >= 0; j--) (void)thread_resume(p->ports[j]);
-            mach_port_deallocate(mach_task_self(), self);
-            pthread_mutex_unlock(&memory_lock);
-            memset(p, 0, sizeof *p);
-            return 0;
+        if (runtime_threads_is_paused()) {
+            p->active = 1; p->we_paused = 0; p->mem_locked = 1;
+            return 1;
         }
+        pthread_mutex_unlock(&memory_lock);
     }
-    mach_port_deallocate(mach_task_self(), self);
-    p->mode = LL_PAUSE_MACH; p->mem_locked = 1;
+    if (runtime_threads_pause(LL_PAUSE_TIMEOUT_NS) != 0) return 0;
+    pthread_mutex_lock(&memory_lock);
+    p->active = 1; p->we_paused = 1; p->mem_locked = 1;
     return 1;
 }
 static void ll_pause_end(LLPause *p) {
-    if (p->mode == LL_PAUSE_THREADS) {
+    if (p->active) {
         if (p->mem_locked) pthread_mutex_unlock(&memory_lock);
         if (p->we_paused) runtime_threads_resume();
-    } else if (p->mode == LL_PAUSE_MACH) {
-        for (int i = p->nports - 1; i >= 0; i--) (void)thread_resume(p->ports[i]);
-        if (p->mem_locked) pthread_mutex_unlock(&memory_lock);
     }
     memset(p, 0, sizeof *p);
 }
@@ -211,6 +192,7 @@ int runtime_layouts_live(double shape, const char *path) {
     pthread_mutex_lock(&one); int done = 0; const double was = runtime_layout_aspect(), t0 = scan_now();
     const int tall = fabs(shape - UI_LAYOUT_TALL) < 0.01, now = fabs(was - UI_LAYOUT_TALL) < 0.01;
     if (tall == now) { done = 1; goto out; }
+    if (!ll_pause_available()) { fprintf(stderr, "[layouts] safe guest pause barrier unavailable: not changed\n"); goto out; }
     if (!ll_load(path)) goto out;
 
     /* Phase 1: off-thread scanning with zero guest writes. */

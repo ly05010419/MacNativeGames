@@ -42,32 +42,13 @@ static int scan_read(uint64_t at, void *to, uint64_t len) {
     mach_vm_size_t got = 0;
     return mach_vm_read_overwrite(mach_task_self(), at, len, (mach_vm_address_t)(uintptr_t)to, &got) == KERN_SUCCESS && got == len;
 }
+static _Atomic int g_scan_ranges_calls = 0;
 static void scan_ranges(void (*each)(uint64_t start, uint64_t end)) {
+    atomic_fetch_add(&g_scan_ranges_calls, 1);
     if (g_region && g_region_len) each((uintptr_t)g_region, (uintptr_t)g_region + g_region_len);
 }
 
-#ifdef PROBE_MACH_FALLBACK
-static _Atomic unsigned g_worker_port = 0;
-static _Atomic int g_worker_stop = 0;
-static _Atomic uint64_t g_worker_ticks = 0;
-static void *dummy_guest(void *arg) {
-    (void)arg;
-    atomic_store(&g_worker_port, (unsigned)mach_thread_self());
-    while (!atomic_load(&g_worker_stop)) {
-        atomic_fetch_add(&g_worker_ticks, 1);
-        usleep(1000);
-    }
-    return NULL;
-}
-int runtime_guest_thread_ports(unsigned *out, int max) {
-    unsigned p = atomic_load(&g_worker_port);
-    if (!p || max < 1) return 0;
-    out[0] = p;
-    return 1;
-}
-#else
-int runtime_guest_thread_ports(unsigned *out, int max) { (void)out; (void)max; return 0; }
-
+#ifndef PROBE_NO_PAUSE_BARRIER
 static _Atomic int g_paused = 0;
 static int g_pause_calls = 0;
 static int g_resume_calls = 0;
@@ -78,7 +59,7 @@ static void (*g_on_pause)(void) = NULL;
 #define TOTK_GAME_V143 1
 #include "layouts_live.h"
 
-#ifndef PROBE_MACH_FALLBACK
+#ifndef PROBE_NO_PAUSE_BARRIER
 int runtime_threads_is_paused(void) { return atomic_load(&g_paused); }
 int runtime_threads_pause(uint64_t timeout_ns) {
     (void)timeout_ns;
@@ -181,7 +162,6 @@ static void write_tsv(const char *path) {
     fclose(f);
 }
 
-#ifndef PROBE_MACH_FALLBACK
 static void assert_still_own(void) {
     assert(memcmp(g_region + OFF_WORD0, g_w0_own, 4) == 0);
     assert(memcmp(g_region + OFF_WORD1, g_w1_own, 4) == 0);
@@ -192,6 +172,7 @@ static void assert_still_own(void) {
     assert(fabsf(read_f32(g_region, OFF_CHILD1 + 0x34) - 10.0f) < 1e-4f);
     assert(g_region[OFF_CHILD1 + 0x58] == 0x04);
 }
+#ifndef PROBE_NO_PAUSE_BARRIER
 static void on_pause_verify_zero_writes(void) { assert_still_own(); }
 static void on_pause_corrupt_header(void) { assert_still_own(); g_region[OFF_ARCHIVE + 7] ^= 0xff; }
 static void on_pause_corrupt_word1(void) { assert_still_own(); g_region[OFF_WORD1] ^= 0xff; }
@@ -213,30 +194,27 @@ int main(int argc, char **argv) {
     g_region = mmap(NULL, g_region_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     assert(g_region != MAP_FAILED);
 
-#ifdef PROBE_MACH_FALLBACK
-    /* Verify fallback when #2156 pause barrier is not linked: Mach thread_suspend + memory_lock. */
-    assert(runtime_threads_pause == NULL);
-    pthread_t th;
-    assert(pthread_create(&th, NULL, dummy_guest, NULL) == 0);
-    while (!atomic_load(&g_worker_port)) usleep(500);
+#ifdef PROBE_NO_PAUSE_BARRIER
+    /* Without the #2156 safe guest pause barrier (which also blocks newly started guest threads in core_take),
+       layouts_live.h MUST fail closed with zero guest scans and zero writes instead of attempting unsynchronized
+       Mach suspension where newly started threads could escape suspension. */
+    assert(&runtime_threads_pause == NULL);
+    assert(!ll_pause_available());
+    LLPause p;
+    assert(ll_pause_begin(&p) == 0);
     reset_guest(0);
-    assert(runtime_layouts_live(UI_LAYOUT_TALL, tsv) == 1);
-    assert(fabs(runtime_layout_aspect() - UI_LAYOUT_TALL) < 1e-6);
-    assert(memcmp(g_region + OFF_WORD0, g_w0_tall, 4) == 0);
-    assert(memcmp(g_region + OFF_WORD1, g_w1_tall, 4) == 0);
-    assert(fabsf(read_f32(g_region, OFF_ROOT1 + 0x4c) - 0.9f) < 1e-5f);
-    assert((g_region[OFF_ROOT1 + 0x58] & 0x10) != 0);
+    atomic_store(&g_scan_ranges_calls, 0);
+    assert(runtime_layouts_live(UI_LAYOUT_TALL, tsv) == 0);
+    assert(atomic_load(&g_scan_ranges_calls) == 0);
+    assert(fabs(runtime_layout_aspect() - 16.0 / 9.0) < 1e-6);
+    assert_still_own();
+    assert(memcmp(g_region + OFF_WORD0, g_w0_tall, 4) != 0);
+    assert(memcmp(g_region + OFF_WORD1, g_w1_tall, 4) != 0);
+    /* No-op request for the already-active layout still succeeds cleanly without touching guest memory. */
     assert(runtime_layouts_live(16.0 / 9.0, tsv) == 1);
-    assert(memcmp(g_region + OFF_WORD0, g_w0_own, 4) == 0);
-    assert(memcmp(g_region + OFF_WORD1, g_w1_own, 4) == 0);
-    assert(fabsf(read_f32(g_region, OFF_ROOT1 + 0x4c) - 1.0f) < 1e-5f);
-    /* Verify guest thread was cleanly resumed and still advances. */
-    uint64_t t0 = atomic_load(&g_worker_ticks);
-    for (int i = 0; i < 100 && atomic_load(&g_worker_ticks) == t0; i++) usleep(1000);
-    assert(atomic_load(&g_worker_ticks) > t0);
-    atomic_store(&g_worker_stop, 1);
-    pthread_join(th, NULL);
-    puts("mach fallback ok");
+    assert(atomic_load(&g_scan_ranges_calls) == 0);
+    assert_still_own();
+    puts("no pause barrier fail-closed ok");
 #else
     /* 1. Happy path: heavy scan runs before pause (zero writes before pause), commit inside pause, resume on exit. */
     reset_guest(0);
@@ -631,17 +609,17 @@ class LiveLayoutsSafetyAndCoalescing(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn('layouts live safe-point ok', run.stdout)
 
-            exe_mach = Path(tmp) / 'probe_mach'
-            build_mach = subprocess.run(
+            exe_fail_closed = Path(tmp) / 'probe_fail_closed'
+            build_fail_closed = subprocess.run(
                 [compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                  '-fsanitize=undefined', '-fno-sanitize-recover=all',
-                 '-DPROBE_MACH_FALLBACK=1', '-Wl,-undefined,dynamic_lookup',
-                 '-I', str(runtime_dir), str(src), '-o', str(exe_mach)],
+                 '-DPROBE_NO_PAUSE_BARRIER=1', '-Wl,-undefined,dynamic_lookup',
+                 '-I', str(runtime_dir), str(src), '-o', str(exe_fail_closed)],
                 capture_output=True, text=True, timeout=60)
-            self.assertEqual(build_mach.returncode, 0, build_mach.stdout + build_mach.stderr)
-            run_mach = subprocess.run([str(exe_mach), str(tsv)], capture_output=True, text=True, timeout=30)
-            self.assertEqual(run_mach.returncode, 0, run_mach.stdout + run_mach.stderr)
-            self.assertIn('mach fallback ok', run_mach.stdout)
+            self.assertEqual(build_fail_closed.returncode, 0, build_fail_closed.stdout + build_fail_closed.stderr)
+            run_fail_closed = subprocess.run([str(exe_fail_closed), str(tsv)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run_fail_closed.returncode, 0, run_fail_closed.stdout + run_fail_closed.stderr)
+            self.assertIn('no pause barrier fail-closed ok', run_fail_closed.stdout)
 
     def test_rapid_aspect_toggle_coalescing(self):
         compiler = shutil.which('clang')
