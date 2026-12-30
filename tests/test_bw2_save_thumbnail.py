@@ -52,6 +52,9 @@ NVNcommandHandle test_hle_record_rt_and_t2b(NVNcommandBuffer *cb, void *ctl, siz
                                             NVNmemoryPool *cmd_pool, size_t cmd_sz,
                                             const NVNtexture *tex, NVNbufferAddress dst_addr,
                                             int w, int h, const tex_t **pinned_out) {
+    /* A save is taken long after the first submission. A copy made before it and never used stays when its control
+       memory is added again (made_at == 0, release_bucket_range_locked in hle_nvn.c, PR #2725), so the pin would never go. */
+    if (!g_submits) g_submits = 1;
     h_nvnCommandBufferInitialize(cb, NULL);
     h_nvnCommandBufferAddControlMemory(cb, ctl, ctl_sz);
     h_nvnCommandBufferAddCommandMemory(cb, cmd_pool, 0, cmd_sz);
@@ -81,7 +84,7 @@ void test_hle_retire_recording(NVNcommandBuffer *cb, void *ctl, size_t ctl_sz) {
     h_nvnCommandBufferAddControlMemory(cb, ctl, ctl_sz);
     h_nvnCommandBufferFinalize(cb);
 }
-const tex_t *test_hle_pin_direct(const NVNtexture *t) { return tex_pin(t); }
+const tex_t *test_hle_pin_direct(const NVNtexture *t) { return tex_pin(NULL, t); }
 """
 
 PROBE_M = r"""
