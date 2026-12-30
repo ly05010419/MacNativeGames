@@ -49,9 +49,14 @@ int main(void) {
 #elif defined(GAME_TOTK2) || defined(GAME_BOTW2)
     /* Tears of the Kingdom NS2 fills its camera block after the submit and then signals the event its frame waits on:
        without queue ordering the camera went back in 30.5 % of the frames while walking (2026-12-11).
-       Breath of the Wild NS2 (GAME_BOTW2) runs async queue-order replay off the main thread with parked=0 (-23.6% p99 at 1440p, -32.8% p99 at 4K). */
+       Breath of the Wild NS2 replays on the thread that flushes / signals: the queue-order thread is off by default there
+       (2026-12-30, the user's decision; OOT_QO_ASYNC=1 turns it on). */
     expect("guest queue ordering on by default for NS2 Zelda", QO_DEFAULT, 1);
-    expect("queued replay on the queue-order thread by default for NS2 Zelda", QO_ASYNC_DEFAULT, 1);
+#ifdef GAME_BOTW2
+    expect("queued replay on the guest thread by default for Breath of the Wild NS2", QO_ASYNC_DEFAULT, 0);
+#else
+    expect("queued replay on the queue-order thread by default for Tears of the Kingdom NS2", QO_ASYNC_DEFAULT, 1);
+#endif
 #else
     expect("guest queue ordering off by default outside Ocarina of Time and NS2 Zelda", QO_DEFAULT, 0);
     expect("queued replay on the guest thread by default", QO_ASYNC_DEFAULT, 0);

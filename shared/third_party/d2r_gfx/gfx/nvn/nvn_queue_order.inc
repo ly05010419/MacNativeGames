@@ -102,8 +102,9 @@ static pthread_cond_t g_qo_kick_cv = PTHREAD_COND_INITIALIZER; static int g_qo_k
    ran inside nvnEventSignal on the game thread, 124.5 fps against 145.6 before; on this thread 138.1 fps (frames over
    the sum of their frame times; the same walk, same save, frame rate not capped). Its frame: submit, the CPU signals
    1.4-2.3 ms later, the rest replays in about 4 ms while the game thread goes on with the next frame, as the GPU does on
-   the console. */
-#if defined(GAME_TOTK2) || defined(GAME_BOTW2)
+   the console. Breath of the Wild NS2 had it on from PR #2704 until 2026-12-30: off again, the user's decision (PR #2725
+   reports starts that stop at "is not a live recording" with it; no player had it yet). OOT_QO_ASYNC=1 turns it on. */
+#ifdef GAME_TOTK2
 #define QO_ASYNC_DEFAULT 1
 #else
 #define QO_ASYNC_DEFAULT 0
