@@ -210,6 +210,10 @@ static void extend_inactivity_more(unsigned char on) { inactivity = (on & 1) * 2
 static int inactivity_mode(void) { return inactivity; }
 static unsigned char inactivity_is_extended(void) { return inactivity != 0; }
 
+/* A guest's Joy-Con 2 mouse (Super Mario Bros. Wonder NS2 imports these): no guest, so no handle and no state. */
+static uint32_t guest_mouse_states(int *count) { if (count) *count = 0; return 0; }
+static uint32_t guest_mouse_types(uint32_t *types) { if (types) *types = 0; return 0; }
+
 static const struct { const char *name; void *answer; } answers[] = {
     {"_ZN2nn6applet13CreateStorageEPNS0_13StorageHandleEm", create_storage},
     {"_ZN2nn6applet18CreateLargeStorageEPNS0_13StorageHandleEPvmb", create_large_storage},
@@ -266,6 +270,17 @@ static const struct { const char *name; void *answer; } answers[] = {
     {"_ZN2nn6applet12CloseChannelENS0_13ChannelHandleE", close_page},
 
     {"_ZN2nn10streamplay21GetRequiredMemorySizeENS0_14StreamPlayTypeENS0_13StreamingModeEi", share_memory},
+    {"_ZN2nn10streamplay20GetGuestNmouseStatesEPiPNS0_16GuestNmouseStateEiRKNS0_17GuestNmouseHandleE", guest_mouse_states},
+    {"_ZN2nn10streamplay21GetGuestNmouseTypeSetEPNS_4util10BitFlagSetILi32ENS0_15GuestNmouseTypeEEERKNS0_17GuestNmouseHandleE", guest_mouse_types},
+    {"_ZN2nn10streamplay21GetGuestNmouseHandlesEPNS0_17GuestNmouseHandleEiRKNS0_10GuestPadIdE", nothing},
+    {"_ZN2nn10streamplay20GuestVibrationTargetC1Ev", nothing},
+    {"_ZN2nn10streamplay20GuestVibrationTarget29SetGuestVibrationDeviceHandleERKNS0_26GuestVibrationDeviceHandleE", nothing},
+    {"_ZN2nn10streamplay20GuestVibrationTarget31UnsetGuestVibrationDeviceHandleEv", nothing},
+    {"_ZN2nn10streamplay23SendGuestVibrationValueERKNS0_26GuestVibrationDeviceHandleERKNS_3hid14VibrationValueE", nothing},
+    {"_ZN2nn10streamplay27SetGuestNmousePointerRangesEii", nothing},
+    {"_ZN2nn10streamplay31SetGuestMergedNmouseSourceTypesENS_4util10BitFlagSetILi32ENS0_15GuestNmouseTypeEEE", nothing},
+    {"_ZN2nn10streamplay37SetGuestNmouseButtonConfigJoyLeftJcmsERKNS_3hid29NmouseButtonConfigJoyLeftJcmsE", nothing},
+    {"_ZN2nn10streamplay38SetGuestNmouseButtonConfigJoyRightJcmsERKNS_3hid30NmouseButtonConfigJoyRightJcmsE", nothing},
     {"_ZN2nn10streamplay10InitializeENS0_14StreamPlayTypeENS0_13StreamingModeEPvm", nothing}, {"_ZN2nn10streamplay8FinalizeEv", nothing},
     {"_ZN2nn10streamplay31OpenSessionWithMatchmakeSupportEPNS0_11SessionInfoERKNS0_15MatchmakeConfigE", share},
     {"_ZN2nn10streamplay12CloseSessionEv", nothing}, {"_ZN2nn10streamplay14StartStreamingEv", nothing},
