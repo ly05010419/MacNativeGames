@@ -8,6 +8,7 @@
 // Timing and layout as ChiefSZ13/nxnative ee9b7765 (MIT) and games/oot/tools/totk_xlate/TensorMsl.cs, which accumulate in
 // half instead; the call keeps spirv-cross's qualifier (inline: 241 calls compile in 0.6 s).
 using System;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 static class TensorMsl
@@ -81,8 +82,66 @@ static class TensorMsl
     static readonly string[] Keys = { "L", "B", "A0", "A1", "A2", "A3", "B0", "B1", "C0", "C1", "D1", "S" };
     static readonly int[] Longest = { 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 1, 11 };   // so B is not taken out of B0 and B1
 
+    // A shader whose matrix parts stay in registers (patch 0025, WarpMatrixRegisters) calls this helper instead, with B by rows. A lane of a
+    // Metal SIMD-group holds two neighbours of an 8x8 SIMD-group matrix, as a warp's lane does: lane l those of row (l >> 1 & 3) + (l >> 2 & 4),
+    // from column 2 (l & 1) + 4 (l >> 3 & 1) on (the layout MLX's steel/gemm/mma.h relies on, get_coord), the warp's lane n those of row n >> 2,
+    // from column 2 (n & 3) on. So the kernel's lane and thread numbers become the warp's, the lane of each shuffle goes back, and every word is a
+    // matrix part as it stands. No memory, no barrier, no shuffle, the same results bit for bit: the movie upscaler above with the whole of
+    // patch 0025, 71 -> 23 ms of GPU time a frame on an M1 Pro (#2573).
+    const string Fragments = "dmsh_hmma16816_f16_fragments";
+
+    const string FragmentsBody = """
+{
+    simdgroup_half8x8 a00 = dmsh_part(A0), a10 = dmsh_part(A1), a01 = dmsh_part(A2), a11 = dmsh_part(A3), b0 = dmsh_part(B0), b1 = dmsh_part(B1);
+    simdgroup_float8x8 d0 = dmsh_sum(C0), d1 = dmsh_sum(C1);
+    simdgroup_multiply_accumulate(d0, a00, b0, d0); simdgroup_multiply_accumulate(d0, a01, b1, d0);
+    simdgroup_multiply_accumulate(d1, a10, b0, d1); simdgroup_multiply_accumulate(d1, a11, b1, d1);
+    D1 = dmsh_word(d1);
+    return dmsh_word(d0);
+}
+""";
+
+    const string FragmentsTools = """
+
+inline uint dmsh_lane_in(uint l) { return (l & ~14u) | ((l & 6u) << 1) | ((l & 8u) >> 2); }   // Metal's lane -> the warp's
+inline ushort dmsh_lane_out(uint n) { return ushort((n & ~14u) | ((n & 12u) >> 1) | ((n & 2u) << 2)); }   // and back
+inline simdgroup_half8x8 dmsh_part(int w) { simdgroup_half8x8 m; half2 v = as_type<half2>(w); m.thread_elements()[0] = v.x; m.thread_elements()[1] = v.y; return m; }
+inline simdgroup_float8x8 dmsh_sum(int w) { simdgroup_float8x8 m; float2 v = float2(as_type<half2>(w)); m.thread_elements()[0] = v.x; m.thread_elements()[1] = v.y; return m; }
+inline int dmsh_word(simdgroup_float8x8 m) { return as_type<int>(half2(m.thread_elements()[0], m.thread_elements()[1])); }
+
+""";
+
+    static readonly Regex FragmentsHead = new(@"\nint " + Fragments + @"\(thread const int& \w+, " + string.Concat(
+        new[] { "A0", "A1", "A2", "A3", "B0", "B1", "C0", "C1" }.Select(k => @"thread const int& (?<" + k + @">\w+), ")) + @"thread int& (?<D1>\w+)\)\n\{\n");
+
+    static string InRegisters(string src)
+    {
+        Match m = FragmentsHead.Match(src);
+        if (!m.Success) throw new Exception(Fragments + ": its parameters are not TensorPass's (lane, A0..A3, B0, B1, C0, C1, D1 out)");
+        int open = m.Index + m.Length - 2, end = src.IndexOf("\n}\n", open, StringComparison.Ordinal);
+        if (end < 0) throw new Exception(Fragments + ": body not closed");
+        src = src[..open] + Regex.Replace(FragmentsBody, @"\b[A-D][0-3]\b", k => m.Groups[k.Value].Value) + src[(end + 2)..];
+
+        Edit(@"(\bsimd_shuffle\([^;\n]*, )lane\)", "$1dmsh_lane_out(lane))");   // spirv-cross's spvSubgroupShuffle, of every type
+        Edit(@"(\nkernel void main0\([^\n]*\buint gl_SubgroupInvocationID \[\[[^\n]*\)\n\{\n)", "$1    gl_SubgroupInvocationID = dmsh_lane_in(gl_SubgroupInvocationID);\n");
+        if (src.Contains("gl_LocalInvocationID", StringComparison.Ordinal))   // a warp is 32 neighbours in x, its lane the number's low 5 bits
+            Edit(@"(\nkernel void main0\([^\n]*\buint3 gl_LocalInvocationID \[\[[^\n]*\)\n\{\n)", "$1    gl_LocalInvocationID.x = dmsh_lane_in(gl_LocalInvocationID.x);\n");
+        if (src.Contains("dmsh_hold", StringComparison.Ordinal))   // the B words held over a loop: volatile, or the compiler takes them back into registers and spills
+            Edit(@"\bspvUnsafeArray<uint, (\d+)> dmsh_hold;", "volatile uint dmsh_hold[$1];");
+        Edit(@"\nusing namespace metal;\n", "$0" + FragmentsTools);
+        return src;
+
+        void Edit(string pattern, string with)
+        {
+            string edited = Regex.Replace(src, pattern, with);
+            if (edited == src) throw new Exception(Fragments + ": nothing in the shader matches " + pattern);
+            src = edited;
+        }
+    }
+
     public static string Rewrite(string src)
     {
+        if (src.Contains("\nint " + Fragments + "(", StringComparison.Ordinal)) return InRegisters(src);
         if (!src.Contains("\nint " + Name + "(", StringComparison.Ordinal)) return src;
         Match m = Head.Match(src);
         if (!m.Success) throw new Exception(Name + ": its parameters are not TensorPass's (lane, block, A0..A3, B0, B1, C0, C1, D1 out, scratch)");

@@ -11,6 +11,9 @@ makes no other game's players translate theirs again (2026-12-11).
 - Patches beyond `games/totk`'s: `0017` (a pixel shader's depth register after a partly written colour target: R(4 x
   targets + 1)), `0018` (Ampere 64-bit float arithmetic: F2F with a double side, DADD, DMUL, DFMA, lowered to single
   precision for Metal), `0019` (a diagnostic, off by default), `0020` (instruction 0x80d, the compiler's guard band cull
-  in 2,447 of this game's 8,939 vertex shaders: no vertex leaves early) and `0021` (64-bit integer conversions, the carries
-  of IMAD and more deferred register writes: 5 compute shaders of its movie upscaler).
-  `TensorMsl.cs` halves the matrix scratch of a shader over Metal's 32,768 bytes of threadgroup memory (one here).
+  in 2,447 of this game's 8,939 vertex shaders: no vertex leaves early), `0021` (64-bit integer conversions, the carries
+  of IMAD and more deferred register writes: 5 compute shaders of its movie upscaler), `0024` (barriers around the
+  matrix loads of shared memory: the cutscene upscaler on an M1 or M2) and `0025` (the parts of its matrices stay in
+  registers: that upscaler without shared-memory scratch).
+  `TensorMsl.cs` keeps register-resident matrix parts in SIMD-group registers (`InRegisters`) and halves the fallback
+  matrix scratch of a shader over Metal's 32,768 bytes of threadgroup memory.

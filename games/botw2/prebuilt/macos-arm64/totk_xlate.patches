@@ -2,6 +2,10 @@
 # games/totk/tools/totk_xlate/patches per line). This game's own translator (build_app.py NS2 own_translator, 2026-12-16):
 # games/totk2's patches, and 0020: the compiler's guard band cull (instruction 0x80d), in 2,447 of its vertex shaders; and 0021: 64-bit
 # integer conversions and room for more deferred register writes, in 5 compute shaders of its movie upscaler.
+# 0024 (2026-12-30, ported from #2622 / #2573): the matrix loads of that network read shared memory other threads store,
+# in order only behind a barrier on an M1 or M2, where the pre-rendered cutscenes were rows of broken pixels.
+# 0025 (2026-12-30, ported from #2622 / #2573): the parts of that network's matrices stay in registers, in the lane order
+# of Metal's SIMD-group matrices (with TensorMsl.cs InRegisters), cutting movie upscaler GPU time without shared scratch.
 0001-keep-call-arguments-in-variables.patch
 0002-keep-live-call-sources-when-removing-dead-node.patch
 0003-keep-side-effect-assignments-in-the-ast-optimizer.patch
@@ -23,3 +27,5 @@
 0019-optional-unconsumed-raw-write-log.patch
 0020-ampere-guard-band-cull.patch
 0021-ampere-movie-upscaler-networks.patch
+0024-ampere-shared-matrix-load-waits-for-the-warps-stores.patch
+0025-ampere-matrix-parts-stay-in-registers.patch

@@ -1,0 +1,226 @@
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereTensor.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereTensor.cs
+@@ -261,6 +261,9 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             int id = context.ResourceManager.SharedMemoryId;
+             Operand[] results = new Operand[count];
+ 
++            // the other lanes stored these rows (STS), and a later STS may write them again: WarpMatrixLoadOrder places the barriers this needs on Metal
++            context.Add(new Operation(Instruction.SubgroupBarrier, WarpMatrixLoadOrder.BeforeReads, (Operand)null));
++
+             for (int m = 0; m < count; m++)
+             {
+                 if (mode == 0)
+@@ -286,6 +289,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                 }
+             }
+ 
++            context.Add(new Operation(Instruction.SubgroupBarrier, WarpMatrixLoadOrder.AfterReads, (Operand)null));
++
+             for (int m = 0; m < count && x.Rd + m < RegisterConsts.RegisterZeroIndex; m++)
+             {
+                 context.Copy(Register(x.Rd + m, RegisterType.Gpr), results[m]);
+--- a/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
+@@ -265,6 +265,8 @@ namespace Ryujinx.Graphics.Shader.Translation
+             {
+                 cfgs[i] = ControlFlowGraph.Create(functions[i].Code);
+ 
++                WarpMatrixLoadOrder.RunPass(cfgs[i], Definitions, mainFunction: i == 0);
++
+                 if (i != 0)
+                 {
+                     frus[i] = RegisterUsage.RunPass(cfgs[i]);
+--- /dev/null
++++ b/src/Ryujinx.Graphics.Shader/Translation/WarpMatrixLoadOrder.cs
+@@ -0,0 +1,191 @@
++using Ryujinx.Graphics.Shader.IntermediateRepresentation;
++using System.Collections.Generic;
++
++namespace Ryujinx.Graphics.Shader.Translation
++{
++    // Ampere LDSM (InstEmitAmpereTensor.ALdsm) reads rows of shared memory that the other lanes of its warp stored (STS) just before, and the next STS often writes
++    // the same words again. An NVIDIA warp does its shared memory accesses in order; Metal orders the threadgroup memory accesses of different threads only at a
++    // barrier, and an Apple M1 or M2 GPU then reads words before their store or after the next one: Tears of the Kingdom (Switch 2 Edition)'s movie upscaler
++    // draws its pre-rendered cutscenes as coloured rows of broken pixels (#2573). ALdsm marks the reads of each LDSM with SubgroupBarrier (index BeforeReads,
++    // AfterReads); here a mark becomes a barrier where a store can reach it (BeforeReads) or follow it (AfterReads) with no other barrier between, loop back edges
++    // included, and is dropped elsewhere.
++    // A SIMD-group barrier is not enough on these GPUs (the upscaler's results then still change from run to run), so the barrier is the thread group's wherever every
++    // thread of the group arrives: a group of one warp, whose LDSM the whole warp executes; a block with the guest's own BAR; the straight code every thread runs
++    // once from the entry of the main function. Elsewhere it stays the SIMD-group's. A pipeline whose maxTotalThreadsPerThreadgroup is set to 32 loses the order again.
++    static class WarpMatrixLoadOrder
++    {
++        public const int BeforeReads = 1;
++        public const int AfterReads = 2;
++
++        public static void RunPass(ControlFlowGraph cfg, ShaderDefinitions definitions, bool mainFunction)
++        {
++            BasicBlock[] blocks = cfg.Blocks;
++
++            if (!HasMark(blocks))
++            {
++                return;
++            }
++
++            bool[] storeAtEntry = new bool[blocks.Length];   // a shared memory store reaches the start of the block without a barrier
++            bool[] storeAtExit = new bool[blocks.Length];    // a shared memory store follows the end of the block without a barrier
++
++            for (bool changed = true; changed;)
++            {
++                changed = false;
++
++                foreach (BasicBlock block in blocks)
++                {
++                    bool entry = block.Index == 0 && !mainFunction;   // a caller may have stored
++
++                    foreach (BasicBlock predecessor in block.Predecessors)
++                    {
++                        entry |= Through(predecessor.Operations.First, storeAtEntry[predecessor.Index], forward: true);
++                    }
++
++                    bool exit = !mainFunction && block.Next == null && block.Branch == null;   // a caller may store
++
++                    if (block.Next != null)
++                    {
++                        exit |= Through(block.Next.Operations.Last, storeAtExit[block.Next.Index], forward: false);
++                    }
++
++                    if (block.Branch != null)
++                    {
++                        exit |= Through(block.Branch.Operations.Last, storeAtExit[block.Branch.Index], forward: false);
++                    }
++
++                    changed |= entry != storeAtEntry[block.Index] || exit != storeAtExit[block.Index];
++                    storeAtEntry[block.Index] = entry;
++                    storeAtExit[block.Index] = exit;
++                }
++            }
++
++            HashSet<BasicBlock> once = mainFunction ? StraightStart(blocks) : [];
++            bool oneWarp = definitions.ComputeLocalSizeX * definitions.ComputeLocalSizeY * definitions.ComputeLocalSizeZ <= 32;
++
++            foreach (BasicBlock block in blocks)
++            {
++                bool workgroup = oneWarp || once.Contains(block) || HasBarrier(block);
++                Dictionary<LinkedListNode<INode>, bool> needed = [];
++
++                bool store = storeAtEntry[block.Index];
++
++                for (LinkedListNode<INode> node = block.Operations.First; node != null; node = node.Next)
++                {
++                    if (Mark(node) == BeforeReads)
++                    {
++                        needed[node] = store;
++                    }
++
++                    store = Step(node, store);
++                }
++
++                store = storeAtExit[block.Index];
++
++                for (LinkedListNode<INode> node = block.Operations.Last; node != null; node = node.Previous)
++                {
++                    if (Mark(node) == AfterReads)
++                    {
++                        needed[node] = store;
++                    }
++
++                    store = Step(node, store);
++                }
++
++                foreach ((LinkedListNode<INode> node, bool barrier) in needed)
++                {
++                    if (barrier)
++                    {
++                        block.Operations.AddBefore(node, new Operation(workgroup ? Instruction.Barrier : Instruction.SubgroupBarrier, (Operand)null));
++                    }
++
++                    block.Operations.Remove(node);
++                }
++            }
++        }
++
++        // Whether a store is pending after the operations from first on (forward: to the end of the block, else to its start), from the state before them
++        private static bool Through(LinkedListNode<INode> first, bool store, bool forward)
++        {
++            for (LinkedListNode<INode> node = first; node != null; node = forward ? node.Next : node.Previous)
++            {
++                store = Step(node, store);
++            }
++
++            return store;
++        }
++
++        private static bool Step(LinkedListNode<INode> node, bool store)
++        {
++            if (node.Value is not Operation operation)
++            {
++                return store;
++            }
++
++            if (operation.Inst == Instruction.Barrier || Mark(node) != 0)
++            {
++                return false;
++            }
++
++            return store || IsStore(operation);
++        }
++
++        private static bool IsStore(Operation operation)
++        {
++            return operation.Inst == Instruction.Call ||   // the called function may store
++                (operation.Inst != Instruction.Load &&
++                 operation.StorageKind is StorageKind.SharedMemory or StorageKind.SharedMemory8 or StorageKind.SharedMemory16);
++        }
++
++        private static int Mark(LinkedListNode<INode> node)
++        {
++            return node.Value is Operation operation && operation.Inst == Instruction.SubgroupBarrier ? operation.Index : 0;
++        }
++
++        private static bool HasMark(BasicBlock[] blocks)
++        {
++            foreach (BasicBlock block in blocks)
++            {
++                for (LinkedListNode<INode> node = block.Operations.First; node != null; node = node.Next)
++                {
++                    if (Mark(node) != 0)
++                    {
++                        return true;
++                    }
++                }
++            }
++
++            return false;
++        }
++
++        private static bool HasBarrier(BasicBlock block)
++        {
++            foreach (INode node in block.Operations)
++            {
++                if (node is Operation operation && operation.Inst == Instruction.Barrier)
++                {
++                    return true;
++                }
++            }
++
++            return false;
++        }
++
++        // The blocks every thread runs exactly once: from the entry, while there is one way on and one way in
++        private static HashSet<BasicBlock> StraightStart(BasicBlock[] blocks)
++        {
++            HashSet<BasicBlock> once = [];
++
++            for (BasicBlock block = blocks[0].Predecessors.Count == 0 ? blocks[0] : null; block != null;)
++            {
++                once.Add(block);
++
++                BasicBlock next = block.Branch == null ? block.Next : block.Next == null ? block.Branch : null;
++
++                block = next != null && next.Predecessors.Count == 1 ? next : null;
++            }
++
++            return once;
++        }
++    }
++}
