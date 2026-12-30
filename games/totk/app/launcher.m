@@ -25,6 +25,7 @@
 #include "../runtime/game_version.h"
 #include "../runtime/controller_map.h"
 #include "../runtime/runtime.h"
+#include "../runtime/ui_layouts.h"   /* the 16:10 layouts */
 #include "../runtime/autoload.h"   /* runtime_autoload_marker: back into the save after 重启游戏 */
 #include "../third_party/d2r_gfx/gfx/nvn/include/totk_ui_lang.h"
 #include "../third_party/d2r_gfx/gfx/nvn/totk_shader_contrib.h"
@@ -472,6 +473,26 @@ int runtime_app_launch(int argc, char **argv, char ***boot) {
             dup2(fileno(lf), STDERR_FILENO);
             fclose(lf);
         }
+#ifdef TOTK_GAME_V143
+        /* The UI layouts of the saved aspect ratio (runtime/ui_layouts.h); a start that names its own ratio, squeeze or
+           patches keeps them. With the resolution following the window the shape can change at any time: the game's own.
+           `open` hands the environment on, so a restart from the settings panel arrives with the last start's choice:
+           TOTK_LAYOUT_AUTO marks it as this code's, to be made again. */
+        if (getenv("TOTK_LAYOUT_AUTO")) { unsetenv("TOTK_LAYOUT_AUTO"); unsetenv("TOTK_LAYOUT_ASPECT"); unsetenv("TOTK_ROMFS_PATCHES"); }
+        if (!getenv("TOTK_ASPECT") && !getenv("TOTK_UI_SQUEEZE") && !getenv("TOTK_ROMFS_PATCHES") && !getenv("TOTK_LAYOUT_ASPECT")) {
+            NSString *kept = controls.stringByDeletingLastPathComponent;   /* the settings files lie beside controls.txt */
+            NSString *(^word)(NSString *) = ^NSString *(NSString *name) {
+                return [NSString stringWithContentsOfFile:[kept stringByAppendingPathComponent:name] encoding:NSUTF8StringEncoding error:nil] ?: @""; };
+            NSString *tall = @"extracted/" TOTK_GAME_DIR "/" UI_LAYOUT_TALL_FOLDER;   /* from the game folder, the current one */
+            if (ui_layout_for(word(@"graphics-aspect.txt").doubleValue) == UI_LAYOUT_TALL && ![word(@"graphics-window-res.txt") hasPrefix:@"on"] && !ui_layout_modded(getenv("TOTK_ROMFS_MODS")) &&
+                [NSFileManager.defaultManager fileExistsAtPath:[tall stringByAppendingPathComponent:@"manifest.tsv"]]) {
+                setenv("TOTK_ROMFS_PATCHES", tall.fileSystemRepresentation, 1);
+                setenv("TOTK_LAYOUT_ASPECT", "1.6", 1);
+                setenv("TOTK_LAYOUT_AUTO", "1", 1);
+                fprintf(stderr, "[totk] UI layouts: 16:10 (%s)\n", tall.fileSystemRepresentation);
+            } else fprintf(stderr, "[totk] UI layouts: the game's own, 16:9\n");
+        }
+#endif
         static char *arguments[4] = {NULL, "rewritten/" TOTK_GAME_DIR, "boot", NULL};
         arguments[0] = argv[0];
         *boot = arguments;

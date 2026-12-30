@@ -200,6 +200,9 @@ static int front_notch_enabled(void);
 static int front_notch_locked(void);
 static void front_notch_set(int on);
 static CGFloat front_top_inset(void);
+#if defined(TOTK_GAME_V143) && TARGET_OS_OSX
+static void layouts_follow_auto(void);   /* settings_layouts.h */
+#endif
 /* The settings panel (key 1, settings_panel.h): while it is open the game gets no keyboard or mouse input. */
 static int settingsOpen;
 static void settings_show(int open);
@@ -293,6 +296,9 @@ static void boot_overlay_hide(void){
  bootOverlay.hidden=YES;
  fprintf(stderr,"[totk-boot] %.3f start-up screen hidden\n",(runtime_now_ns()-bootStartNS)/1e9);
  if(totk_sr_picture)totk_sr_picture(window.isKeyWindow,runtime_front_window_visible()!=0);
+#if defined(TOTK_GAME_V143) && TARGET_OS_OSX
+ layouts_follow_auto();
+#endif
 }
 void front_frame_presented(void){
  if(atomic_fetch_add_explicit(&presentedFrames,1,memory_order_relaxed)==0){
@@ -658,6 +664,9 @@ static void front_sync_drawable(void){
  CGFloat s=window.backingScaleFactor>0?window.backingScaleFactor:1,ts=drawable_scale();CGSize px=CGSizeMake(round(v.bounds.size.width*s*ts),round(v.bounds.size.height*s*ts));
  if(px.width<1||px.height<1||CGSizeEqualToSize(metalLayer.drawableSize,px))return;
  metalLayer.contentsScale=s;metalLayer.drawableSize=px;fprintf(stderr,"[totk] window drawable %.0fx%.0f (scale %.0f)\n",px.width,px.height,s);runtime_aspect_fullscreen(win_full());runtime_aspect_view(px.width,px.height);
+#if defined(TOTK_GAME_V143) && TARGET_OS_OSX
+ layouts_follow_auto();
+#endif
  front_sr_view();
  settings_window_res_view();   /* 自适应窗口分辨率: the canvas follows (settings_game.h) */
 }
@@ -717,6 +726,9 @@ static void panel_raise(void){
 static void panel_changed(void){
  front_sync_drawable();
  runtime_aspect_fullscreen(win_full());
+#if defined(TOTK_GAME_V143) && TARGET_OS_OSX
+ layouts_follow_auto();
+#endif
  [(TOTKInputView *)window.contentView setCursorAutoHideEnabled:win_full()&&window.isKeyWindow];
  if(mtl_hud_safe_top){CGFloat s=window.backingScaleFactor>0?window.backingScaleFactor:1;mtl_hud_safe_top((int)lround(front_top_inset()*s*drawable_scale()));}
  [(TOTKHudBox *)hudBox position];front_sr_view();
@@ -816,8 +828,16 @@ static void front_native_toggle(void){if([window isKindOfClass:TOTKWindow.class]
   fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);runtime_cloud_save_quit();mng_window_closed("the window closed: %s (after the save in progress)",closeWhy);});
 }
 -(void)windowDidResize:(NSNotification *)n{(void)n;front_sync_drawable();}
--(void)windowDidEnterFullScreen:(NSNotification *)n{(void)n;runtime_aspect_fullscreen(1);[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:window.isKeyWindow];front_sr_view();}
--(void)windowDidExitFullScreen:(NSNotification *)n{(void)n;runtime_aspect_fullscreen(0);[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];front_sr_view();}
+-(void)windowDidEnterFullScreen:(NSNotification *)n{(void)n;runtime_aspect_fullscreen(1);
+#if defined(TOTK_GAME_V143) && TARGET_OS_OSX
+ layouts_follow_auto();
+#endif
+ [(TOTKInputView *)window.contentView setCursorAutoHideEnabled:window.isKeyWindow];front_sr_view();}
+-(void)windowDidExitFullScreen:(NSNotification *)n{(void)n;runtime_aspect_fullscreen(0);
+#if defined(TOTK_GAME_V143) && TARGET_OS_OSX
+ layouts_follow_auto();
+#endif
+ [(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];front_sr_view();}
 -(void)windowDidChangeScreen:(NSNotification *)n{(void)n;note_window_screen();front_sr_view();front_hdr_update();panel_check_screen();}
 /* Whether any part of the window can be seen (TOTK, 2026-10-16 night): macOS stops the display link's callbacks for a
    fully covered window, so presents stop and per-picture measurements of that stretch are void; a test session's log
