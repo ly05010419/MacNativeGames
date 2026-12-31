@@ -55,7 +55,7 @@
 #include "totk_taa.h"
 #include "taa_kernels.h"
 #include <TargetConditionals.h>
-#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+#if (defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
 #define TAA_MOVING 1   // a second camera and moving objects in the motion (totk_moving.h)
 #include "totk_moving.h"
 #endif

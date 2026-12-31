@@ -50,8 +50,8 @@ int taa_lit_watching(void);                    // the open pass is a scene pass 
 void taa_lit_blend(void);                      // a draw of the open pass blends into the scene (colour attachment 0)
 void taa_jitter(double *x, double *y);         // this frame's jitter in pixels (viewport origin offset)
 void taa_note_camera(const float *cam, int n); // the G-buffer pass camera block (see mfx_take_camera)
-#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
-/* Tears of the Kingdom NS2 on the Mac (totk_moving.h): this frame's second camera, and the objects that moved on their own. */
+#if (defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
+/* Tears of the Kingdom NS2 and Breath of the Wild NS2 on the Mac (totk_moving.h): this frame's second camera, and the objects that moved on their own. */
 void taa_note_camera_alt(const float *cam);
 void taa_note_objects(const double *step, const int *cam, const double *lo, const double *hi, int n);
 #endif

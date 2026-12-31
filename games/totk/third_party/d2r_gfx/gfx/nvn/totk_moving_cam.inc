@@ -71,18 +71,29 @@ static void mcam_pass(MTL4RenderPassDescriptor *pd) {
     if (!g_mcam_in && g_mcam_seen) mcam_finish();   // the first pass not on the G-buffer depth after the G-buffer ones (shadows come before)
 }
 static void mobj_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di, unsigned nv, int k);
+static int mcam_register(uint64_t addr, const float *cam) {
+    if (!g_mcam_in || g_mcam_done) return -1;
+    int k = g_mcam_last >= 0 && g_mcam[g_mcam_last].addr == addr ? g_mcam_last : -1;
+    for (int i = 0; i < g_mcam_n && k < 0; i++) if (g_mcam[i].addr == addr) k = i;
+    if (k < 0) {
+        if (g_mcam_n >= MCAM_MAX) return -1;
+        k = g_mcam_n++; mcam_t *m = &g_mcam[k]; m->addr = addr; m->nv = 0; m->draws = 0;
+        if (cam) memcpy(m->cam, cam, sizeof m->cam);
+        else pend_materialize(addr, (uint8_t *)m->cam, sizeof m->cam, 0);   // the bytes this draw sees, as mfx_take_camera reads them
+        const float *c = m->cam; m->ok = c[56] > 0 && c[57] > c[56] && c[62] > 0 && c[70] > 0;   // a perspective camera (mfx_note_camera's test)
+    }
+    g_mcam_last = k;
+    return k;
+}
+static void mcam_note_main(uint64_t addr, const float *cam) {
+    if (!addr || !cam || !(mfx_enabled() || taa_active())) return;
+    (void)mcam_register(addr, cam);   // keep main camera at slot 0 even if the first draw has nv <= 6
+}
 static void mcam_draw(NvProg *pr, const p_draw *dw, const p_draw_idx *di, unsigned nv) {
     if (!g_mcam_in || g_mcam_done || nv <= 6) return;
     const p_bind_buf *u = &S.ubo[0][MFX_CAM_SLOT]; if (!u->addr || u->size != MFX_CAM_SIZE) return;
-    int k = g_mcam_last >= 0 && g_mcam[g_mcam_last].addr == u->addr ? g_mcam_last : -1;
-    for (int i = 0; i < g_mcam_n && k < 0; i++) if (g_mcam[i].addr == u->addr) k = i;
-    if (k < 0) {
-        if (g_mcam_n >= MCAM_MAX) return;
-        k = g_mcam_n++; mcam_t *m = &g_mcam[k]; m->addr = u->addr; m->nv = 0; m->draws = 0;
-        pend_materialize(u->addr, (uint8_t *)m->cam, sizeof m->cam, 0);   // the bytes this draw sees, as mfx_take_camera reads them
-        const float *c = m->cam; m->ok = c[56] > 0 && c[57] > c[56] && c[62] > 0 && c[70] > 0;   // a perspective camera (mfx_note_camera's test)
-    }
-    g_mcam_last = k; g_mcam[k].nv += nv; g_mcam[k].draws++; g_mcam_seen = 1;
+    int k = mcam_register(u->addr, NULL); if (k < 0) return;
+    g_mcam[k].nv += nv; g_mcam[k].draws++; g_mcam_seen = 1;
     mobj_draw(pr, dw, di, nv, k);
 }
 static void mcam_frame_end(void) {

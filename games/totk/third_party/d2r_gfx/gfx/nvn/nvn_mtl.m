@@ -8049,10 +8049,10 @@ int g_vr_camtake = 1;   // "flag vr_camtake 0" (diagnostic): VR takes no camera 
 static int g_camlog_taken;   // TOTK_MFX_CAMLOG with MetalFX off: this frame's G-buffer pass was found (reset at the present)
 static int camlog_on(void) { static int on = -1; if (on < 0) on = getenv("TOTK_MFX_CAMLOG") != NULL; return on; }
 int g_vr_framelog = -1; static char g_fl_passes[256]; static int g_fl_npass, g_fl_cam_pass = -1, g_fl_body, g_fl_body_any, g_fl_allpass, g_fl_t1; static float g_fl_cam_fov = -1;
-#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+#if (defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
 #define MOVING_MOTION 1   // the second camera and the moving objects for MetalFX's motion (totk_moving.h)
 #include "totk_moving.h"
-static void mcam_pass(MTL4RenderPassDescriptor *pd); static void mcam_finish(void);   // totk_moving_cam.inc
+static void mcam_pass(MTL4RenderPassDescriptor *pd); static void mcam_finish(void); static void mcam_note_main(uint64_t addr, const float *cam);   // totk_moving_cam.inc
 #endif
 static void mfx_pass_setup(MTL4RenderPassDescriptor *pd) {
 #if !defined(GAME_SPLR) || TARGET_OS_IPHONE
@@ -8697,7 +8697,7 @@ static uint64_t g_pmemo_hit, g_pmemo_none, g_pmemo_uread, g_pmemo_udiff, g_pmemo
     NSDictionary *raw_write_capsule; int raw_write_capsule_checked,raw_write_auto_attempts,raw_write_auto_pending;
     NSMutableArray *raw_write_auto_domains; NSMutableSet *raw_write_attempted;
     uint8_t mesh_kind, mesh_notask, raw_range_cache_abi, mesh_device; uint16_t mesh_threads, mesh_payload;   // mesh_device: its stage memory is in the device scratch (MeshStage.cs)
-#ifdef MOVING_MOTION
+#if defined(MOVING_MOTION) && defined(GAME_TOTK2)
     uint8_t mov_origin;   // MOV_ORIGIN_UNKNOWN (0), MOV_ORIGIN_NONE (1), MOV_ORIGIN_REG4_112 (2) from load-time MSL scan
 #endif
     uint16_t texture_slots[NVN_REFL_MAXB]; uint8_t texture_count, texture_plan_ready, texture_prep_unsafe;
@@ -9393,7 +9393,7 @@ static void refl_read_extents(NvShader *o, NSArray *bs, NSString *src) {
     msl_read_extents(src.UTF8String, o->rf.nb, names, types, rd);
     for (int i = 0; i < o->rf.nb; i++) o->rf.b[i].rd = rd[i];
 }
-#ifdef MOVING_MOTION
+#if defined(MOVING_MOTION) && defined(GAME_TOTK2)
 static void mov_scan_origin(NvShader *o, NSArray *bs, NSString *src) {
     if (o->stage != 0 || ![bs isKindOfClass:[NSArray class]] || (int)bs.count != o->rf.nb) return;
     const char *reg4_name = NULL;
@@ -9581,7 +9581,7 @@ static NvShader *shader_load_mode(NSString *pc, int stage, int archive_compute) 
         refl_mark_stores(o, j[@"bindings"], full); t[2] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         refl_mark_fetches(o, j[@"bindings"], full); t[3] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         refl_read_extents(o, j[@"bindings"], full); t[4] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-#ifdef MOVING_MOTION
+#if defined(MOVING_MOTION) && defined(GAME_TOTK2)
         if (stage == 0) mov_scan_origin(o, j[@"bindings"], full);
 #endif
         {   // the proof made at packaging when this is the MSL and reflection it was made from (g_pool_list), else proven here
@@ -19522,6 +19522,9 @@ static void mfx_take_camera(void) {
         pend_materialize(u->addr, (uint8_t *)cam, sizeof cam, 0);   // the bytes this draw sees: memory plus pending inline updates
         mfx_note_camera(cam, 84);
         if (taa_active()) taa_note_camera(cam, 84);
+#ifdef MOVING_MOTION
+        mcam_note_main(u->addr, cam);
+#endif
         vr_note_camera(cam);   // VR head look: which head pose this frame was rendered with
         if (g_vr_ds_depth) { vr_ds_note_scene(g_vr_ds_depth, cam[56], cam[72], cam[73]); g_vr_ds_depth = nil; }   // TotK 1.4.3 depth stereo: copied at this frame's present
         g_fl_cam_fov = cam[70] * 180 / (float)M_PI;   // diagnostic (TOTK_VR_FRAMELOG): the vertical view, degrees

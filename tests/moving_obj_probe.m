@@ -49,11 +49,12 @@ static void pend_materialize(uint64_t addr, uint8_t *dst, size_t n, int flag) {
     memcpy(dst, (const void *)(uintptr_t)addr, n);
 }
 
-static int g_cam_alt_calls, g_obj_calls, g_last_nobj;
+static int g_cam_alt_calls, g_taa_cam_alt_calls, g_obj_calls, g_last_nobj;
+static float g_last_mfx_cam_alt[84], g_last_taa_cam_alt[84];
 static double g_last_step[MOV_OBJECTS][16], g_last_lo[MOV_OBJECTS][3], g_last_hi[MOV_OBJECTS][3];
 static int g_last_cam[MOV_OBJECTS];
-static void mfx_note_camera_alt(const float *cam) { (void)cam; g_cam_alt_calls++; }
-static void taa_note_camera_alt(const float *cam) { (void)cam; }
+static void mfx_note_camera_alt(const float *cam) { memcpy(g_last_mfx_cam_alt, cam, sizeof g_last_mfx_cam_alt); g_cam_alt_calls++; }
+static void taa_note_camera_alt(const float *cam) { memcpy(g_last_taa_cam_alt, cam, sizeof g_last_taa_cam_alt); g_taa_cam_alt_calls++; }
 static void mfx_note_objects(const double *step, const int *cam, const double *lo, const double *hi, int n) {
     g_obj_calls++; g_last_nobj = n;
     for (int i = 0; i < n && i < MOV_OBJECTS; i++) {
@@ -197,6 +198,146 @@ int main(int argc, char **argv) {
             check("pause_at_1800_no_spam", g_log_count == at_1800, g_log_count - at_1800);
             return g_failures ? 1 : 0;
         }
+
+        if (!strcmp(mode, "main_cam_small_first")) {
+            // Regression for R1 [P1]: draw sequence A6 -> B300 -> A600.
+            // mfx_take_camera() captures A on A6 before mcam_draw() skips nv <= 6;
+            // mcam_note_main() keeps A at slot 0 so B is selected as the secondary camera (A/B, never A/A)
+            // and objects drawn under B/A keep their true camera indices (1/0).
+            float camA[84], camB[84];
+            make_cam(camA, 1.0f); make_cam(camB, 7.0f);
+            p_draw_idx di6 = { .prim = 4, .count = 6, .ibuf = 0x5000, .instances = 1 };
+            p_draw_idx di300 = { .prim = 4, .count = 300, .ibuf = 0x5100, .instances = 1 };
+            p_draw_idx di600 = { .prim = 4, .count = 600, .ibuf = 0x5200, .instances = 1 };
+            NvShader *vA = [NvShader new], *vB = [NvShader new];
+            vA->rf.nb = 2; vA->rf.b[0] = (nvn_rbind){ .kind = NVN_RB_CBUF, .reg = MFX_CAM_SLOT }; vA->rf.b[1] = (nvn_rbind){ .kind = NVN_RB_CBUF, .reg = 4 };
+            vB->rf.nb = 2; vB->rf.b[0] = (nvn_rbind){ .kind = NVN_RB_CBUF, .reg = MFX_CAM_SLOT }; vB->rf.b[1] = (nvn_rbind){ .kind = NVN_RB_CBUF, .reg = 4 };
+            vA->mov_origin = MOV_ORIGIN_NONE; vB->mov_origin = MOV_ORIGIN_NONE;
+            NvProg *pA = [NvProg new]; pA->sh[0] = vA; pA->sh[1] = fs;
+            NvProg *pB = [NvProg new]; pB->sh[0] = vB; pB->sh[1] = fs;
+            float mA0[12], mA1[12], mB0[12], mB1[12];
+            make_mat(mA0, 0.0f, 0.0f, -10.0f); make_mat(mA1, 0.3f, 0.0f, -10.0f);
+            make_mat(mB0, 0.0f, 0.0f, -12.0f); make_mat(mB1, 0.5f, 0.0f, -12.0f);
+            S.vbuf[0].address = 0x6000;
+
+            // Frame 0: A6 -> B300 -> A600
+            g_cam_alt_calls = g_taa_cam_alt_calls = 0;
+            g_mcam_in = 1;
+            S.ubo[0][MFX_CAM_SLOT] = (p_bind_buf){ 0, MFX_CAM_SLOT, (uint64_t)(uintptr_t)camA, MFX_CAM_SIZE };
+            S.ubo[0][4] = (p_bind_buf){ 0, 4, (uint64_t)(uintptr_t)mA0, sizeof mA0 };
+            mcam_note_main((uint64_t)(uintptr_t)camA, camA);
+            mcam_draw(pA, NULL, &di6, 6);
+            S.ubo[0][MFX_CAM_SLOT] = (p_bind_buf){ 0, MFX_CAM_SLOT, (uint64_t)(uintptr_t)camB, MFX_CAM_SIZE };
+            S.ubo[0][4] = (p_bind_buf){ 0, 4, (uint64_t)(uintptr_t)mB0, sizeof mB0 };
+            mcam_draw(pB, NULL, &di300, 300);
+            S.ubo[0][MFX_CAM_SLOT] = (p_bind_buf){ 0, MFX_CAM_SLOT, (uint64_t)(uintptr_t)camA, MFX_CAM_SIZE };
+            S.ubo[0][4] = (p_bind_buf){ 0, 4, (uint64_t)(uintptr_t)mA0, sizeof mA0 };
+            mcam_draw(pA, NULL, &di600, 600);
+            mcam_frame_end();
+            check("a6_b300_a600_picks_b_f0",
+                  g_cam_alt_calls == 1 && g_taa_cam_alt_calls == 1 &&
+                  fabsf(g_last_mfx_cam_alt[47] - 7.0f) < 1e-4f &&
+                  fabsf(g_last_taa_cam_alt[47] - 7.0f) < 1e-4f,
+                  (long long)llround(g_last_mfx_cam_alt[47]));
+
+            // Frame 1: same sequence with moving objects under A (nv=600) and B (nv=300)
+            g_cam_alt_calls = g_taa_cam_alt_calls = g_last_nobj = 0;
+            g_mcam_in = 1;
+            S.ubo[0][MFX_CAM_SLOT] = (p_bind_buf){ 0, MFX_CAM_SLOT, (uint64_t)(uintptr_t)camA, MFX_CAM_SIZE };
+            S.ubo[0][4] = (p_bind_buf){ 0, 4, (uint64_t)(uintptr_t)mA1, sizeof mA1 };
+            mcam_note_main((uint64_t)(uintptr_t)camA, camA);
+            mcam_draw(pA, NULL, &di6, 6);
+            S.ubo[0][MFX_CAM_SLOT] = (p_bind_buf){ 0, MFX_CAM_SLOT, (uint64_t)(uintptr_t)camB, MFX_CAM_SIZE };
+            S.ubo[0][4] = (p_bind_buf){ 0, 4, (uint64_t)(uintptr_t)mB1, sizeof mB1 };
+            mcam_draw(pB, NULL, &di300, 300);
+            S.ubo[0][MFX_CAM_SLOT] = (p_bind_buf){ 0, MFX_CAM_SLOT, (uint64_t)(uintptr_t)camA, MFX_CAM_SIZE };
+            S.ubo[0][4] = (p_bind_buf){ 0, 4, (uint64_t)(uintptr_t)mA1, sizeof mA1 };
+            mcam_draw(pA, NULL, &di600, 600);
+            mcam_frame_end();
+            int cam_map_ok = g_last_nobj == 2 &&
+                             ((g_last_cam[0] == 0 && fabs(g_last_step[0][3] - (-0.3)) < 1e-4 &&
+                               g_last_cam[1] == 1 && fabs(g_last_step[1][3] - (-0.5)) < 1e-4) ||
+                              (g_last_cam[1] == 0 && fabs(g_last_step[1][3] - (-0.3)) < 1e-4 &&
+                               g_last_cam[0] == 1 && fabs(g_last_step[0][3] - (-0.5)) < 1e-4));
+            check("a6_b300_a600_obj_cam_mapping", cam_map_ok, g_last_nobj);
+
+            // A6 -> B300 (A never gets a >6-vertex draw): still reports B as secondary camera.
+            g_cam_alt_calls = g_taa_cam_alt_calls = 0;
+            memset(g_last_mfx_cam_alt, 0, sizeof g_last_mfx_cam_alt);
+            memset(g_last_taa_cam_alt, 0, sizeof g_last_taa_cam_alt);
+            g_mcam_in = 1;
+            mcam_note_main((uint64_t)(uintptr_t)camA, camA);
+            mcam_draw(pA, NULL, &di6, 6);
+            S.ubo[0][MFX_CAM_SLOT] = (p_bind_buf){ 0, MFX_CAM_SLOT, (uint64_t)(uintptr_t)camB, MFX_CAM_SIZE };
+            mcam_draw(pB, NULL, &di300, 300);
+            mcam_frame_end();
+            check("a6_b300_only_picks_b",
+                  g_cam_alt_calls == 1 && g_taa_cam_alt_calls == 1 &&
+                  fabsf(g_last_mfx_cam_alt[47] - 7.0f) < 1e-4f,
+                  g_cam_alt_calls);
+
+            // A6 -> A300 (single camera): must NOT emit a secondary camera.
+            g_cam_alt_calls = g_taa_cam_alt_calls = 0;
+            g_mcam_in = 1;
+            mcam_note_main((uint64_t)(uintptr_t)camA, camA);
+            mcam_draw(pA, NULL, &di6, 6);
+            S.ubo[0][MFX_CAM_SLOT] = (p_bind_buf){ 0, MFX_CAM_SLOT, (uint64_t)(uintptr_t)camA, MFX_CAM_SIZE };
+            mcam_draw(pA, NULL, &di300, 300);
+            mcam_frame_end();
+            check("a6_a300_single_cam_no_alt", g_cam_alt_calls == 0 && g_taa_cam_alt_calls == 0, g_cam_alt_calls);
+            return g_failures ? 1 : 0;
+        }
+
+#ifdef GAME_BOTW2
+        if (!strcmp(mode, "bw2_obj_slots")) {
+            // Regression for R1 [P2]: verify BW2 NVN_RB_CBUF scan produces correct displacements
+            // across rigid slot 1 (vp_c4) and skinned bone-palette slots 2 and 3 while skipping MFX_CAM_SLOT (0).
+            const struct { const char *name; int reg; int axis; float d; uintptr_t ibuf; } cases[] = {
+                { "bw2_slot1_rigid_dx",   1, 0,  0.45f, 0x7100 },
+                { "bw2_slot2_skinned_dy", 2, 1,  0.60f, 0x7200 },
+                { "bw2_slot3_skinned_dz", 3, 2,  0.35f, 0x7300 },
+            };
+            S.vbuf[0].address = 0x7000;
+            for (int c = 0; c < 3; c++) {
+                mcam_frame_end();   // clear previous history
+                NvShader *svs = [NvShader new];
+                svs->rf.nb = 2;
+                svs->rf.b[0] = (nvn_rbind){ .kind = NVN_RB_CBUF, .reg = MFX_CAM_SLOT };
+                svs->rf.b[1] = (nvn_rbind){ .kind = NVN_RB_CBUF, .reg = cases[c].reg };
+                NvProg *spr = [NvProg new]; spr->sh[0] = svs; spr->sh[1] = fs;
+                p_draw_idx di = { .prim = 4, .count = 400, .ibuf = cases[c].ibuf, .instances = 1 };
+
+                float c0[84], c1[84];
+                make_cam(c0, 0.0f); make_cam(c1, 3.0f);   // moving cam at slot 0 MUST be skipped by mobj_draw
+                float m0[12], m1[12];
+                make_mat(m0, 1.0f, 2.0f, -10.0f);
+                make_mat(m1,
+                         1.0f + (cases[c].axis == 0 ? cases[c].d : 0.0f),
+                         2.0f + (cases[c].axis == 1 ? cases[c].d : 0.0f),
+                         -10.0f + (cases[c].axis == 2 ? cases[c].d : 0.0f));
+
+                g_mcam_in = 1;
+                S.ubo[0][MFX_CAM_SLOT] = (p_bind_buf){ 0, MFX_CAM_SLOT, (uint64_t)(uintptr_t)c0, MFX_CAM_SIZE };
+                S.ubo[0][cases[c].reg] = (p_bind_buf){ 0, cases[c].reg, (uint64_t)(uintptr_t)m0, sizeof m0 };
+                mcam_draw(spr, NULL, &di, 400); mcam_frame_end();
+
+                g_mcam_in = 1;
+                S.ubo[0][MFX_CAM_SLOT] = (p_bind_buf){ 0, MFX_CAM_SLOT, (uint64_t)(uintptr_t)c1, MFX_CAM_SIZE };
+                S.ubo[0][cases[c].reg] = (p_bind_buf){ 0, cases[c].reg, (uint64_t)(uintptr_t)m1, sizeof m1 };
+                mcam_draw(spr, NULL, &di, 400); mcam_frame_end();
+
+                int idx = cases[c].axis == 0 ? 3 : cases[c].axis == 1 ? 7 : 11;
+                int other1 = idx == 3 ? 7 : 3;
+                int other2 = idx == 11 ? 7 : 11;
+                int ok = g_last_nobj == 1 &&
+                         fabs(g_last_step[0][idx] - (-(double)cases[c].d)) < 1e-4 &&
+                         fabs(g_last_step[0][other1]) < 1e-4 &&
+                         fabs(g_last_step[0][other2]) < 1e-4;
+                check(cases[c].name, ok, (long long)llround(g_last_step[0][idx] * 1000));
+            }
+            return g_failures ? 1 : 0;
+        }
+#endif
 
 #ifdef GAME_TOTK2
         if (!strcmp(mode, "tk2_origin_and_slots")) {

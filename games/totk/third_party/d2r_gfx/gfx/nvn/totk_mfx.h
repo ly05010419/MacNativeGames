@@ -25,8 +25,8 @@ id<MTLTexture> mfx_ui_target(id<MTLDevice> dev, NSUInteger w, NSUInteger h);
 void mfx_note_scene(void);
 void mfx_note_depth(id<MTLTexture> depth);
 void mfx_note_camera(const float *cam, int n);
-#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
-/* Tears of the Kingdom NS2 on the Mac (totk_moving.h): this frame's second camera, and the objects that moved on their own. */
+#if (defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
+/* Tears of the Kingdom NS2 and Breath of the Wild NS2 on the Mac (totk_moving.h): this frame's second camera, and the objects that moved on their own. */
 void mfx_note_camera_alt(const float *cam);
 void mfx_note_objects(const double *step, const int *cam, const double *lo, const double *hi, int n);
 #endif
@@ -41,7 +41,7 @@ int mfx_frame_prepare(double frame_s);
 NSArray *mfx_frame_encode(id<MTL4CommandBuffer> cb, int slot, id<MTL4CounterHeap> heap, NSUInteger stamp);   // heap: timestamps at stamp / stamp+1 around MetalFX (may be nil)
 void mfx_note_gpu(double ms);   // GPU time of one interpolation, for the statistics line
 void mfx_frame_abort(void);
-#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+#if (defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
 void mfx_slot_release(int slot);         // called when slot's interpolation CB completes
 void mfx_slot_present_pin(int slot);     // pin output slot while referenced by a queued or in-flight present ticket
 void mfx_slot_present_unpin(int slot);   // unpin output slot once the present ticket is dropped or its CB completes

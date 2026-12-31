@@ -1,6 +1,6 @@
-"""Tears of the Kingdom Nintendo Switch 2 Edition (GAME_TOTK2) on the Mac: moving-object and
-second-camera motion vectors for MetalFX frame interpolation and temporal edge smoothing
-(totk_moving.h, ported from PR #2650 by @Enokine).
+"""Tears of the Kingdom NS2 (GAME_TOTK2) and Breath of the Wild NS2 (GAME_BOTW2) on the Mac:
+moving-object and second-camera motion vectors for MetalFX frame interpolation and temporal edge
+smoothing (totk_moving.h, ported from PR #2650 by @Enokine).
 The kernels run on the GPU on synthetic depth (tests/moving_probe.m), alongside CPU unit probes
 for TOTK's 10 m grid cell origin (vp_c7[7].xyz) and 3-slot reservation."""
 import ast
@@ -27,10 +27,15 @@ def mfx_source():
 
 
 class Scope(unittest.TestCase):
-    def test_only_totk2_on_the_mac(self):
-        guard = '#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE\n#define %s 1'
+    def test_only_totk2_and_botw2_on_the_mac(self):
+        hdr_guard = '#if (defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE'
+        guard = hdr_guard + '\n#define %s 1'
         for name, macro in (('nvn_mtl.m', 'MOVING_MOTION'), ('totk_mfx.m', 'MFX_MOVING'), ('totk_taa.m', 'TAA_MOVING')):
             self.assertIn(guard % macro, (GFX / name).read_text(), name)
+        mfx_h = (GFX / 'totk_mfx.h').read_text()
+        taa_h = (GFX / 'totk_taa.h').read_text()
+        self.assertEqual(mfx_h.count(hdr_guard), 2, 'totk_mfx.h')
+        self.assertEqual(taa_h.count(hdr_guard), 1, 'totk_taa.h')
 
     def test_nothing_is_read_while_both_are_off(self):
         text = (GFX / 'totk_moving_cam.inc').read_text()
@@ -57,11 +62,14 @@ class Scope(unittest.TestCase):
         self.assertIn('newBufferWithLength:256 options:MTLResourceStorageModeShared', mfx)
         self.assertIn('ad.maxBufferBindCount = 1; ad.maxTextureBindCount = 5;', taa)
         self.assertIn('newBufferWithLength:256 options:MTLResourceStorageModeShared', taa)
-        # Slot pinning and load-time origin scan are strictly behind MOVING_MOTION.
+        # Slot pinning is strictly behind MOVING_MOTION; load-time origin scan is strictly behind MOVING_MOTION && GAME_TOTK2.
         self.assertIn('mfx_slot_present_pin(slot);', mtl)
         self.assertIn('pq_unpin_interp', mtl)
         self.assertIn('it.interp_pinned && !it.interp_shown', mtl)
-        self.assertIn('mov_scan_origin(o, j[@"bindings"], full);', mtl)
+        self.assertIn('#ifdef MOVING_MOTION\n        mcam_note_main(u->addr, cam);\n#endif', mtl)
+        self.assertIn('#if defined(MOVING_MOTION) && defined(GAME_TOTK2)\n    uint8_t mov_origin;', mtl)
+        self.assertIn('#if defined(MOVING_MOTION) && defined(GAME_TOTK2)\nstatic void mov_scan_origin(', mtl)
+        self.assertIn('#if defined(MOVING_MOTION) && defined(GAME_TOTK2)\n        if (stage == 0) mov_scan_origin(o, j[@"bindings"], full);', mtl)
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'Metal runs on macOS')
@@ -84,7 +92,7 @@ class Probe(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertEqual(run.stdout.count(' ok '), 28, run.stdout)
 
-    def _run_obj_probe(self, extra_flags):
+    def _run_obj_probe(self, extra_flags, include_tk2_origin=False, include_bw2_slots=False):
         compiler = shutil.which('clang')
         if not compiler:
             self.skipTest('clang is required')
@@ -97,13 +105,18 @@ class Probe(unittest.TestCase):
                                    capture_output=True, text=True, timeout=120)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             base_env = {k: v for k, v in os.environ.items() if k != 'TOTK_MFX_MOVING_LOG'}
-            for mode, want_ok, env in (
+            modes = [
                 ('alloc_fail_1', 4, base_env),
                 ('alloc_fail_2', 4, base_env),
                 ('match_and_logs', 5, base_env),
                 ('logs_enabled', 2, {**base_env, 'TOTK_MFX_MOVING_LOG': '1'}),
-                ('tk2_origin_and_slots', 10, base_env),
-            ):
+                ('main_cam_small_first', 4, base_env),
+            ]
+            if include_bw2_slots:
+                modes.append(('bw2_obj_slots', 3, base_env))
+            if include_tk2_origin:
+                modes.append(('tk2_origin_and_slots', 10, base_env))
+            for mode, want_ok, env in modes:
                 run = subprocess.run([str(executable), mode], capture_output=True, text=True, timeout=60, env=env)
                 self.assertEqual(run.returncode, 0, f'{mode}: {run.stdout}{run.stderr}')
                 self.assertEqual(run.stdout.count(' ok '), want_ok, f'{mode}: {run.stdout}')
@@ -129,29 +142,44 @@ class Probe(unittest.TestCase):
     def test_probe_tk2(self):
         self._run_probe(['-DGAME_TOTK2=1', '-DGAME_NS2=1'])
 
+    def test_probe_botw2(self):
+        self._run_probe(['-DGAME_BOTW2=1', '-DGAME_NS2=1'])
+
     def test_obj_alloc_matching_and_tk2_origin(self):
-        self._run_obj_probe(['-DGAME_TOTK2=1', '-DGAME_NS2=1'])
+        self._run_obj_probe(['-DGAME_TOTK2=1', '-DGAME_NS2=1'], include_tk2_origin=True)
+
+    def test_obj_alloc_and_matching_botw2(self):
+        self._run_obj_probe(['-DGAME_BOTW2=1', '-DGAME_NS2=1'], include_tk2_origin=False, include_bw2_slots=True)
 
     def test_mfx_slot_reservation_tk2(self):
         self._run_slot_probe(['-DGAME_TOTK2=1', '-DGAME_NS2=1'])
 
-    def test_camera_ubo_macros_tk2(self):
+    def test_mfx_slot_reservation_botw2(self):
+        self._run_slot_probe(['-DGAME_BOTW2=1', '-DGAME_NS2=1'])
+
+    def test_camera_ubo_macros(self):
         compiler = shutil.which('clang')
         if not compiler:
             self.skipTest('clang is required')
+        cases = (
+            (['-DGAME_BOTW=1', '-DGAME_BOTW190=1'], 0, 2336),
+            (['-DGAME_BOTW2=1', '-DGAME_NS2=1'], 0, 2336),
+            (['-DGAME_TOTK2=1', '-DGAME_NS2=1'], 1, 2368),
+        )
         with tempfile.TemporaryDirectory() as directory:
             src = Path(directory) / 'check_cam.c'
             src.write_text(
                 '#include "nvn_obj.h"\n'
-                '_Static_assert(MFX_CAM_SLOT == 1, "MFX_CAM_SLOT mismatch for GAME_TOTK2");\n'
-                '_Static_assert(MFX_CAM_SIZE == 2368, "MFX_CAM_SIZE mismatch for GAME_TOTK2");\n'
+                '_Static_assert(MFX_CAM_SLOT == WANT_SLOT, "MFX_CAM_SLOT mismatch");\n'
+                '_Static_assert(MFX_CAM_SIZE == WANT_SIZE, "MFX_CAM_SIZE mismatch");\n'
             )
-            res = subprocess.run(
-                [compiler, '-std=c11', '-fsyntax-only', '-Wall', '-Wextra', '-Werror',
-                 '-I' + str(GFX), '-I' + str(GFX / 'include'),
-                 '-DGAME_TOTK2=1', '-DGAME_NS2=1', str(src)],
-                capture_output=True, text=True, timeout=60)
-            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            for flags, slot, size in cases:
+                res = subprocess.run(
+                    [compiler, '-std=c11', '-fsyntax-only', '-Wall', '-Wextra', '-Werror',
+                     '-I' + str(GFX), '-I' + str(GFX / 'include'),
+                     *flags, f'-DWANT_SLOT={slot}', f'-DWANT_SIZE={size}', str(src)],
+                    capture_output=True, text=True, timeout=60)
+                self.assertEqual(res.returncode, 0, f'{flags}: {res.stdout}{res.stderr}')
 
     def test_metal_kernels_compile_offline(self):
         compiler = shutil.which('clang')
