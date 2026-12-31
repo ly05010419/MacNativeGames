@@ -402,6 +402,10 @@ static void *feeder(void *p) {
 #ifdef AUDIO_SPATIAL_TEST
                         pthread_mutex_unlock(&g_test_mu);
 #endif
+                        /* When lead shrinks (e.g. AirPods 230 ms -> wired 150 ms), the renderer already holds
+                           old_lead - new_lead of queued audio so the feeder pauses consuming until the excess drains;
+                           enter priming so the tick loop drains transition backlog smoothly with 0 trims/overruns. */
+                        if (new_lead_frames < old_lead_frames) s->priming = 1;
                         fprintf(stderr, "[totk-audio] spatial output device changed: lead %d -> %d ms (%lld frames, %s, devLat %.1f ms)\n",
                                 old_lead_ms, new_lead_ms, (long long)new_lead_frames, s->explicitLeadMs > 0 ? "explicit" : "auto", new_dev_lat_ms);
                     }
@@ -460,18 +464,19 @@ void *audio_system_spatial_open(int rate, int channels, unsigned block, int lead
         };
         AudioChannelLayout layout = {.mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_5_1_A};
         if (CMAudioFormatDescriptionCreate(kCFAllocatorDefault, &asbd, sizeof layout, &layout, 0, NULL, NULL, &s->format) != noErr) {
-            free(s->buf); return NULL;
+            return NULL;   /* ARC dealloc frees s->buf and clears observer/format once */
         }
         if (!start_renderer(s)) {
             fprintf(stderr, "[totk-audio] 【红】spatial renderer could not start\n");
             stop_renderer(s);
-            CFRelease(s->format); s->format = NULL; free(s->buf); s->buf = NULL; return NULL;
+            return NULL;   /* ARC dealloc releases s->format and frees s->buf once */
         }
         (void)s->read(s->ctx, s->buf, 0);
         void *handle = (void *)CFBridgingRetain(s);
         if (pthread_create(&s->thread, NULL, feeder, handle)) {
             stop_renderer(s);
-            CFRelease(s->format); s->format = NULL; free(s->buf); s->buf = NULL; CFBridgingRelease(handle); return NULL;
+            CFBridgingRelease(handle);
+            return NULL;   /* ARC dealloc releases s->format and frees s->buf once */
         }
         s->threadStarted = 1;
         return handle;

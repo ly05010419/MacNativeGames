@@ -15,7 +15,8 @@ class AudioRouting(unittest.TestCase):
         self.check_graphs(["-DGAME_TOTK_RT=1", "-DMNG_AUDIO_SPATIAL=1"], spatial=True)
 
     def test_botw_stream_boundaries(self):
-        self.check_graphs(["-DGAME_TOTK_RT=1", "-DGAME_BOTW=1", "-DMNG_AUDIO_SPATIAL=1"], spatial=True)
+        # BotW keeps spatial audio compiled out even when -DMNG_AUDIO_SPATIAL=1 is passed.
+        self.check_graphs(["-DGAME_TOTK_RT=1", "-DGAME_BOTW=1", "-DMNG_AUDIO_SPATIAL=1"], spatial=False)
 
     def test_non_spatial_mixer_and_legacy_vr_tap(self):
         # Compile and run audio_mixer.c without MNG_AUDIO_SPATIAL, without CoreAudio, and from games/ark/runtime
@@ -27,11 +28,13 @@ class AudioRouting(unittest.TestCase):
             ("ark", False, ["-DGAME_ARK=1"], ROOT / "games/ark/runtime", ("audio_mixer.c", "audio_renderer.c")),
             ("fefw", False, ["-DGAME_FEFW=1", "-DGAME_NS2=1"], ROOT / "games/fefw/runtime", ("audio_mixer.c", "audio_renderer.c")),
             ("oot", False, ["-DGAME_OOT=1", "-DGAME_NS2=1"], ROOT / "games/oot/runtime", ("audio_mixer.c", "audio_renderer.c")),
-            ("botw", True, ["-DGAME_TOTK_RT=1", "-DGAME_BOTW=1", "-DGAME_BOTW190=1", "-DMNG_AUDIO_SPATIAL=1"],
+            ("botw", False, ["-DGAME_TOTK_RT=1", "-DGAME_BOTW=1", "-DGAME_BOTW190=1", "-DMNG_AUDIO_SPATIAL=1"],
              GAME / "runtime", ("audio_mixer.c", "audio_renderer.c", "audio_spatial.m")),
             ("totk_ns1", True, ["-DGAME_TOTK_RT=1", "-DTOTK_GAME_V143=1", "-DMNG_AUDIO_SPATIAL=1"],
              GAME / "runtime", ("audio_mixer.c", "audio_renderer.c", "audio_spatial.m")),
-            ("totk_ns2", True, ["-DGAME_TOTK_RT=1", "-DGAME_TOTK2=1", "-DGAME_NS2=1", "-DMNG_AUDIO_SPATIAL=1"],
+            ("totk_ns2", False, ["-DGAME_TOTK_RT=1", "-DGAME_TOTK2=1", "-DGAME_NS2=1", "-DMNG_AUDIO_SPATIAL=1"],
+             GAME / "runtime", ("audio_mixer.c", "audio_renderer.c", "audio_spatial.m")),
+            ("botw_ns2", False, ["-DGAME_TOTK_RT=1", "-DGAME_BOTW2=1", "-DGAME_NS2=1", "-DMNG_AUDIO_SPATIAL=1"],
              GAME / "runtime", ("audio_mixer.c", "audio_renderer.c", "audio_spatial.m")),
         ]
         with tempfile.TemporaryDirectory() as tmp:
@@ -47,10 +50,10 @@ class AudioRouting(unittest.TestCase):
                         ], capture_output=True, text=True, timeout=60)
                         self.assertEqual(res.returncode, 0, f"{label} {src}:\n{res.stdout}{res.stderr}")
                         deps = dep_file.read_text()
-                        if not has_spatial:
+                        if not has_spatial and src != "audio_spatial.m":
                             self.assertNotIn("audio_route.h", deps)
                             self.assertNotIn("audio_spatial.h", deps)
-                        elif src == "audio_mixer.c":
+                        elif has_spatial and src == "audio_mixer.c":
                             self.assertIn("audio_route.h", deps)
                             self.assertIn("audio_spatial.h", deps)
 
