@@ -11,6 +11,7 @@
     <Compile Remove="proof/**" />
     <ProjectReference Include="$(RyuSrc)/src/Ryujinx.Graphics.Shader/Ryujinx.Graphics.Shader.csproj" />
     <ProjectReference Include="$(RyuSrc)/src/Ryujinx.Common/Ryujinx.Common.csproj" />
+    <ProjectReference Include="$(RyuSrc)/src/Spv.Generator/Spv.Generator.csproj" />
   </ItemGroup>
   <!-- The iPhone / iPad library (publish_ios_lib.sh): the same service as a static library the app links (LibExports.cs);
        SPIRV-Cross is resolved when the app is linked (build_ipa.py builds it from the pinned sources). -->
@@ -19,6 +20,7 @@
     <NativeLib>Static</NativeLib>
   </PropertyGroup>
   <ItemGroup Condition="'$(TotkXlateLib)' == 'true'">
+    <Compile Remove="RawWriteProofExports.cs" />
     <DirectPInvoke Include="totk_spirv_cross" />
   </ItemGroup>
   <ItemGroup Condition="'$(TotkSpirvToolsWrapper)' != ''">

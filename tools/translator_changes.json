@@ -447,6 +447,32 @@
      "evidence": "games/splr/prebuilt/macos-arm64/totk_xlate.patches, patches 0022 and 0023, tests/test_translator_recipes.py and games/splr/README.md. Rebuilt by us from the repository source with the same recipe (publish_native.sh, .NET SDK 10.0.401); 4,000 NS2 shader requests of Tears of the Kingdom (Switch 2) translated by the contributor build and ours gave 15,996 output files, all byte for byte equal (replay_ns2.py compare), and the Switch 1 translator as a control gave 3,262 differences."
     }
    ]
+  },
+  "games/oot/prebuilt/ios-arm64/libtotk_xlate.a": {
+   "code_sha256": "07c5821dd330eb67bb9f3ea50de774b39cf2e89435d96f8d8725fba7940f7784",
+   "history": [
+    {
+     "code_sha256": "07c5821dd330eb67bb9f3ea50de774b39cf2e89435d96f8d8725fba7940f7784",
+     "date": "2027-01-01",
+     "commit": "(this commit)",
+     "why": "新增时之笛（Ocarina of Time，games/oot）iPhone / iPad 设备端实时着色器翻译静态库：基于 games/oot/third_party/ryujinx 与 games/oot/tools/totk_xlate，按 games/oot/prebuilt/ios-arm64/libtotk_xlate.patches 完整应用与 Mac 翻译器一致的 33 个补丁（0001–0034，链 oot-native-v30-voteu-uniform-predicate，含 PR #2640 的 0034 VOTEU uniform predicate 修复），经 games/oot/tools/totk_xlate/publish_ios_lib.sh（.NET SDK 10.0.405，NativeAOT ios-arm64 10.0.16）编译。同时在 RawWriteCapsule.cs 中加入 OperatingSystem.IsIOS() 守卫（iOS 端 nvn_raw_write_auto.inc 已禁用 raw_write_auto 且不链接 oot_spirv_tools）并在 TotkXlateLib=true 时排除 RawWriteProofExports.cs，使静态库无 oot_spirv_tools 外部依赖（仅保留 totk_spirv_cross 及 iOS 系统符号引用）。",
+     "necessary": "必要：OOT iOS 打包默认开启 --listed-shaders-only 且此前未接入设备端翻译器（games/oot/build.py 未调用 build_device_translator），遇清单外着色器只能漏绘。时之笛拥有独立的补丁集（0001–0034，含 SDK 22 task/mesh、raw-read-span、raw-pool、depth-register、FragZSnap、GatherOffsets、VOTEU uniform predicate 等），无法复用 games/totk 或 games/totk2 的设备端库；新增独立 ios-arm64 预编译静态库完全不修改 games/oot/prebuilt/macos-arm64/totk_xlate 或其他游戏的翻译器，任何既有玩家的着色器缓存均不受影响。",
+     "evidence": "publish_ios_lib.sh 输出（38,875,624 bytes，sha256 07c5821dd330eb67bb9f3ea50de774b39cf2e89435d96f8d8725fba7940f7784）；191 个 Mach-O 对象（另加 __.SYMDEF 符号索引）全部为 arm64 / platform IOS / minos 12.2（<= 26.0）；nm 核对仅导出 _totk_xlate_init 与 _totk_xlate_request、仅引用 _totk_spirv_cross_msl / _totk_spirv_cross_free、无 oot_spirv_ssa 残留；通过 build_app.build_device_translator(tree, logs) 产出三文件契约并用 xcrun --sdk iphoneos clang 按 build_ipa.py 完整参数链接探针程序零错误通过；tests/test_oot_device_translator.py、tests/test_device_translator.py、tests/test_translator_changes.py。"
+    }
+   ]
+  },
+  "games/oot/prebuilt/ios-arm64/libtotk_xlate_bootstrap.o": {
+   "code_sha256": "14bd9d44df29303ecc51d5e27c3a396ba147c82f1ef10a77707292af5d67499a",
+   "history": [
+    {
+     "code_sha256": "14bd9d44df29303ecc51d5e27c3a396ba147c82f1ef10a77707292af5d67499a",
+     "date": "2027-01-01",
+     "commit": "(this commit)",
+     "why": "与 games/oot/prebuilt/ios-arm64/libtotk_xlate.a 配套的 .NET NativeAOT ios-arm64 运行时启动对象（libbootstrapperdll.o），与 games/totk 和 games/totk2 的 libtotk_xlate_bootstrap.o 逐字节相同。",
+     "necessary": "必要：build_app.build_device_translator 按目标目录校验并复制 libtotk_xlate.a 与 libtotk_xlate_bootstrap.o 两件产物供 build_ipa.py 显式链接，确保设备端首调 totk_xlate_init 前完成 .NET NativeAOT 运行时初始化。",
+     "evidence": "publish_ios_lib.sh 输出及 shasum -a 256 核对（14bd9d44df29303ecc51d5e27c3a396ba147c82f1ef10a77707292af5d67499a）；xcrun vtool 确认 arm64 / platform IOS / minos 12.2；iphoneos 链接探针及 tests/test_oot_device_translator.py 通过。"
+    }
+   ]
   }
  }
 }

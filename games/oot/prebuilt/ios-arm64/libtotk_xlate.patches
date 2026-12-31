@@ -1,0 +1,37 @@
+# The patches games/oot/tools/totk_xlate/publish_ios_lib.sh builds Ocarina of Time's iOS device translator with, in this
+# order (one file of games/oot/tools/totk_xlate/patches per line). Matches the full patch set that
+# games/oot/tools/build_shader_service.py applies to games/oot/third_party/ryujinx for the Mac translator
+# (games/oot/prebuilt/macos-arm64/totk_xlate, chain oot-native-v30-voteu-uniform-predicate).
+0001-keep-call-arguments-in-variables.patch
+0002-keep-live-call-sources-when-removing-dead-node.patch
+0003-keep-side-effect-assignments-in-the-ast-optimizer.patch
+0004-no-else-if-flattening.patch
+0005-initialize-vertex-outputs-without-a-next-stage.patch
+0006-ampere-switch-2-shaders.patch
+0007-fixed-input-geometry-as-compute.patch
+0009-sdk22-bindless-sampling.patch
+0010-sdk22-task-mesh-memory.patch
+0011-ampere-uniform-bit-reverse.patch
+0012-mesh-shared-io-and-uniform-predicate-mask.patch
+0013-f2ip-low-byte-conversion.patch
+0014-f2ip-two-source-pack-and-rounding.patch
+0015-atomic-cas-and-shared-increment-offset.patch
+0016-ampere-surface-reduction.patch
+0017-native-opcode-coverage-diagnostic.patch
+0018-ampere-predicate-skip-keeps-scoreboard-commit.patch
+0019-raw-memory-pool-capacity.patch
+0020-preserve-multi-result-producer-inputs.patch
+0021-raw-address-range-index.patch
+0022-optional-unconsumed-raw-write-log.patch
+0023-exact-raw-read-range-cache.patch
+0024-task-output-payload-read.patch
+0025-opt-in-raw-same-high-cache.patch
+0026-coalesce-raw-wide-loads.patch
+0027-attest-raw-writer-arguments.patch
+0028-float-atomic-add.patch
+0029-native-float-atomic-add.patch
+0030-raw-span-range-test-before-loads.patch
+0031-ampere-predicated-deferred-writes-land-only-when-executed.patch
+0032-ampere-txd-derivatives-are-interleaved.patch
+0033-depth-register-after-a-partly-written-target.patch
+0034-ampere-voteu-writes-a-uniform-predicate.patch
