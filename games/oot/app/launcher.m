@@ -390,7 +390,9 @@ int runtime_app_launch(int argc, char **argv, char ***boot) {
             [seedContext rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet]].location == NSNotFound)
             cacheChain = [cacheChain stringByAppendingFormat:@"-%@", seedContext];
         NSString *cache = env_or("TOTK_SHADER_CACHE", [data stringByAppendingPathComponent:[NSString stringWithFormat:@"shader-cache/rt-%@", cacheChain]]);
-        if (!make_dir(profile) || !make_dir(slot) || !make_dir(cache) || !make_dir(logs)) {
+        NSString *proof = env_or("TOTK_ROMFS_PROOF_DIR", data);
+        if (!proof.isAbsolutePath) proof = [NSURL fileURLWithPath:proof].path;   // pinned before chdir(root) below
+        if (!make_dir(data) || !make_dir(profile) || !make_dir(slot) || !make_dir(cache) || !make_dir(proof) || !make_dir(logs)) {
             show_error([NSString stringWithFormat:@"Cannot create %@.", data]);
             return 1;
         }
@@ -441,7 +443,7 @@ int runtime_app_launch(int argc, char **argv, char ***boot) {
         setenv("TOTK_PROFILE_DIR", profile.fileSystemRepresentation, 1);
         setenv("TOTK_SHADER_CACHE", cache.fileSystemRepresentation, 1);
         setenv("TOTK_GAME_SLOT_DIR", slot.fileSystemRepresentation, 1);
-        setenv("TOTK_ROMFS_PROOF_DIR", data.fileSystemRepresentation, 1);   // the app bundle stays read-only
+        setenv("TOTK_ROMFS_PROOF_DIR", proof.fileSystemRepresentation, 1);   // the app bundle stays read-only
         /* build_app.py --mac-game-data library: the app carries no RomFS image, so a new build is a few hundred MB and
            copies to another Mac without it. It is looked for in the folder chosen at an earlier start (game_data_ask), the
            folder the build put it in (Info.plist MNGGameDataFolder, e.g. on another disk), and <data>/GameData; with none
