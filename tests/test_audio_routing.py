@@ -53,6 +53,7 @@ class AudioRouting(unittest.TestCase):
                         if not has_spatial and src != "audio_spatial.m":
                             self.assertNotIn("audio_route.h", deps)
                             self.assertNotIn("audio_spatial.h", deps)
+                            self.assertNotIn("audio_ios_route.h", deps)
                         elif has_spatial and src == "audio_mixer.c":
                             self.assertIn("audio_route.h", deps)
                             self.assertIn("audio_spatial.h", deps)
@@ -84,6 +85,37 @@ class AudioRouting(unittest.TestCase):
                         deps = dep_file.read_text()
                         self.assertNotIn("audio_route.h", deps)
                         self.assertNotIn("audio_spatial.h", deps)
+                        self.assertNotIn("audio_ios_route.h", deps)
+
+    def test_ios_spatial_compile_isolation(self):
+        ios_sdk = subprocess.run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], capture_output=True, text=True)
+        if ios_sdk.returncode != 0 or not ios_sdk.stdout.strip():
+            self.skipTest("iphoneos SDK is not installed")
+        ios_cases = [
+            ("ios_spatial_default", ["-DGAME_TOTK_RT=1", "-DMNG_AUDIO_SPATIAL=1"]),
+            ("ios_spatial_botw", ["-DGAME_TOTK_RT=1", "-DGAME_BOTW=1", "-DGAME_BOTW190=1", "-DMNG_AUDIO_SPATIAL=1"]),
+            ("ios_spatial_totk2", ["-DGAME_TOTK_RT=1", "-DGAME_TOTK2=1", "-DGAME_NS2=1", "-DMNG_AUDIO_SPATIAL=1"]),
+            ("ios_spatial_botw2", ["-DGAME_TOTK_RT=1", "-DGAME_BOTW2=1", "-DGAME_NS2=1", "-DMNG_AUDIO_SPATIAL=1"]),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, flags in ios_cases:
+                for src in ("audio_mixer.c", "audio_spatial.m", "audio_ios_route.m", "ns2_host.c"):
+                    with self.subTest(target=label, source=src):
+                        dep_file = Path(tmp) / f"{label}_{src}.d"
+                        lang_flags = ["-fobjc-arc"] if src.endswith(".m") else []
+                        res = subprocess.run([
+                            "xcrun", "--sdk", "iphoneos", "clang", "-arch", "arm64", "-miphoneos-version-min=26.0",
+                            "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations",
+                            "-MD", "-MF", str(dep_file),
+                            *lang_flags, *flags, "-I" + str(GAME / "runtime"),
+                            "-fsyntax-only", str(GAME / "runtime" / src),
+                        ], capture_output=True, text=True, timeout=60)
+                        self.assertEqual(res.returncode, 0, f"{label} {src}:\n{res.stdout}{res.stderr}")
+                        if src == "audio_mixer.c":
+                            deps = dep_file.read_text()
+                            self.assertIn("audio_route.h", deps)
+                            self.assertIn("audio_spatial.h", deps)
+                            self.assertIn("audio_ios_route.h", deps)
 
     def check_graphs(self, defines, *, spatial=True, include_dir=GAME / "runtime"):
         frameworks = ["-framework", "AudioToolbox"]
@@ -104,6 +136,7 @@ class AudioRouting(unittest.TestCase):
             self.assertIn("4 EOS sample paths", result.stdout)
             self.assertIn("legacy VR tap (2ch/6ch retain+mute) and consumer handoff serialization passed", result.stdout)
             if spatial:
+                self.assertIn("audio_mixer_active_channels: 2 when off, 6 when auto", result.stdout)
                 self.assertIn("spatial output: stereo fold, 5.1 copy, device pacing, route safety and VR tap passed", result.stdout)
 
 

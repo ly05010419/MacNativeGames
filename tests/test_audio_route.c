@@ -170,8 +170,54 @@ static void pacing(void) {
            "buffer frames within the device's range");
 }
 
+static void test_ios_port_mapping(void) {
+    AudioDeviceInfo none = audio_device_info_from_ios(AUDIO_IOS_PORT_NONE, 0, 0, 0);
+    AudioDeviceInfo speaker = audio_device_info_from_ios(AUDIO_IOS_PORT_BUILTIN_SPEAKER, 4, 2, 0);
+    AudioDeviceInfo a2dp = audio_device_info_from_ios(AUDIO_IOS_PORT_BLUETOOTH_A2DP, 2, 2, 1);
+    AudioDeviceInfo ble = audio_device_info_from_ios(AUDIO_IOS_PORT_BLUETOOTH_LE, 2, 2, 1);
+    AudioDeviceInfo hfp = audio_device_info_from_ios(AUDIO_IOS_PORT_BLUETOOTH_HFP, 1, 1, 0);
+    AudioDeviceInfo headphones = audio_device_info_from_ios(AUDIO_IOS_PORT_HEADPHONES, 2, 2, 1);
+    AudioDeviceInfo hdmi6 = audio_device_info_from_ios(AUDIO_IOS_PORT_HDMI, 8, 6, 0);
+    AudioDeviceInfo hdmi6_fallback = audio_device_info_from_ios(AUDIO_IOS_PORT_HDMI, 6, 0, 0);
+    AudioDeviceInfo hdmi2 = audio_device_info_from_ios(AUDIO_IOS_PORT_HDMI, 6, 2, 0);
+    AudioDeviceInfo usb2 = audio_device_info_from_ios(AUDIO_IOS_PORT_USB_AUDIO, 2, 2, 0);
+    AudioDeviceInfo usb8 = audio_device_info_from_ios(AUDIO_IOS_PORT_USB_AUDIO, 8, 8, 0);
+    AudioDeviceInfo airplay = audio_device_info_from_ios(AUDIO_IOS_PORT_AIRPLAY, 2, 2, 0);
+    AudioDeviceInfo other = audio_device_info_from_ios(AUDIO_IOS_PORT_OTHER, 6, 6, 0);
+
+    EXPECT(!none.present, "iOS NONE: not present");
+    EXPECT(route(AUDIO_SPATIAL_AUTO, none) == AUDIO_ROUTE_NONE, "iOS NONE: none");
+    EXPECT(route(AUDIO_SPATIAL_AUTO, speaker) == AUDIO_ROUTE_SPEAKER_SPATIAL, "iOS built-in speaker: speaker-spatial");
+    EXPECT(route(AUDIO_SPATIAL_AUTO, a2dp) == AUDIO_ROUTE_SYSTEM_SPATIAL, "iOS Bluetooth A2DP: system-spatial");
+    EXPECT(route(AUDIO_SPATIAL_AUTO, ble) == AUDIO_ROUTE_SYSTEM_SPATIAL, "iOS Bluetooth LE: system-spatial");
+    EXPECT(route(AUDIO_SPATIAL_AUTO, hfp) == AUDIO_ROUTE_STEREO, "iOS Bluetooth HFP: stereo");
+    EXPECT(route(AUDIO_SPATIAL_AUTO, headphones) == AUDIO_ROUTE_SYSTEM_SPATIAL, "iOS wired headphones: system-spatial");
+    EXPECT(route(AUDIO_SPATIAL_AUTO, hdmi6) == AUDIO_ROUTE_SURROUND, "iOS HDMI 6ch: surround");
+    EXPECT(route(AUDIO_SPATIAL_AUTO, hdmi6_fallback) == AUDIO_ROUTE_SURROUND, "iOS HDMI 6ch (max_ch fallback): surround");
+    EXPECT(route(AUDIO_SPATIAL_AUTO, hdmi2) == AUDIO_ROUTE_STEREO, "iOS HDMI 2ch: stereo");
+    EXPECT(route(AUDIO_SPATIAL_AUTO, usb2) == AUDIO_ROUTE_STEREO, "iOS USB audio 2ch: stereo");
+    EXPECT(route(AUDIO_SPATIAL_AUTO, usb8) == AUDIO_ROUTE_STEREO, "iOS USB audio 8ch: stereo");
+    EXPECT(route(AUDIO_SPATIAL_AUTO, airplay) == AUDIO_ROUTE_STEREO, "iOS AirPlay: stereo");
+    EXPECT(route(AUDIO_SPATIAL_AUTO, other) == AUDIO_ROUTE_STEREO, "iOS other port: stereo");
+
+    /* TOTK_AUDIO_OFF overrides every iOS port to AUDIO_ROUTE_NONE. */
+    AudioRouteInputs audio_off = {.spatial = AUDIO_SPATIAL_AUTO, .audio_off = 1, .system_spatial_ok = 1, .speaker_spatial_ok = 1};
+    AudioDeviceInfo all[] = {none, speaker, a2dp, ble, hfp, headphones, hdmi6, hdmi2, usb2, usb8, airplay, other};
+    for (unsigned i = 0; i < sizeof all / sizeof *all; i++) {
+        EXPECT(audio_route_decide(&audio_off, &all[i]) == AUDIO_ROUTE_NONE, "iOS TOTK_AUDIO_OFF: none for port %u", i);
+        EXPECT(route(AUDIO_SPATIAL_OFF, all[i]) == AUDIO_ROUTE_LEGACY, "iOS spatial off: legacy for port %u", i);
+    }
+
+    /* Fallbacks when a renderer is unavailable on iOS. */
+    AudioRouteInputs no_avsbar = {.spatial = AUDIO_SPATIAL_AUTO, .speaker_spatial_ok = 1};
+    EXPECT(audio_route_decide(&no_avsbar, &a2dp) == AUDIO_ROUTE_STEREO, "iOS A2DP without system spatial: stereo");
+    EXPECT(audio_route_decide(&no_avsbar, &headphones) == AUDIO_ROUTE_STEREO, "iOS headphones without system spatial: stereo");
+    AudioRouteInputs no_mixer = {.spatial = AUDIO_SPATIAL_AUTO, .system_spatial_ok = 1};
+    EXPECT(audio_route_decide(&no_mixer, &speaker) == AUDIO_ROUTE_STEREO, "iOS speaker without AUSpatialMixer: stereo");
+}
+
 static void spatial_lead(void) {
-    /* CoreAudio HAL device latency calculation: (latency + safety_offset) / nominal_sample_rate. */
+    /* Hardware device latency calculation: (latency + safety_offset) / nominal_sample_rate. */
     EXPECT(fabs(audio_spatial_device_latency_ms(7680, 0, 48000.0) - 160.0) < 1e-9, "AirPods 7680f @ 48kHz = 160ms");
     EXPECT(fabs(audio_spatial_device_latency_ms(7680, 240, 48000.0) - 165.0) < 1e-9, "latency + safety offset");
     EXPECT(fabs(audio_spatial_device_latency_ms(240, 0, 48000.0) - 5.0) < 1e-9, "wired 240f @ 48kHz = 5ms");
@@ -210,7 +256,7 @@ static void spatial_lead(void) {
 }
 
 int main(void) {
-    routes(); setting(); fold(); pacing(); spatial_lead();
+    routes(); test_ios_port_mapping(); setting(); fold(); pacing(); spatial_lead();
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     puts("audio route ok");
     return 0;

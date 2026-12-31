@@ -72,6 +72,64 @@ typedef struct {
     int centre_lfe;           /* its preferred layout has a centre and an LFE channel */
 } AudioDeviceInfo;
 
+/* iOS / iPadOS output port classification (mapped from AVAudioSessionPortDescription in audio_ios_route.m), kept
+   pure C here so tests/test_audio_route.c exercises every iPadOS route without AVFAudio or a physical device. */
+typedef enum {
+    AUDIO_IOS_PORT_NONE = 0,
+    AUDIO_IOS_PORT_BUILTIN_SPEAKER,   /* AVAudioSessionPortBuiltInSpeaker (iPad Pro 4-speaker array / iPhone speakers) */
+    AUDIO_IOS_PORT_BLUETOOTH_A2DP,    /* AVAudioSessionPortBluetoothA2DP (AirPods / AirPods Max / BT headphones) */
+    AUDIO_IOS_PORT_BLUETOOTH_LE,      /* AVAudioSessionPortBluetoothLE */
+    AUDIO_IOS_PORT_BLUETOOTH_HFP,     /* AVAudioSessionPortBluetoothHFP (voice-call hands-free: force stereo) */
+    AUDIO_IOS_PORT_HEADPHONES,        /* AVAudioSessionPortHeadphones / LineOut */
+    AUDIO_IOS_PORT_HDMI,              /* AVAudioSessionPortHDMI / DisplayPort / Thunderbolt */
+    AUDIO_IOS_PORT_USB_AUDIO,         /* AVAudioSessionPortUSBAudio (2ch DAC or studio interface without C+LFE layout) */
+    AUDIO_IOS_PORT_AIRPLAY,           /* AVAudioSessionPortAirPlay */
+    AUDIO_IOS_PORT_OTHER
+} AudioIosPortKind;
+
+/* Pure C mapping from an AVAudioSession output snapshot to AudioDeviceInfo so audio_route_decide() stays the single
+   source of truth across macOS and iOS/iPadOS.
+   - Built-in speakers: mapped to BUILTIN + SPEAKERS (2ch) -> AUSpatialMixer (BuiltInSpeakers, low-latency orientation-aware).
+   - Bluetooth A2DP / LE: mapped to BLUETOOTH / BLUETOOTH_LE -> AVSampleBufferAudioRenderer (Control Center Spatial Audio).
+   - Wired headphones: mapped to BUILTIN + HEADPHONES -> AVSampleBufferAudioRenderer (or stereo fallback).
+   - HDMI / DisplayPort / Thunderbolt with >=6 active output channels: centre_lfe=1 -> direct 5.1 surround.
+   - HFP / USB Audio / AirPlay / 2ch HDMI: centre_lfe=0 -> stereo fold using the game's downmix coefficients. */
+static inline AudioDeviceInfo audio_device_info_from_ios(AudioIosPortKind port, int max_ch, int out_ch, int spatial_enabled) {
+    AudioDeviceInfo d = {0};
+    (void)spatial_enabled;
+    if (port == AUDIO_IOS_PORT_NONE) return d;
+    d.present = 1;
+    d.channels = out_ch > 0 ? out_ch : (max_ch > 0 ? max_ch : 2);
+    switch (port) {
+    case AUDIO_IOS_PORT_BUILTIN_SPEAKER:
+        d.transport = AUDIO_TRANSPORT_BUILTIN;
+        d.data_source = AUDIO_SOURCE_SPEAKERS;
+        d.channels = 2;
+        break;
+    case AUDIO_IOS_PORT_BLUETOOTH_A2DP:
+        d.transport = AUDIO_TRANSPORT_BLUETOOTH;
+        break;
+    case AUDIO_IOS_PORT_BLUETOOTH_LE:
+        d.transport = AUDIO_TRANSPORT_BLUETOOTH_LE;
+        break;
+    case AUDIO_IOS_PORT_HEADPHONES:
+        d.transport = AUDIO_TRANSPORT_BUILTIN;
+        d.data_source = AUDIO_SOURCE_HEADPHONES;
+        break;
+    case AUDIO_IOS_PORT_HDMI:
+        d.centre_lfe = (d.channels >= 6);
+        break;
+    case AUDIO_IOS_PORT_BLUETOOTH_HFP:
+    case AUDIO_IOS_PORT_USB_AUDIO:
+    case AUDIO_IOS_PORT_AIRPLAY:
+    case AUDIO_IOS_PORT_OTHER:
+    default:
+        d.centre_lfe = 0;
+        break;
+    }
+    return d;
+}
+
 typedef struct {
     int spatial;              /* AUDIO_SPATIAL_OFF / AUDIO_SPATIAL_AUTO */
     int audio_off;            /* TOTK_AUDIO_OFF: no device at all */
@@ -161,8 +219,9 @@ static inline uint32_t audio_buffer_frames(uint32_t frame, double range_min, dou
 /* System Spatial Audio lead (ms) for AVSampleBufferAudioRenderer:
    - explicit_lead_ms > 0 (user explicitly set TOTK_SPATIAL_LEAD_MS): respected and clamped to [60, 500];
    - explicit_lead_ms <= 0 (auto): clamp(max(150, ceil(dev_lat_ms) + 70), 150, 500), where dev_lat_ms comes from
-     CoreAudio HAL (kAudioDevicePropertyLatency + kAudioDevicePropertySafetyOffset) / NominalSampleRate.
-   AirPods (~160 ms HAL latency) -> 230 ms; wired headphones (~5 ms) -> 150 ms (zero regression). */
+     CoreAudio HAL (macOS: (kAudioDevicePropertyLatency + kAudioDevicePropertySafetyOffset) / NominalSampleRate) or
+     AVAudioSession.outputLatency (iOS/iPadOS).
+   AirPods (~160 ms latency) -> 230 ms; wired headphones (~5 ms) -> 150 ms (zero regression). */
 #define AUDIO_SPATIAL_LEAD_MIN_MS      60
 #define AUDIO_SPATIAL_LEAD_MAX_MS      500
 #define AUDIO_SPATIAL_LEAD_AUTO_MIN_MS 150

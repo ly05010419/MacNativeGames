@@ -18,7 +18,9 @@ def pane_for(root, app):
     group the dropped rows leave empty goes too. tests/test_ios_packaging.py PicturePane checks the three panes."""
     def mine(s):
         mark=s.get('TOTKApp')
-        return mark is None or mark==app or (mark=='zelda' and app in ('totk','botw','acnh','odyssey','pla','mk8dx','p5r','aocx'))
+        return (mark is None or mark==app
+                or (mark=='zelda' and app in ('totk','botw','acnh','odyssey','pla','mk8dx','p5r','aocx'))
+                or (mark=='zelda_audio' and app in ('totk','botw')))
     specs=[s for s in root['PreferenceSpecifiers'] if mine(s)]
     kept=[]
     for i,s in enumerate(specs):
@@ -284,11 +286,11 @@ def main():
     # Generate the app project with resolved identity and the embedded-segment linker flags.
     env.update(TOTK_APP_NAME=a.app_name,TOTK_BUNDLE_ID=a.bundle_id,TOTK_URL_SCHEME=url_scheme(a.version))   # project.yml CFBundleURLTypes
     xcconfig=gen/'totk.xcconfig'
-    frameworks=' '.join('-framework '+x for x in ['UIKit','Metal','MetalFX','Foundation','QuartzCore','ImageIO','CoreGraphics','CoreText','UniformTypeIdentifiers','CoreFoundation','AudioToolbox','GameController','CoreHaptics','CoreMotion','Photos','AVFAudio','Security'])
+    frameworks=' '.join('-framework '+x for x in ['UIKit','Metal','MetalFX','Foundation','QuartzCore','ImageIO','CoreGraphics','CoreText','UniformTypeIdentifiers','CoreFoundation','AudioToolbox','GameController','CoreHaptics','CoreMotion','Photos','AVFAudio','AVFoundation','CoreMedia','Security'])
     # the start-up object as a file of its own (publish_ios_lib.sh: inside the archive nothing would pull it in)
     xlate_link=' Gen/deps/lib/libtotk_xlate_bootstrap.o Gen/deps/lib/libtotk_xlate.a Gen/deps/lib/libtotk_spirv_cross.a -lc++ -lz -licucore' if device_xlate else ''
     xcconfig.write_text(f'OTHER_LDFLAGS = $(inherited) {frameworks} Gen/deps/lib/libopus.a Gen/deps/lib/libvpx.a{xlate_link} {flags}\n'
-                        + ('OTHER_CFLAGS = $(inherited) -DTOTK_DEVICE_XLATE=1\n' if device_xlate else ''))
+                        + ('OTHER_CFLAGS = $(inherited) -DTOTK_DEVICE_XLATE=1 -DMNG_AUDIO_SPATIAL=1\n' if device_xlate else 'OTHER_CFLAGS = $(inherited) -DMNG_AUDIO_SPATIAL=1\n'))
     run([generator,'generate','--spec','project.generated.yml'],ios,logs/'xcodegen.log',env)
     derived=tree/('build/xros-derived' if vision else 'build/ios-derived');run(['xcodebuild','-project','TOTKIOS.xcodeproj','-scheme','TOTKIOS','-configuration','Release',
         '-destination','generic/platform='+('visionOS' if vision else 'iOS'),'-derivedDataPath',derived,'CODE_SIGNING_ALLOWED=NO','CODE_SIGNING_REQUIRED=NO','CODE_SIGN_IDENTITY='],

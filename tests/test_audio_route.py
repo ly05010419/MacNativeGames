@@ -410,12 +410,13 @@ int main(void) {
         /* Final flush on the new renderer r2 must not be dropped. */
         id r2 = CFBridgingRelease(audio_system_spatial_test_renderer(sh));
         if (!r2 || r2 == r1) { fprintf(stderr, "case 6 missing rebuilt renderer\n"); return 1; }
+        int r1_before_c6 = atomic_load(&g_sync_rate1_zero_count);
         [NSNotificationCenter.defaultCenter
             postNotificationName:AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification
                           object:r2];
         for (int i = 0; i < 100; i++) {
             audio_system_spatial_test_stats(sh, &fl, &fail, &cf);
-            if (fl >= 2) break;
+            if (fl >= 2 && atomic_load(&g_sync_rate1_zero_count) > r1_before_c6) break;
             struct timespec ts = {0, 5000000};
             nanosleep(&ts, NULL);
         }
@@ -1111,6 +1112,437 @@ int main(void) {
 '''
 
 
+SPATIAL_IOS_RESILIENCE_HARNESS = r'''
+#import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CoreMedia.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include "audio_spatial.h"
+
+extern void audio_system_spatial_test_set_classes(Class renderer_cls, Class sync_cls);
+extern void *audio_system_spatial_test_renderer(void *handle);
+extern void *audio_system_spatial_test_sync(void *handle);
+extern void audio_system_spatial_test_stats(void *handle, unsigned long long *flushes, unsigned long long *failures,
+                                            unsigned *consecutive_failures);
+extern void audio_system_spatial_test_set_stall_ns(uint64_t ns);
+extern void audio_system_spatial_test_set_device_latency_ms(double ms);
+extern void audio_system_spatial_test_lead(void *handle, int *lead_ms, int64_t *lead_frames, double *dev_lat_ms);
+
+static _Atomic int g_ready_media;
+static _Atomic int g_enqueued_count;
+static _Atomic int64_t g_clock_frames;
+static _Atomic int g_renderer_inits, g_renderer_deallocs, g_renderer_flushes;
+static _Atomic int g_sync_inits, g_sync_deallocs, g_sync_add_count, g_sync_remove_count;
+static _Atomic int g_sync_rate0_count, g_sync_rate1_zero_count;
+static _Atomic int g_audio_read_calls, g_drain_calls, g_failed_cb_count;
+
+@interface MockSpatialRenderer : NSObject {
+    BOOL _counted;
+}
+@property (nonatomic) AVAudioSpatializationFormats allowedAudioSpatializationFormats;
+@end
+@implementation MockSpatialRenderer
+- (instancetype)init {
+    self = [super init];
+    if (self) { _counted = YES; atomic_fetch_add(&g_renderer_inits, 1); }
+    return self;
+}
+- (void)dealloc {
+    if (_counted) atomic_fetch_add(&g_renderer_deallocs, 1);
+}
+- (AVQueuedSampleBufferRenderingStatus)status { return AVQueuedSampleBufferRenderingStatusRendering; }
+- (NSError *)error { return nil; }
+- (BOOL)isReadyForMoreMediaData { return atomic_load(&g_ready_media) != 0; }
+- (void)enqueueSampleBuffer:(CMSampleBufferRef)sb { (void)sb; atomic_fetch_add(&g_enqueued_count, 1); }
+- (void)flush { atomic_fetch_add(&g_renderer_flushes, 1); }
+@end
+
+@interface MockSpatialSync : NSObject {
+    BOOL _counted;
+    _Atomic float _rate;
+}
+@property (nonatomic) float rate;
+- (void)simulateRate:(float)rate;
+@end
+@implementation MockSpatialSync
+- (instancetype)init {
+    self = [super init];
+    if (self) { _counted = YES; atomic_store(&_rate, 0.0f); atomic_fetch_add(&g_sync_inits, 1); }
+    return self;
+}
+- (void)dealloc {
+    if (_counted) atomic_fetch_add(&g_sync_deallocs, 1);
+}
+- (CMTime)currentTime { return CMTimeMake(atomic_load(&g_clock_frames), 48000); }
+- (float)rate { return atomic_load(&_rate); }
+- (void)setRate:(float)rate {
+    atomic_store(&_rate, rate);
+    if (rate == 0.0f) atomic_fetch_add(&g_sync_rate0_count, 1);
+}
+- (void)simulateRate:(float)rate { atomic_store(&_rate, rate); }
+- (void)setRate:(float)rate time:(CMTime)time {
+    atomic_store(&_rate, rate);
+    if (rate == 1.0f && CMTIME_COMPARE_INLINE(time, ==, kCMTimeZero))
+        atomic_fetch_add(&g_sync_rate1_zero_count, 1);
+}
+- (void)addRenderer:(id)r { (void)r; atomic_fetch_add(&g_sync_add_count, 1); }
+- (void)removeRenderer:(id)r atTime:(CMTime)t completionHandler:(void (^)(BOOL))h {
+    (void)r; (void)t;
+    atomic_fetch_add(&g_sync_remove_count, 1);
+    if (h) h(YES);
+}
+@end
+
+static unsigned mock_read(void *ctx, float *dst, unsigned frames) {
+    (void)ctx;
+    if (!frames || !dst) {
+        atomic_fetch_add(&g_drain_calls, 1);
+        return 0;
+    }
+    atomic_fetch_add(&g_audio_read_calls, 1);
+    memset(dst, 0, (size_t)frames * 6 * sizeof(float));
+    return frames;
+}
+static void on_fail_cb(void *ctx) {
+    _Atomic int *flag = ctx;
+    atomic_fetch_add(&g_failed_cb_count, 1);
+    atomic_store(flag, 1);
+}
+static void sleep_ms(long ms) {
+    struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
+    nanosleep(&ts, NULL);
+}
+
+int main(void) {
+    audio_system_spatial_test_set_classes([MockSpatialRenderer class], [MockSpatialSync class]);
+    audio_system_spatial_test_set_stall_ns(0);
+
+    /* (a) AVSampleBufferRenderSynchronizerRateDidChangeNotification with rate==0 triggers full renderer+sync rebuild,
+       while rate==1 leaves the running renderer untouched and stale notifications on the old sync are ignored. */
+    @autoreleasepool {
+        _Atomic int dead = 0;
+        atomic_store(&g_failed_cb_count, 0);
+        atomic_store(&g_ready_media, 1);
+        atomic_store(&g_clock_frames, 240);
+        atomic_store(&g_audio_read_calls, 0);
+        atomic_store(&g_drain_calls, 0);
+        void *sh = audio_system_spatial_open(48000, 6, 240, 60, 1.0f, mock_read, on_fail_cb, &dead);
+        if (!sh) { fprintf(stderr, "rate-drop open failed\n"); return 1; }
+        for (int i = 0; i < 100 && atomic_load(&g_audio_read_calls) == 0; i++) sleep_ms(2);
+        if (atomic_load(&g_audio_read_calls) == 0) { fprintf(stderr, "rate-drop never fed\n"); return 1; }
+
+        MockSpatialRenderer *r1 = CFBridgingRelease(audio_system_spatial_test_renderer(sh));
+        MockSpatialSync *s1 = CFBridgingRelease(audio_system_spatial_test_sync(sh));
+        int r_inits0 = atomic_load(&g_renderer_inits);
+        int s_inits0 = atomic_load(&g_sync_inits);
+        int s_rem0 = atomic_load(&g_sync_remove_count);
+        int s_r1_0 = atomic_load(&g_sync_rate1_zero_count);
+
+        /* rate==1 notification must not trigger a rebuild. */
+        [s1 simulateRate:1.0f];
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:AVSampleBufferRenderSynchronizerRateDidChangeNotification
+                          object:s1];
+        sleep_ms(40);
+        if (atomic_load(&g_renderer_inits) != r_inits0 || atomic_load(&g_sync_inits) != s_inits0) {
+            fprintf(stderr, "rate==1 triggered spurious rebuild\n");
+            return 1;
+        }
+
+        /* rate==0 notification must trigger full renderer + sync rebuild. */
+        atomic_store(&g_clock_frames, 0);
+        [s1 simulateRate:0.0f];
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:AVSampleBufferRenderSynchronizerRateDidChangeNotification
+                          object:s1];
+        for (int i = 0; i < 200; i++) {
+            if (atomic_load(&g_sync_rate1_zero_count) > s_r1_0) break;
+            sleep_ms(5);
+        }
+        MockSpatialRenderer *r2 = CFBridgingRelease(audio_system_spatial_test_renderer(sh));
+        MockSpatialSync *s2 = CFBridgingRelease(audio_system_spatial_test_sync(sh));
+        if (!r2 || !s2 || r2 == r1 || s2 == s1 ||
+            atomic_load(&g_renderer_inits) != r_inits0 + 1 ||
+            atomic_load(&g_sync_inits) != s_inits0 + 1 ||
+            atomic_load(&g_sync_remove_count) != s_rem0 + 1 ||
+            atomic_load(&g_sync_rate1_zero_count) != s_r1_0 + 1 ||
+            atomic_load(&dead) || atomic_load(&g_failed_cb_count) != 0) {
+            fprintf(stderr, "rate==0 did not cleanly rebuild renderer+sync (r=%d s=%d dead=%d)\n",
+                    atomic_load(&g_renderer_inits) - r_inits0, atomic_load(&g_sync_inits) - s_inits0, atomic_load(&dead));
+            return 1;
+        }
+
+        /* Stale notification on old sync s1 must not cause a second rebuild. */
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:AVSampleBufferRenderSynchronizerRateDidChangeNotification
+                          object:s1];
+        sleep_ms(40);
+        if (atomic_load(&g_renderer_inits) != r_inits0 + 1 || atomic_load(&g_sync_inits) != s_inits0 + 1) {
+            fprintf(stderr, "stale sync observer triggered spurious rebuild\n");
+            return 1;
+        }
+
+        /* Advancing the rebuilt sync clock resumes feeding. */
+        int reads_before = atomic_load(&g_audio_read_calls);
+        int enq_before = atomic_load(&g_enqueued_count);
+        atomic_store(&g_clock_frames, 480);
+        for (int i = 0; i < 100 && atomic_load(&g_audio_read_calls) <= reads_before; i++) sleep_ms(2);
+        if (atomic_load(&g_audio_read_calls) <= reads_before || atomic_load(&g_enqueued_count) <= enq_before) {
+            fprintf(stderr, "rate==0 rebuild did not resume feeding\n");
+            return 1;
+        }
+        r1 = nil; s1 = nil; r2 = nil; s2 = nil;
+        audio_system_spatial_close(sh);
+    }
+
+    /* (a2) Repeated rate==0 drops with zero clock progress must cap rebuilds and fall back to stereo via on_fail. */
+    @autoreleasepool {
+        _Atomic int dead = 0;
+        atomic_store(&g_failed_cb_count, 0);
+        atomic_store(&g_ready_media, 1);
+        atomic_store(&g_clock_frames, 0);
+        atomic_store(&g_audio_read_calls, 0);
+        audio_system_spatial_test_set_stall_ns(0);
+        void *sh = audio_system_spatial_open(48000, 6, 240, 60, 1.0f, mock_read, on_fail_cb, &dead);
+        if (!sh) { fprintf(stderr, "rate-drop cap open failed\n"); return 1; }
+        for (int round = 0; round < 10 && !atomic_load(&dead); round++) {
+            MockSpatialSync *cur = CFBridgingRelease(audio_system_spatial_test_sync(sh));
+            int r1_before = atomic_load(&g_sync_rate1_zero_count);
+            [cur simulateRate:0.0f];
+            [NSNotificationCenter.defaultCenter
+                postNotificationName:AVSampleBufferRenderSynchronizerRateDidChangeNotification
+                              object:cur];
+            for (int i = 0; i < 200 && !atomic_load(&dead) && atomic_load(&g_sync_rate1_zero_count) == r1_before; i++)
+                sleep_ms(5);
+            cur = nil;
+        }
+        for (int i = 0; i < 100 && !atomic_load(&dead); i++) sleep_ms(5);
+        audio_system_spatial_close(sh);
+        if (!atomic_load(&dead) || atomic_load(&g_failed_cb_count) != 1) {
+            fprintf(stderr, "repeated rate==0 without progress did not fall back: dead=%d cb=%d\n",
+                    atomic_load(&dead), atomic_load(&g_failed_cb_count));
+            return 1;
+        }
+    }
+
+    /* (b) audio_system_spatial_set_paused(1/0): pausing stops feeding cleanly without triggering stall or fallback,
+       and resuming rebuilds renderer+sync and resumes feeding. */
+    @autoreleasepool {
+        _Atomic int dead = 0;
+        atomic_store(&g_failed_cb_count, 0);
+        atomic_store(&g_ready_media, 1);
+        atomic_store(&g_clock_frames, 240);
+        atomic_store(&g_audio_read_calls, 0);
+        atomic_store(&g_enqueued_count, 0);
+        audio_system_spatial_test_set_stall_ns(40000000ull);   /* 40 ms: paused clock freeze must never trip watchdog */
+        void *sh = audio_system_spatial_open(48000, 6, 240, 60, 1.0f, mock_read, on_fail_cb, &dead);
+        if (!sh) { fprintf(stderr, "pause/resume open failed\n"); return 1; }
+        for (int i = 0; i < 100 && atomic_load(&g_audio_read_calls) == 0; i++) sleep_ms(2);
+        MockSpatialRenderer *r1 = CFBridgingRelease(audio_system_spatial_test_renderer(sh));
+        MockSpatialSync *s1 = CFBridgingRelease(audio_system_spatial_test_sync(sh));
+        int r0_before = atomic_load(&g_sync_rate0_count);
+
+        audio_system_spatial_set_paused(sh, 1);
+        sleep_ms(25);
+        int enq_paused = atomic_load(&g_enqueued_count);
+        sleep_ms(120);   /* > 3x stall threshold while paused: must stay alive and enqueue nothing */
+        if (atomic_load(&g_sync_rate0_count) <= r0_before ||
+            atomic_load(&g_enqueued_count) != enq_paused ||
+            atomic_load(&dead) || atomic_load(&g_failed_cb_count) != 0) {
+            fprintf(stderr, "paused state violated: r0=%d->%d enq=%d->%d dead=%d cb=%d\n",
+                    r0_before, atomic_load(&g_sync_rate0_count), enq_paused, atomic_load(&g_enqueued_count),
+                    atomic_load(&dead), atomic_load(&g_failed_cb_count));
+            return 1;
+        }
+
+        int r_inits_before = atomic_load(&g_renderer_inits);
+        int s_inits_before = atomic_load(&g_sync_inits);
+        int s_r1_before = atomic_load(&g_sync_rate1_zero_count);
+        int reads_before = atomic_load(&g_audio_read_calls);
+        atomic_store(&g_clock_frames, 0);
+        audio_system_spatial_test_set_stall_ns(0);
+        audio_system_spatial_set_paused(sh, 0);
+        for (int i = 0; i < 200; i++) {
+            if (atomic_load(&g_sync_rate1_zero_count) > s_r1_before) break;
+            sleep_ms(5);
+        }
+        MockSpatialRenderer *r2 = CFBridgingRelease(audio_system_spatial_test_renderer(sh));
+        MockSpatialSync *s2 = CFBridgingRelease(audio_system_spatial_test_sync(sh));
+        if (!r2 || !s2 || r2 == r1 || s2 == s1 ||
+            atomic_load(&g_renderer_inits) <= r_inits_before ||
+            atomic_load(&g_sync_inits) <= s_inits_before ||
+            atomic_load(&dead) || atomic_load(&g_failed_cb_count) != 0) {
+            fprintf(stderr, "resume did not rebuild renderer+sync cleanly (r_delta=%d s_delta=%d dead=%d)\n",
+                    atomic_load(&g_renderer_inits) - r_inits_before, atomic_load(&g_sync_inits) - s_inits_before,
+                    atomic_load(&dead));
+            return 1;
+        }
+        atomic_store(&g_clock_frames, 480);
+        for (int i = 0; i < 100 && atomic_load(&g_audio_read_calls) <= reads_before; i++) sleep_ms(2);
+        if (atomic_load(&g_audio_read_calls) <= reads_before || atomic_load(&g_enqueued_count) <= enq_paused) {
+            fprintf(stderr, "resume did not restart audio feeding\n");
+            return 1;
+        }
+        r1 = nil; s1 = nil; r2 = nil; s2 = nil;
+        audio_system_spatial_close(sh);
+    }
+
+    /* (a2) Repeated rate==0 drops with zero clock progress must cap rebuilds and fall back to stereo via on_fail. */
+    @autoreleasepool {
+        _Atomic int dead = 0;
+        atomic_store(&g_failed_cb_count, 0);
+        atomic_store(&g_ready_media, 1);
+        atomic_store(&g_clock_frames, 0);
+        atomic_store(&g_audio_read_calls, 0);
+        audio_system_spatial_test_set_stall_ns(0);
+        void *sh = audio_system_spatial_open(48000, 6, 240, 60, 1.0f, mock_read, on_fail_cb, &dead);
+        if (!sh) { fprintf(stderr, "rate-drop cap open failed\n"); return 1; }
+        for (int round = 0; round < 10 && !atomic_load(&dead); round++) {
+            MockSpatialSync *cur = CFBridgingRelease(audio_system_spatial_test_sync(sh));
+            int r1_before = atomic_load(&g_sync_rate1_zero_count);
+            [cur simulateRate:0.0f];
+            [NSNotificationCenter.defaultCenter
+                postNotificationName:AVSampleBufferRenderSynchronizerRateDidChangeNotification
+                              object:cur];
+            for (int i = 0; i < 200 && !atomic_load(&dead) && atomic_load(&g_sync_rate1_zero_count) == r1_before; i++)
+                sleep_ms(5);
+            cur = nil;
+        }
+        for (int i = 0; i < 100 && !atomic_load(&dead); i++) sleep_ms(5);
+        audio_system_spatial_close(sh);
+        if (!atomic_load(&dead) || atomic_load(&g_failed_cb_count) != 1) {
+            fprintf(stderr, "repeated rate==0 without progress did not fall back: dead=%d cb=%d\n",
+                    atomic_load(&dead), atomic_load(&g_failed_cb_count));
+            return 1;
+        }
+    }
+
+    /* (c) Clock-stall watchdog: a single frozen-clock stall rebuilds cleanly and recovers when the clock advances;
+       3 consecutive stalls give up and invoke on_fail once (stereo fallback). */
+    @autoreleasepool {
+        audio_system_spatial_test_set_stall_ns(60000000ull);   /* 60 ms */
+
+        /* c1. Single stall triggers rebuild; advancing clock afterwards prevents fallback. */
+        _Atomic int dead = 0;
+        atomic_store(&g_failed_cb_count, 0);
+        atomic_store(&g_ready_media, 1);
+        atomic_store(&g_clock_frames, 240);
+        atomic_store(&g_audio_read_calls, 0);
+        void *sh = audio_system_spatial_open(48000, 6, 240, 60, 1.0f, mock_read, on_fail_cb, &dead);
+        if (!sh) { fprintf(stderr, "stall c1 open failed\n"); return 1; }
+        MockSpatialRenderer *r1 = CFBridgingRelease(audio_system_spatial_test_renderer(sh));
+        MockSpatialSync *s1 = CFBridgingRelease(audio_system_spatial_test_sync(sh));
+        int r_inits0 = atomic_load(&g_renderer_inits);
+        int s_r1_0 = atomic_load(&g_sync_rate1_zero_count);
+        for (int i = 0; i < 100; i++) {
+            if (atomic_load(&g_sync_rate1_zero_count) > s_r1_0) break;
+            sleep_ms(5);
+        }
+        MockSpatialRenderer *r2 = CFBridgingRelease(audio_system_spatial_test_renderer(sh));
+        MockSpatialSync *s2 = CFBridgingRelease(audio_system_spatial_test_sync(sh));
+        if (!r2 || !s2 || r2 == r1 || s2 == s1 || atomic_load(&dead) || atomic_load(&g_failed_cb_count) != 0) {
+            fprintf(stderr, "stall c1 did not rebuild on single clock stall (r_delta=%d dead=%d)\n",
+                    atomic_load(&g_renderer_inits) - r_inits0, atomic_load(&dead));
+            return 1;
+        }
+        /* Keep clock moving for > 3x stall window: must remain alive with no fallback. */
+        int64_t f = 480;
+        for (int step = 0; step < 20; step++) {
+            f += 480;
+            atomic_store(&g_clock_frames, f);
+            sleep_ms(10);
+        }
+        if (atomic_load(&dead) || atomic_load(&g_failed_cb_count) != 0) {
+            fprintf(stderr, "stall c1 fell back despite advancing clock\n");
+            return 1;
+        }
+        r1 = nil; s1 = nil; r2 = nil; s2 = nil;
+        audio_system_spatial_close(sh);
+
+        /* c2. Persistent frozen clock trips 3 stalls and triggers stereo fallback (on_fail) once. */
+        atomic_store(&dead, 0);
+        atomic_store(&g_failed_cb_count, 0);
+        atomic_store(&g_ready_media, 1);
+        atomic_store(&g_clock_frames, 240);
+        int r_inits_c2 = atomic_load(&g_renderer_inits);
+        sh = audio_system_spatial_open(48000, 6, 240, 60, 1.0f, mock_read, on_fail_cb, &dead);
+        if (!sh) { fprintf(stderr, "stall c2 open failed\n"); return 1; }
+        for (int i = 0; i < 400 && !atomic_load(&dead); i++) sleep_ms(5);
+        audio_system_spatial_close(sh);
+        int rebuilds_c2 = atomic_load(&g_renderer_inits) - r_inits_c2 - 1;
+        if (!atomic_load(&dead) || atomic_load(&g_failed_cb_count) != 1 || rebuilds_c2 < 2) {
+            fprintf(stderr, "stall c2 3-stall fallback failed: dead=%d cb=%d rebuilds=%d\n",
+                    atomic_load(&dead), atomic_load(&g_failed_cb_count), rebuilds_c2);
+            return 1;
+        }
+        audio_system_spatial_test_set_stall_ns(0);
+    }
+
+    /* (e) Dynamic device latency lead (160ms AirPods -> 230ms, 5ms wired -> 150ms, explicit 180ms override,
+           and device hot-switch wired -> AirPods triggering clean rebuild + Multichannel spatial format). */
+    _Atomic int dead_dyn = 0;
+    atomic_store(&g_ready_media, 1);
+    atomic_store(&g_clock_frames, 0);
+    atomic_store(&g_failed_cb_count, 0);
+    audio_system_spatial_test_set_stall_ns(0);
+    audio_system_spatial_test_set_device_latency_ms(5.0);
+    void *h_dyn = audio_system_spatial_open(48000, 6, 240, 0, 1.0f, mock_read, on_fail_cb, &dead_dyn);
+    if (!h_dyn) { fprintf(stderr, "dynamic lead open failed\n"); return 1; }
+    int lms = 0; int64_t lfr = 0; double dlat = -1.0;
+    audio_system_spatial_test_lead(h_dyn, &lms, &lfr, &dlat);
+    id r_wired = CFBridgingRelease(audio_system_spatial_test_renderer(h_dyn));
+    if (lms != 150 || lfr != 7200 || ((MockSpatialRenderer *)r_wired).allowedAudioSpatializationFormats != AVAudioSpatializationFormatMultichannel) {
+        fprintf(stderr, "wired auto lead/format mismatch: lms=%d lfr=%lld fmt=%lu\n",
+                lms, (long long)lfr, (unsigned long)((MockSpatialRenderer *)r_wired).allowedAudioSpatializationFormats);
+        audio_system_spatial_close(h_dyn);
+        return 1;
+    }
+    int r1_before_swap = atomic_load(&g_sync_rate1_zero_count);
+    audio_system_spatial_test_set_device_latency_ms(160.0);
+    audio_system_spatial_device_changed(h_dyn);
+    for (int i = 0; i < 100 && atomic_load(&g_sync_rate1_zero_count) <= r1_before_swap; i++) {
+        struct timespec ts = {0, 5000000};
+        nanosleep(&ts, NULL);
+    }
+    audio_system_spatial_test_lead(h_dyn, &lms, &lfr, &dlat);
+    id r_airpods = CFBridgingRelease(audio_system_spatial_test_renderer(h_dyn));
+    if (lms != 230 || lfr != 11040 || r_airpods == nil || r_airpods == r_wired) {
+        fprintf(stderr, "wired->AirPods hot-switch failed: lms=%d lfr=%lld same=%d\n",
+                lms, (long long)lfr, r_airpods == r_wired);
+        audio_system_spatial_close(h_dyn);
+        return 1;
+    }
+    r_wired = nil;
+    r_airpods = nil;
+    audio_system_spatial_close(h_dyn);
+
+    /* Explicit override (180ms) must ignore 160ms device latency. */
+    void *h_exp = audio_system_spatial_open(48000, 6, 240, 180, 1.0f, mock_read, on_fail_cb, &dead_dyn);
+    if (!h_exp) { fprintf(stderr, "explicit lead open failed\n"); return 1; }
+    audio_system_spatial_test_lead(h_exp, &lms, &lfr, &dlat);
+    audio_system_spatial_close(h_exp);
+    if (lms != 180 || lfr != 8640) {
+        fprintf(stderr, "explicit lead override mismatch: lms=%d lfr=%lld\n", lms, (long long)lfr);
+        return 1;
+    }
+
+    if (atomic_load(&g_renderer_deallocs) != atomic_load(&g_renderer_inits) ||
+        atomic_load(&g_sync_deallocs) != atomic_load(&g_sync_inits)) {
+        fprintf(stderr, "resilience object leak: renderer %d/%d sync %d/%d\n",
+                atomic_load(&g_renderer_deallocs), atomic_load(&g_renderer_inits),
+                atomic_load(&g_sync_deallocs), atomic_load(&g_sync_inits));
+        return 1;
+    }
+
+    puts("spatial feeder rate-drop, pause/resume and clock-stall watchdog ok");
+    return 0;
+}
+'''
+
+
 class AudioRoute(unittest.TestCase):
     def test_route_setting_fold_and_pacing(self):
         compiler = shutil.which('cc')
@@ -1178,6 +1610,32 @@ class AudioRoute(unittest.TestCase):
             run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn('mixer spatial integration ok', run.stdout)
+
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'AVSampleBufferAudioRenderer requires macOS')
+    def test_spatial_feeder_rate_pause_and_stall_watchdog(self):
+        if not shutil.which('xcrun'):
+            self.skipTest('xcrun is required')
+        with tempfile.TemporaryDirectory() as directory:
+            harness = Path(directory) / 'resilience_probe.m'
+            executable = Path(directory) / 'resilience-probe'
+            harness.write_text(SPATIAL_IOS_RESILIENCE_HARNESS)
+            build = subprocess.run(
+                ['xcrun', 'clang', '-std=c11', '-O1', '-fobjc-arc', '-Wall', '-Wextra', '-Werror',
+                 '-fsanitize=undefined', '-fno-sanitize-recover=all',
+                 '-DAUDIO_SPATIAL_TEST=1', '-I' + str(ROOT / 'games/totk/runtime'),
+                 str(harness), str(ROOT / 'games/totk/runtime/audio_spatial.m'),
+                 '-framework', 'Foundation', '-framework', 'AVFoundation', '-framework', 'CoreMedia',
+                 '-framework', 'CoreAudio',
+                 '-o', str(executable)],
+                capture_output=True, text=True, timeout=120)
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+            run = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn('spatial feeder rate-drop, pause/resume and clock-stall watchdog ok', run.stdout)
+            self.assertIn('lead 150 ms (7200 frames, auto, devLat 5.0 ms)', run.stderr)
+            self.assertIn('lead 230 ms (11040 frames, auto, devLat 160.0 ms)', run.stderr)
+            self.assertIn('lead 180 ms (8640 frames, explicit, devLat 160.0 ms)', run.stderr)
 
 
 if __name__ == '__main__':

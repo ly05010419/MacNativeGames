@@ -98,5 +98,9 @@
   "FPS and frame debug info": "FPS et infos de débogage des images",
   "Active players": "Joueurs actifs",
   "Count me as an active player": "Me compter comme joueur actif",
-  "Once a day: a random install id of the device (a hash of the vendor id), the game, platform and version, to count daily, weekly and monthly players. No name, account or game file; the site keeps only a salted hash of the id and no IP": "Une fois par jour : un identifiant d'installation aléatoire de l'appareil (un hachage de l'identifiant fournisseur), le jeu, la plateforme et la version, pour compter les joueurs quotidiens, hebdomadaires et mensuels. Aucun nom, compte ni fichier de jeu ; le site ne garde qu'un hachage salé de l'identifiant et aucune adresse IP"
+  "Once a day: a random install id of the device (a hash of the vendor id), the game, platform and version, to count daily, weekly and monthly players. No name, account or game file; the site keeps only a salted hash of the id and no IP": "Une fois par jour : un identifiant d'installation aléatoire de l'appareil (un hachage de l'identifiant fournisseur), le jeu, la plateforme et la version, pour compter les joueurs quotidiens, hebdomadaires et mensuels. Aucun nom, compte ni fichier de jeu ; le site ne garde qu'un hachage salé de l'identifiant et aucune adresse IP",
+  "Audio": "Audio",
+  "Spatial audio": "Audio spatial",
+  "Auto": "Automatique",
+  "Auto: mixes in 5.1 and routes per output device (system Spatial Audio on AirPods/headphones, spatial speaker mix on built-in speakers, direct 5.1 over HDMI, stereo fold elsewhere). Off: keeps the original stereo output. Takes effect after relaunching the game": "Automatique : mixe en 5.1 et adapte le routage selon la sortie (Audio spatial système sur AirPods/casque, mixage spatial sur les haut-parleurs intégrés, 5.1 direct en HDMI, réduction stéréo ailleurs). Désactivé : conserve la sortie stéréo d'origine. Prend effet au prochain lancement du jeu"
 }

@@ -1,7 +1,9 @@
 /* Exercise real PCM -> submix -> splitter -> submix -> stereo output, without a device or game data. */
 #define AUDIO_MIXER_TEST_HOOKS 1
 #include "../../runtime/audio_mixer.c"
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 
 _Noreturn void runtime_fail(const char *s) { fprintf(stderr, "probe failure: %s\n", s); exit(2); }
 void *ipc_guest(uint64_t at, uint64_t n) { (void)n; return (void *)(uintptr_t)at; }
@@ -794,11 +796,49 @@ static int spatial_output(void) {
     if (!failed) puts("spatial output: stereo fold, 5.1 copy, device pacing, route safety and VR tap passed");
     return failed;
 }
+
+/* Verify audio_mixer_active_channels() reports 2 when spatial audio is off and 6 when TOTK_SPATIAL_AUDIO=auto
+   (and 2 when overridden with TOTK_AUDIO_CHANNELS=2). Run in fresh forked children before the parent caches
+   spatial_on() / g_active_channels. */
+static int check_active_channels_child(int auto_mode, const char *ch_override, int want) {
+    fflush(stdout); fflush(stderr);
+    pid_t pid = fork();
+    if (pid < 0) runtime_fail("fork");
+    if (pid == 0) {
+        unsetenv("TOTK_AUDIO_OFF");
+        if (ch_override) setenv("TOTK_AUDIO_CHANNELS", ch_override, 1);
+        else unsetenv("TOTK_AUDIO_CHANNELS");
+        setenv("TOTK_SPATIAL_AUDIO", auto_mode ? "auto" : "0", 1);
+        int got = audio_mixer_active_channels();
+        if (got != want) {
+            fprintf(stderr, "audio_mixer_active_channels(spatial=%s, ch=%s): got %d, want %d\n",
+                    auto_mode ? "auto" : "0", ch_override ? ch_override : "unset", got, want);
+            _exit(1);
+        }
+        _exit(0);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) runtime_fail("waitpid");
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 1;
+}
+
+static int active_channels_check(void) {
+    int failed = 0;
+    failed += check_active_channels_child(0, "2", 2);
+    failed += check_active_channels_child(1, NULL, 6);
+    failed += check_active_channels_child(1, "2", 2);
+    if (!failed) puts("audio_mixer_active_channels: 2 when off, 6 when auto");
+    return failed;
+}
 #endif
 
 int main(void) {
+    int failed = 0;
+#if AUDIO_HAS_SPATIAL
+    failed += active_channels_check();
+#endif
     setenv("TOTK_AUDIO_OFF", "1", 1); unsetenv("TOTK_AUDIO_CAPTURE");
-    int failed = eos_samples();
+    failed += eos_samples();
     for (int i = 0; i < 4; ++i) failed += run_case(i);
     failed += run_case_51();
     failed += legacy_vr_and_handoff();

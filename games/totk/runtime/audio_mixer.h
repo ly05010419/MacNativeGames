@@ -67,4 +67,5 @@ int audio_mixer_voice_release(AudioRenderer *r, ServerVoice *v);   /* queues the
 int audio_buffer_empty(const AudrenWaveBuffer *b);           /* no samples to decode: played as soon as it is reached */
 int audio_mixer_read(AudioRenderer *r, float *out, int frames);
 int audio_mixer_channels(AudioRenderer *r);
+int audio_mixer_active_channels(void);   /* active output channel count negotiated for this run (2 or 6), shared with ns2_host.c */
 void audio_device_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs);

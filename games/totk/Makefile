@@ -1,7 +1,7 @@
 GAME_DEFINE := -DGAME_TOTK_RT=1   # names this folder: one runtime here builds TotK, BotW, Bananza and Pokopia; every compile carries it (tests/test_game_define.py)
 # What is in runtime/ is in every program, a file added there too (tests/test_runtime_sources.py), but the files here: a
 # program that has one names it.
-SOME_PROGRAMS := aoc_romfs.c audio_spatial.m cheats.c cheat_vm.c game_patches.c game_patches_botw.c game_patches_ns2.c game_patches_v143.c lazy_bind.S \
+SOME_PROGRAMS := aoc_romfs.c audio_ios_route.m audio_spatial.m cheats.c cheat_vm.c game_patches.c game_patches_botw.c game_patches_ns2.c game_patches_v143.c lazy_bind.S \
     ns2_audio_out.c ns2_codec.c ns2_host.c ns2_opus_ms.c offline_host.c ro_host.c settings_service.c switch2_pro.m
 RUNTIME_SRC := $(filter-out runtime/frontend_ios.m $(addprefix runtime/,$(SOME_PROGRAMS)),$(wildcard runtime/*.c runtime/*.m runtime/*.S))
 

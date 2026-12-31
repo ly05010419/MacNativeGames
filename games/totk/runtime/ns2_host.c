@@ -4,6 +4,7 @@
    dm/gfx/hle_vi.c) and its nv::InitCheck (dm/gfx/hle_nv.c), all found on Donkey Kong Bananza. They are matched by the
    game's imports (runtime_override, services.c), like every other host function here. */
 #include "runtime.h"
+#include <TargetConditionals.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -38,12 +39,26 @@ static void audio_set_autotune(unsigned on) { atomic_store(&autotune, on & 1); }
 static unsigned audio_autotune(void) { return atomic_load(&autotune); }
 
 /* ---------- audio: the output device (the aud:u service the host does not serve; seedds/nxnative hle_audren.c, MIT) ----------
-   One built-in speaker, stereo. Its volume is kept and read back, not applied: the Mac's output has the system's own. */
+   Follows the mixer's active output channel count (6 -> AudioTvOutput for discrete 5.1 / spatial audio, else stereo
+   AudioBuiltInSpeakerOutput). Its volume is kept and read back, not applied: the host's output has the system's own. */
+extern int audio_mixer_active_channels(void) __attribute__((weak_import));
+extern int runtime_audio_spatial_enabled(void) __attribute__((weak_import));
 enum { DEVNAME = 0x100 };
-static void out_devname(char *out) { memset(out, 0, DEVNAME); strlcpy(out, "AudioBuiltInSpeakerOutput", DEVNAME); }
+static int audio_channels(void) {
+#if TARGET_OS_IPHONE
+    if (runtime_audio_spatial_enabled && runtime_audio_spatial_enabled() && audio_mixer_active_channels) {
+        int ch = audio_mixer_active_channels();
+        if (ch > 0) return ch;
+    }
+#endif
+    return 2;
+}
+static void out_devname(char *out) {
+    memset(out, 0, DEVNAME);
+    strlcpy(out, audio_channels() >= 6 ? "AudioTvOutput" : "AudioBuiltInSpeakerOutput", DEVNAME);
+}
 static int audio_list_devices(char *names, int n) { if (n <= 0 || !names) return 0; out_devname(names); return 1; }
 static void audio_active_device(char *name) { out_devname(name); }
-static int audio_channels(void) { return 2; }
 static _Atomic float device_volume = 1.0f;
 static void audio_set_volume(const char *name, float v) { (void)name; atomic_store(&device_volume, v); }
 static float audio_volume(const char *name) { (void)name; return atomic_load(&device_volume); }
