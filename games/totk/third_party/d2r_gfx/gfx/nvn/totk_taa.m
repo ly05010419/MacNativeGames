@@ -107,15 +107,18 @@ static struct {
     id<MTLTexture> out, mv, react, dh[2]; int dh_i;   // dh: the depth of this and of the last frame (reactive mask)
     id<MTLComputePipelineState> mv_ps; id<MTL4ArgumentTable> args[TAA_SLOTS]; id<MTLBuffer> par[TAA_SLOTS]; int slot;
 #ifdef GAME_OOT
-    __unsafe_unretained id<MTLTexture> scene;   // the colour target of the pass depth was found in, only compared
+    id<MTLTexture> scene;   // the colour target of the pass depth was found in: held as depth is, or a new texture at its address would compare equal
 #endif
-    __unsafe_unretained id<MTLTexture> depth;   // this frame's G-buffer depth (the game's texture, alive for the frame)
+    /* Held until the frame's end (taa_frame_end): the game's textures are given back when the submissions that used them
+       complete, not when the frame does, and a slow frame has many submissions (crash report 2165, 2026-12-31: the scene
+       depth was freed within the frame, -[NvProg width] at the next pass). */
+    id<MTLTexture> depth;   // this frame's G-buffer depth (the game's texture)
     double cam[84], prev[84]; int cam_ok, prev_ok, jit_pass, failed;
     int active, jit_ok, jit_used;   // active: latched from key 5 at frame end; jit_ok: this frame may jitter (see taa_frame_end)
     int up;                         // latched with active: this frame's temporal pass is the upscale (tup_encode), not key 5's
     uint64_t retry_at;              // a scaler that could not be built is tried again from this frame on
     unsigned jit_i, phases; double jx, jy;   // phases: of the Halton jitter, 16 for key 5, ceil(8 x scale^2) when upscaling
-    __unsafe_unretained id<MTLTexture> last_src; uint64_t frame, encoded_frame;
+    id<MTLTexture> last_src; uint64_t frame, encoded_frame;   // last_src: the scene encoded last, held as depth is, to the end of the next frame
     uint64_t done, resets, missing, second;   // second: further scenes of a frame, left as they are
     /* The fast resolve (see the header): its pipeline and argument tables, its two outputs (each frame reads the other as
        its history), the size they have, and the output of the frame encoded last (the compose shader may come twice). */
@@ -1096,6 +1099,10 @@ void taa_frame_end(void) {
     int fast = taa_fast_enabled();
     if (fast != g.fast) { g.fast = fast; g.prev_ok = 0; }   // the other resolve starts its history afresh
     g.frame++; gfx_retired_sweep(&g.old, g.rs, g.frame, TAA_OLD); g.depth = nil; g.cam_ok = 0; g.jit_pass = 0; g.jit_used = 0;
+    if (g.encoded_frame != g.frame) g.last_src = nil;   // nothing was encoded in the frame that ended
+#ifdef GAME_OOT
+    g.scene = nil;
+#endif
     if (g.lit_first >= 0 && g.lit_n && g.lit_first + 1 != g.lit_learn) {   // the scene pass where blending into the scene starts (a heuristic, totk_taa.h)
         g.lit_learn = g.lit_first + 1;
         TLOG("transparents: the scene is copied before scene pass %d of %d (the first with a blended draw)", g.lit_first, g.lit_n);

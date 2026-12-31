@@ -3,7 +3,8 @@
    1. Objects replaced faster than the frames in flight end: every one leaves the residency set, none before its time,
       and without waiting for another replacement.
    2. The compose draw a second time in one frame, on the picture the first one made (another format with HDR on): one
-      anti-aliased scene a frame, so no scaler is built again. */
+      anti-aliased scene a frame, so no scaler is built again.
+   3. The game gives a scene texture back within the frame: it lives until the frame ends, and no longer (report 2165). */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include TAA_FILE
@@ -63,6 +64,36 @@ static int composed_twice(id<MTLDevice> d) {
     return 0;
 }
 #endif
+static int given_back(id<MTLDevice> d) {
+    __weak id<MTLTexture> depth, src;
+    @autoreleasepool {
+        id<MTLTexture> t = tex(d, MTLPixelFormatDepth32Float, 640, 360), s = tex(d, MTLPixelFormatRG11B10Float, 640, 360);
+        depth = t; src = s; g.depth = t; g.last_src = s; g.encoded_frame = g.frame + 1;
+    }
+    CHECK(depth && src, "the game's textures were let go within the frame");
+    @autoreleasepool { taa_frame_end(); }
+    CHECK(!depth, "the depth is held after its frame");
+    CHECK(src, "the scene went before its dump");
+    @autoreleasepool { taa_frame_end(); }
+    CHECK(!src, "the scene is held after a frame without one");
+#ifdef GAME_OOT   /* the pass that crashed: a second depth texture of the same scene target, after the first went away */
+    int was = g.active, jit = g.jit_ok; g.active = g.jit_ok = 1;
+    id<MTLTexture> colour = tex(d, MTLPixelFormatRG11B10Float, 640, 360);
+    @autoreleasepool {
+        MTL4RenderPassDescriptor *p = [MTL4RenderPassDescriptor new];
+        p.colorAttachments[0].texture = colour; p.depthAttachment.texture = tex(d, MTLPixelFormatDepth32Float, 640, 360);
+        CHECK(taa_pass(p) == 2, "the scene pass was not found");
+    }
+    @autoreleasepool {
+        MTL4RenderPassDescriptor *p = [MTL4RenderPassDescriptor new];
+        p.colorAttachments[0].texture = colour; p.depthAttachment.texture = tex(d, MTLPixelFormatDepth32Float, 640, 360);
+        CHECK(taa_pass(p) == 1, "the colour pass is not jittered");
+    }
+    g.active = was; g.jit_ok = jit; taa_frame_end();
+    CHECK(!g.scene && !g.depth, "held after the frame");
+#endif
+    return 0;
+}
 int main(void) { @autoreleasepool {
     id<MTLDevice> d = MTLCreateSystemDefaultDevice();
     if (!d || ![d supportsFamily:MTLGPUFamilyMetal4]) return 77;
@@ -71,5 +102,6 @@ int main(void) { @autoreleasepool {
     if (composed_twice(d)) return 1;
 #endif
     if (retire(d)) return 1;
+    if (given_back(d)) return 1;
     puts("ok"); return 0;
 } }

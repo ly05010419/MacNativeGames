@@ -1,4 +1,5 @@
-"""Edge smoothing gives back what it replaces, and takes one scene a frame (reports 1661-1663: 24 GB after videos)."""
+"""Edge smoothing gives back what it replaces, and takes one scene a frame (reports 1661-1663: 24 GB after videos).
+The game's textures it remembers are held to the frame's end (report 2165)."""
 from pathlib import Path
 import subprocess
 import sys
@@ -12,6 +13,7 @@ HEADER = ROOT / 'shared' / GFX / 'gfx_retired.h'
 COPIES = {
     'totk': ('games/totk', 'totk_taa.m', ()),
     'botw190': ('games/totk', 'totk_taa.m', ('GAME_BOTW=1', 'GAME_BOTW190=1')),
+    'oot': ('games/oot', 'totk_taa.m', ('GAME_OOT=1',)),
     'splr': ('games/totk', 'totk_taa.m', ('GAME_SPLR=1',)),
     'fefw': ('games/fefw', 'fefw_taa.m', ()),
     'mvdk': ('games/mvdk', 'totk_taa.m', ('GAME_MVDK=1',)),
@@ -28,6 +30,7 @@ class OneList(unittest.TestCase):
                     text = path.read_text()
                     self.assertTrue('#include "gfx_retired.h"' in text, 'has a list of its own')
                     self.assertFalse('int nold' in text, 'has a table that fills up')
+                    self.assertFalse('__unsafe_unretained' in text, "remembers a texture of the game's without holding it")
                     self.assertTrue((path.parent / 'gfx_retired.h').exists(), 'the header is not beside the file')
                     self.assertEqual((path.parent / 'gfx_retired.h').resolve(), HEADER.resolve())
 
