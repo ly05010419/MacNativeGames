@@ -131,10 +131,11 @@ class TheEngine(unittest.TestCase):
         self.src = game_text(CHEATS)
 
     def test_mac_only(self):
-        """An iPhone's code is a signed file's shared pages: no cheat may write it (loader.c)."""
-        self.assertIn('#if !TARGET_OS_IPHONE', self.src.split('\n#include "runtime.h"')[0])
+        """An iPhone's code is a signed file's shared pages: no cheat may remap or write code on iOS (loader.c / cheats.c)."""
+        self.assertIn('#if !TARGET_OS_IPHONE', self.src)
         loader = game_text((ROOT/'games/totk/runtime/loader.c'))
-        self.assertEqual(loader.count('#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE'), 2)
+        self.assertEqual(loader.count('#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE'), 1)
+        self.assertIn('#if defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)\n if(!strcmp(argv[2],"boot"))runtime_cheats_start();', loader)
 
     def test_the_runtime_patches_are_seen_around_them(self):
         loader = game_text((ROOT/'games/totk/runtime/loader.c'))
@@ -891,9 +892,10 @@ class TheNintendoSwitch2EditionsCheats(unittest.TestCase):
         # the loader starts the engine (and the input file's "cheat" command reaches it) on the Editions too: a GAME_NS2 build
         # leaves GAME_TOTK and GAME_BOTW unset (run k2-cheats, 2026-12-12: linked but never started, no "[cheats]" line)
         guard = '#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE'
+        zelda_guard = '#if defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)'
         loader = (ROOT/'games/totk/runtime/loader.c').read_text()
         self.assertIn(guard + '\n /* cheats.c:', loader)
-        self.assertIn(guard + '\n if(!strcmp(argv[2],"boot"))runtime_cheats_start();', loader)
+        self.assertIn(zelda_guard + '\n if(!strcmp(argv[2],"boot"))runtime_cheats_start();', loader)
         self.assertIn(guard + '\n            runtime_cheats_set(', (ROOT/'games/totk/runtime/input_file.h').read_text())
 
     @unittest.skipUnless(sys.platform == 'darwin', 'built with Xcode')

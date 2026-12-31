@@ -112,6 +112,11 @@ void *runtime_symbol(const char *name) {
 #endif
 }
 uint8_t *runtime_module_base(const char *name){for(unsigned i=0;i<NM;i++)if(!strcmp(modules[i].name,name))return modules[i].base;return NULL;}
+const Module *runtime_main_module(void){
+ unsigned n=__atomic_load_n(&module_count,__ATOMIC_ACQUIRE);
+ for(unsigned i=0;i<n;i++)if(modules[i].name&&!strcmp(modules[i].name,"main"))return &modules[i];
+ return NULL;
+}
 /* Is pc in a module's original code (not in the patch area, where rewritten windows and gates are)? Called from a signal
    handler (threads.c, asynchronous preemption, both games): only reads the module table. */
 #ifdef GAME_LOADS_NRO
@@ -192,6 +197,27 @@ int runtime_module_query(uint64_t address,uint64_t *base,uint64_t *size,unsigned
   while(hi<end&&module_page_permission(i,hi)==perm)hi+=4096;
   pthread_mutex_unlock(&module_permission_lock);
   *base=start+lo;*size=hi-lo;*state=data?4:3;*permission=perm&7;*attribute=perm&16;return 1;
+ }
+ return 0;
+}
+int runtime_module_write_if_writable(uint64_t addr,const void *in,size_t n){
+ if(!in||!n||n>UINT32_MAX||addr+n<addr)return 0;
+ unsigned nm=__atomic_load_n(&module_count,__ATOMIC_ACQUIRE);
+ for(unsigned i=0;i<nm;i++){
+  Module *m=&modules[i];uint64_t base=(uintptr_t)m->base;
+  if(!base)continue;
+  if(addr<base?(base-addr>=n):(addr-base>=m->size))continue;
+  if(addr<base||addr-base<m->data_off||addr-base>=m->key_off||n>m->key_off-(addr-base))return 0;
+  uint64_t rel=addr-base,first=m->data_off+((rel-m->data_off)&~4095ULL),end=rel+n;
+  int rc=1;
+  pthread_mutex_lock(&module_permission_lock);
+  for(uint64_t off=first;off<end;off+=4096){
+   unsigned perm=module_page_permission(i,off);
+   if(!(perm&2)||(perm&4)){rc=0;break;}
+  }
+  if(rc==1&&vm_write(mach_task_self(),(vm_address_t)addr,(vm_offset_t)(uintptr_t)in,(mach_msg_type_number_t)n)!=KERN_SUCCESS)rc=-1;
+  pthread_mutex_unlock(&module_permission_lock);
+  return rc;
  }
  return 0;
 }
@@ -870,8 +896,8 @@ int main(int argc,char **argv) {
 #endif
  verify_identity(!strcmp(argv[2],"probe-identity-negative"));
  for(unsigned i=0;i<NM;i++){seal(&modules[i]);check_permissions(&modules[i]);}
-#if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
- if(!strcmp(argv[2],"boot"))runtime_cheats_start();   /* cheats.c: the cheat file of this build, its thread */
+#if defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)
+ if(!strcmp(argv[2],"boot"))runtime_cheats_start();   /* cheats.c: the cheat file of this build, its thread (iOS: data-only safe mode) */
 #endif
 #if (defined(TOTK_GAME_V143) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE
  if(!strcmp(argv[2],"probe-quest-fov")){extern void runtime_totk_projection_probe(void);runtime_totk_projection_probe();return 0;}
