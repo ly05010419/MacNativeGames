@@ -325,8 +325,15 @@ static dispatch_semaphore_t g_ka_idle;   // signalled when g_q4_inflight drops t
 static pthread_mutex_t g_bg_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_bg_cv = PTHREAD_COND_INITIALIZER;
 static _Atomic int g_app_inactive;
+static _Atomic uint64_t g_app_resumed_ns;
 void mtl_app_active(int active) {
-    pthread_mutex_lock(&g_bg_mu); atomic_store(&g_app_inactive, !active); pthread_cond_broadcast(&g_bg_cv); pthread_mutex_unlock(&g_bg_mu);
+    pthread_mutex_lock(&g_bg_mu);
+    /* Publish the resume anchor BEFORE clearing g_app_inactive so the watchdog's acquire-load of inactive==0
+       always observes the fresh resume timestamp. */
+    if (active) atomic_store_explicit(&g_app_resumed_ns, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), memory_order_release);
+    atomic_store_explicit(&g_app_inactive, !active, memory_order_release);
+    pthread_cond_broadcast(&g_bg_cv);
+    pthread_mutex_unlock(&g_bg_mu);
 }
 static void bg_gate(void) {
     if (!atomic_load_explicit(&g_app_inactive, memory_order_relaxed)) return;
@@ -4039,6 +4046,13 @@ static uint64_t gpu_stall_ns(uint64_t now, uint64_t since, uint64_t first) {
 static uint64_t gpu_watch_from(uint64_t last_look, uint64_t now, uint64_t from) {
     return now > last_look && now - last_look > GPU_WATCH_GAP_NS ? now : from;
 }
+/* Active-only stall duration for iOS/macOS: returns 0 while the app is inactive (Control Center, app switcher, lock
+   screen) and re-anchors the reference at resume so inactive wall-clock time is never charged to the hang limit. */
+static uint64_t gpu_stall_active_ns(uint64_t now, uint64_t since, uint64_t first, int inactive, uint64_t resumed) {
+    if (inactive) return 0;
+    if (resumed > since) since = resumed;
+    return gpu_stall_ns(now, since, first);
+}
 static void *gpu_watchdog_main(void *arg) {
     pthread_setname_np("nvn-gpu-watchdog");
     const uint64_t limit = (uint64_t)(intptr_t)arg * 1000000000ull;
@@ -4049,11 +4063,33 @@ static void *gpu_watchdog_main(void *arg) {
         if (back != from)
             MLOG("GPU 看门狗：整个程序停了 %.0f 秒（被系统暂停或卡住），从现在重新计时", (now - last_look) / 1e9);
         last_look = now; from = back;
+        /* iOS pauses GPU execution while the app is inactive (Control Center, app switcher, lock screen): do not charge
+           inactive wall-clock time to the 10-second hang limit, and re-anchor the reference at resume. */
+        if (atomic_load_explicit(&g_app_inactive, memory_order_acquire)) continue;
         uint64_t committed = atomic_load(&g_cbw_committed), completed = atomic_load(&g_cbw_completed);
         if (committed == completed) continue;
         uint64_t since = atomic_load(&g_cbw_last_done_ns), first = atomic_load(&g_cbw_last_commit_ns);
         if (from > first) first = from;   // the process stood still: not before it went on
-        uint64_t stalled = gpu_stall_ns(clock_gettime_nsec_np(CLOCK_UPTIME_RAW), since, first);
+        uint64_t resumed = atomic_load_explicit(&g_app_resumed_ns, memory_order_acquire);
+        uint64_t stalled = gpu_stall_active_ns(clock_gettime_nsec_np(CLOCK_UPTIME_RAW), since, first, 0, resumed);
+        if (stalled <= limit) continue;
+        /* Re-verify under g_bg_mu so a thread preemption spanning an inactive/resume transition or process stall
+           cannot charge inactive/paused wall-clock time or abort on a stale pre-transition snapshot. */
+        pthread_mutex_lock(&g_bg_mu);
+        int inactive = atomic_load_explicit(&g_app_inactive, memory_order_acquire);
+        resumed = atomic_load_explicit(&g_app_resumed_ns, memory_order_acquire);
+        committed = atomic_load(&g_cbw_committed); completed = atomic_load(&g_cbw_completed);
+        since = atomic_load(&g_cbw_last_done_ns); first = atomic_load(&g_cbw_last_commit_ns);
+        const uint64_t check_now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        const uint64_t check_back = gpu_watch_from(last_look, check_now, from);
+        const uint64_t check_gap = check_back != from ? check_now - last_look : 0;
+        last_look = check_now; from = check_back;
+        if (from > first) first = from;
+        stalled = (committed == completed) ? 0
+            : gpu_stall_active_ns(check_now, since, first, inactive, resumed);
+        pthread_mutex_unlock(&g_bg_mu);
+        if (check_gap)
+            MLOG("GPU 看门狗：整个程序停了 %.0f 秒（被系统暂停或卡住），从现在重新计时", check_gap / 1e9);
         if (stalled > limit) stop_notice_gpu(0);
         if (stalled > limit)
             MDIE("GPU 看门狗：%llu 个命令缓冲提交后 %.0f 秒没有任何完成（GPU 挂起），停止游戏以保护系统；TOTK_GPU_HANG_S 调整或 =0 关闭",
