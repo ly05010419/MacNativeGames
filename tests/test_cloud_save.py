@@ -1,6 +1,7 @@
 """Real folder-sync transactions: separate user identities, backups and invalid remote metadata."""
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -152,6 +153,36 @@ class ChangedSyncFolder(unittest.TestCase):
 
     def state(self, profile):
         return plistlib.loads((profile / f'cloud-sync/{A}.plist').read_bytes())
+
+    def test_same_generation_with_different_saves_keeps_both(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cloud, profile, offline = root / 'cloud', root / 'profile', root / 'offline'
+            current = Path('Users') / A / 'Saves/current'
+            # Two devices each publish generation 1 before seeing the other's upload.
+            self.run_save(cloud, profile, A, 'mismatch')  # writes "local copy"
+            self.run_save(offline, root / 'other', A, 'push')
+            before = self.state(profile)
+            remote = plistlib.loads((offline / current / 'sync.plist').read_bytes())
+            self.assertEqual(before['gen'], remote['gen'])
+            self.assertNotEqual(before['hash'], remote['hash'])
+
+            # The provider delivers the other upload, plus a conflict copy.
+            folder = cloud / current
+            shutil.copytree(offline / current, folder, dirs_exist_ok=True)
+            (folder / 'progress 2.sav').write_text('local copy')
+            delivered = {f.name: f.read_bytes() for f in folder.iterdir()}
+            self.run_save(cloud, profile, A, 'played')
+            self.assertEqual((profile / f'save/{A}/progress.sav').read_text(), 'played here')
+            self.assertEqual((folder / 'progress.sav').read_text(), A)
+            self.assertEqual({f.name: f.read_bytes() for f in folder.iterdir()}, delivered)
+            self.assertEqual(self.state(profile), before)
+
+            # Once the two saves match, the next save can upload normally.
+            self.run_save(cloud, profile, A, 'push')
+            self.run_save(cloud, profile, A, 'played')
+            self.assertEqual((folder / 'progress.sav').read_text(), 'played here')
+            self.assertEqual(self.state(profile)['gen'], remote['gen'] + 1)
 
     def test_a_new_empty_folder_gets_the_next_save(self):
         with tempfile.TemporaryDirectory() as tmp:
