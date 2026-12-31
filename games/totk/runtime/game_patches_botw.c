@@ -19,6 +19,7 @@
 #include "botw_heap_patch.h"   /* startup/root heap sizes above 4 GiB */
 #ifdef GAME_BOTW190
 #include "botw_phys_tick.h"    /* 1.9.0 Havok deactivation pacing at high fps (TOTK_PHYS_TICK) */
+#include "botw190_ios_cheats.h" /* 1.9.0 RX-safe iOS build-time toggleable built-in cheat veneers */
 #endif
 #include "botw_output_heaps.h"
 #include "../third_party/d2r_gfx/gfx/nvn/mfx_target.h"   /* mfx_target_pack: 4K + MetalFX's fixed 5K output */
@@ -1354,6 +1355,76 @@ void runtime_fov_scale_set(double k) {   /* the settings panel: at once (the cam
             now * 57.29578f, fov_result(now, f) * 57.29578f);
 }
 #endif
+#ifdef GAME_BOTW190
+/* Breath of the Wild 1.9.0 RX-safe iOS build-time toggleable built-in cheats (botw190_ios_cheats.h):
+   installed only during iOS export (TOTK_EXPORT_IOS) and verified on device (CODE_PATCHED_AT_BUILD), so macOS keeps
+   its retail words untouched for runtime/cheats.c and TOTK_PCHTXT. Runtime toggling updates only the atomic 32-bit
+   bitmask on the writable trailing data page (+0x60), never RX code pages. Default is 0 (all OFF). */
+static _Atomic uint32_t *g_botw190_ios_cheats_slot;
+static _Atomic uint32_t g_botw190_ios_cheats_supported;
+static void patch_botw190_ios_cheats(Module *m) {
+    if (!ios_code()) return;
+    uint64_t data_off = (m->file_size + 0x3fff) & ~0x3fffULL;
+    if (data_off + 0x4000 != m->size || (data_off & 0xfff) || ((uintptr_t)m->base & 0xfff))
+        runtime_fail("botw190 iOS cheats: data page layout");
+    uint32_t veneer[BOTW190_IOS_CHEATS_STUB_WORDS], branches[BOTW190_IOS_CHEATS_SITE_COUNT];
+    if (!botw190_ios_cheats_build(m->text_end, data_off, veneer, branches))
+        runtime_fail("botw190 iOS cheats: veneer layout or branch range");
+    const uint64_t stub = botw190_ios_cheats_stub_at(m->text_end);
+    for (unsigned i = 0; !CODE_PATCHED_AT_BUILD && i < BOTW190_IOS_CHEATS_SITE_COUNT; i++) {
+        uint32_t have;
+        memcpy(&have, m->base + botw190_ios_cheat_sites[i].off, 4);
+        if (have != botw190_ios_cheat_sites[i].retail) {
+            fprintf(stderr, "[botw] iOS cheat (%s) main+%#x: found %08x expected %08x\n",
+                    botw190_ios_cheat_sites[i].name, botw190_ios_cheat_sites[i].off,
+                    have, botw190_ios_cheat_sites[i].retail);
+            runtime_fail("botw190 iOS cheats require the 1.9.0 retail instructions");
+        }
+    }
+    for (unsigned i = 0; !CODE_PATCHED_AT_BUILD && i < BOTW190_IOS_CHEATS_STUB_BYTES; i++)
+        if (m->base[stub + i]) runtime_fail("botw190 iOS cheats: veneer padding not empty");
+    for (unsigned i = 0; !CODE_PATCHED_AT_BUILD && i < 4u; i++)
+        if (m->base[data_off + BOTW190_IOS_CHEATS_SLOT + i]) runtime_fail("botw190 iOS cheats: data slot not empty");
+    put_words(m, stub, veneer, BOTW190_IOS_CHEATS_STUB_WORDS, "botw190 iOS cheats veneer");
+    for (unsigned i = 0; i < BOTW190_IOS_CHEATS_SITE_COUNT; i++)
+        put_word(m, botw190_ios_cheat_sites[i].off, branches[i], "botw190 iOS cheats");
+    g_botw190_ios_cheats_slot = (_Atomic uint32_t *)(void *)(m->base + data_off + BOTW190_IOS_CHEATS_SLOT);
+    uint32_t initial = 0u;
+    if (CODE_PATCHED_AT_BUILD) {
+        const char *env = getenv("TOTK_BOTW_CHEATS");
+        int bad = 0;
+        botw190_ios_cheats_parse_env(env, &initial, &bad);
+        if (bad) fprintf(stderr, "[botw] TOTK_BOTW_CHEATS=%s: invalid mask/names; all cheats off\n", env);
+    }
+    atomic_store_explicit(g_botw190_ios_cheats_slot, initial, memory_order_release);
+    atomic_store_explicit(&g_botw190_ios_cheats_supported, BOTW190_IOS_CHEAT_ALL, memory_order_release);
+    fprintf(stderr, "[botw] iOS built-in cheats: 4 cheats (7 RX-safe veneers at +%#llx, mask at data+%#x, initial %#x; TOTK_BOTW_CHEATS)\n",
+            (unsigned long long)stub, BOTW190_IOS_CHEATS_SLOT, initial);
+}
+int runtime_botw190_ios_cheats_available(void) {
+    return g_botw190_ios_cheats_slot != NULL && atomic_load_explicit(&g_botw190_ios_cheats_supported, memory_order_acquire) != 0u;
+}
+uint32_t runtime_botw190_ios_cheats_supported(void) {
+    return atomic_load_explicit(&g_botw190_ios_cheats_supported, memory_order_acquire);
+}
+uint32_t runtime_botw190_ios_cheats_mask(void) {
+    if (!g_botw190_ios_cheats_slot) return 0u;
+    return atomic_load_explicit(g_botw190_ios_cheats_slot, memory_order_acquire);
+}
+int runtime_botw190_ios_cheat_set(uint32_t bits, int on) {
+    uint32_t supported = atomic_load_explicit(&g_botw190_ios_cheats_supported, memory_order_acquire);
+    if (!g_botw190_ios_cheats_slot || !bits || (bits & ~supported)) return 0;
+    if (on) atomic_fetch_or_explicit(g_botw190_ios_cheats_slot, bits, memory_order_release);
+    else atomic_fetch_and_explicit(g_botw190_ios_cheats_slot, ~bits, memory_order_release);
+    return 1;
+}
+int runtime_botw190_ios_cheats_set_mask(uint32_t mask) {
+    uint32_t supported = atomic_load_explicit(&g_botw190_ios_cheats_supported, memory_order_acquire);
+    if (!g_botw190_ios_cheats_slot || (mask & ~supported)) return 0;
+    atomic_store_explicit(g_botw190_ios_cheats_slot, mask, memory_order_release);
+    return 1;
+}
+#endif
 #ifdef GAME_BOTW
 /* Font raster size, 1.9.0 and 1.6.0 (the owner, 2026-10-23: "patch the font size up by canvas height / 720"). The Chinese and Korean
    languages (region languages 13, 14, 15 and 17; the others use bitmap fonts, Font/Font_%s.bfarc) draw their text with
@@ -1764,6 +1835,7 @@ void runtime_game_patches(Module *m) {
     botw_mouse_camera_install(m);
 #endif
     patch_picked(m);   /* after the stubs at the patch area's end (patch_font_size, patch_capture_res) */
+    patch_botw190_ios_cheats(m);
 #endif
     { const char *a = getenv("TOTK_EXCL_ACQUIRE");
       if (ios_code() || !a || strcmp(a, "0")) {

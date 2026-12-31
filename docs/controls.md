@@ -219,7 +219,7 @@ The settings panel's **Cheats** page runs Atmosphère cheat files, the format Sw
 
 For 1.4.3 the app also has a set of its own (listed first under "MacNativeGames", written by us, nothing to download): rupees 999,999, 40 hearts, 3 stamina wheels, full battery, 20 / 14 / 20 weapon, bow and shield slots, every material and Zonai device at 999, Attack Up or Defense Up Lv3 (kept at 30 minutes while on), the current meal effect at its top level, add the Master Sword, Hylian Shield or Demon King's Bow (with the game's own durability; not when you have it or the pouch is full), add armour (8 sets, none twice), Autobuild without Zonaite, and Zonai devices and Autobuild in shrines. The "add" cheats add once each time they are switched on; switch off and on to add again.
 
-Breath of the Wild 1.9.0 has the same page, with one cheat of its own: weapons, bows and shields never wear out. Use it in place of the two durability cheats of the downloaded file, which cannot be switched on here.
+Breath of the Wild 1.9.0 has the same page, with four cheats of its own: equipment never wears out, invincible including ice water, infinite stamina, and infinite arrows. Each is written only while the word is still the game's own. Use the durability one in place of the two durability cheats of the downloaded file, which cannot be switched on here.
 
 Breath of the Wild Nintendo Switch 2 Edition has the same page, with four cheats of its own: equipment never wears out, invincible including ice water, infinite stamina, and infinite arrows. Each is written only while the word is still the game's own.
 
