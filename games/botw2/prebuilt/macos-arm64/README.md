@@ -12,5 +12,6 @@ makes no other game's players translate theirs again (2026-12-11).
   targets + 1)), `0018` (Ampere 64-bit float arithmetic: F2F with a double side, DADD, DMUL, DFMA, lowered to single
   precision for Metal), `0019` (a diagnostic, off by default), `0020` (instruction 0x80d, the compiler's guard band cull
   in 2,447 of this game's 8,939 vertex shaders: no vertex leaves early) and `0021` (64-bit integer conversions, the carries
-  of IMAD and more deferred register writes: 5 compute shaders of its movie upscaler).
+  of IMAD and more deferred register writes: 5 compute shaders of its movie upscaler), `0024` and `0025` (that upscaler again, as in
+  `games/totk2`: a matrix load waits for the stores of the other threads, and the matrices stay in registers; its 40 shaders with an HMMA).
   `TensorMsl.cs` halves the matrix scratch of a shader over Metal's 32,768 bytes of threadgroup memory (one here).

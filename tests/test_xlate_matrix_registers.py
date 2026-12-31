@@ -26,7 +26,7 @@ from test_translator_recipes import built_here, inst, mov, recipe  # noqa: E402
 from test_xlate_ldsm_barriers import BAR, EXIT, PT, SAVE, START, branch, loop, order, skipped_by_half  # noqa: E402
 
 FIX = '0025-ampere-matrix-parts-stay-in-registers.patch'
-TRANSLATOR = ROOT / 'games/totk2/prebuilt/macos-arm64'
+TRANSLATORS = [ROOT / f'games/{game}/prebuilt/macos-arm64' for game in ('totk2', 'botw2')]   # the two games with this network
 RZ = 255
 WORD = 4 << 9                                # the size of a memory access: 32 bits
 LESS = 1 << 12 | 1 << 9 | 7 << 20 | PT       # ISETP: P0 = Ra < b
@@ -259,17 +259,19 @@ PLAIN = {
 
 @unittest.skipUnless(sys.platform == 'darwin' and platform.machine() == 'arm64', 'the translators are macOS arm64 programs')
 class MatrixRegisters(unittest.TestCase):
+    translator = TRANSLATORS[0]
+
     def translate(self, out, code, threads=THREADS):
         """The Metal text and the bindings that the game's translator makes of a program"""
         (out / 'program.code').write_bytes(code)
         request = dict(variant='program', stage='cs', arch='sm86', code=str(out / 'program.code'), c1='', local=[threads, 1, 1], shared=4096, depth_minus_w=False)
-        done = subprocess.run([str(TRANSLATOR / 'totk_xlate'), '--service', '--spirv-cross', '/usr/bin/true', '--out', str(out), '--chain', 'matrix-registers-test'],
+        done = subprocess.run([str(self.translator / 'totk_xlate'), '--service', '--spirv-cross', '/usr/bin/true', '--out', str(out), '--chain', 'matrix-registers-test'],
                               input=json.dumps(request) + '\n', capture_output=True, text=True, timeout=120)
         self.assertTrue(json.loads(done.stdout)['ok'], done.stdout + done.stderr)
         return (out / 'program_b.metal').read_text(), json.loads((out / 'program_b.json').read_text())['bindings']
 
-    def test_only_this_games_translator(self):
-        self.assertEqual([folder for folder in built_here() if FIX in recipe(folder)], [TRANSLATOR])
+    def test_only_these_games_translators(self):
+        self.assertEqual([folder for folder in built_here() if FIX in recipe(folder)], TRANSLATORS)
 
     def test_where_plain_accesses_get_a_barrier(self):
         with tempfile.TemporaryDirectory() as work:
@@ -316,6 +318,10 @@ class MatrixRegisters(unittest.TestCase):
                 self.assertEqual(p.returncode, 0, err)
                 self.assertEqual((work / 'in').read_bytes(), inputs)
                 (self.assertEqual if name == 'right' else self.assertNotEqual)((work / 'out').read_bytes(), bytes(pools[END + GAP]))
+
+
+class BreathOfTheWildMatrixRegisters(MatrixRegisters):
+    translator = TRANSLATORS[1]
 
 
 if __name__ == '__main__':
