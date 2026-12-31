@@ -1872,6 +1872,7 @@ float runtime_aspect_now(void) { return 0; }
 #include <stdatomic.h>
 #include <stdint.h>
 #include <TargetConditionals.h>
+#include <arm_neon.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1881,10 +1882,6 @@ float runtime_aspect_now(void) { return 0; }
    hex), already checked against the original image and the rewrite; here every site is checked again against the loaded
    bytes, and a mismatch stops the start (a wrong version or a rewritten word must never be patched).
    PLA_PATCHES=<slug>,<slug>,... picks them (the launcher sets it from the settings; unset or empty: none). */
-	/* Experimental 60 fps track switched at runtime (key 5): the game's own frame step reads our word, so flipping the
-	   7 instructions back and forth is enough - the pacer follows runtime_frame_step_active(). */
-	static uint8_t *g_step_site; static uint32_t *g_step_orig, *g_step_repl; static int g_step_can_toggle;
-	void runtime_frame_step_toggle(void);
 static int apply_realtime(Module *m, int strict);
 static int pla_realtime_mode(void);
 static int hexbytes(const char *s, uint8_t *out, size_t cap, size_t *n) {
@@ -1955,12 +1952,16 @@ void runtime_game_patches(Module *main_module) {
    TaskManager::Update (main+0x282841c), which subtracts it from every task timer — that float is the game's own
    per-frame step. The main loop's conversion is replaced by a load of the seconds lane:
      main+0x27814b4  ldr  d0,[x0,#8]          -> adrp x9, <page>
-     main+0x27814b8  mov  x8,#0xcd6500000000  -> ldr  s0,[x9,#4]     seconds lane
-     main+0x27814bc  movk x8,#0x41cd,lsl#48   -> nop
-     main+0x27814c0  fmov d1,x8               -> nop
-     main+0x27814c4  scvtf d0,d0              -> nop
-     main+0x27814c8  fdiv d0,d0,d1            -> nop
+     main+0x27814b8  mov  x8,#0xcd6500000000  -> ldr  q1,[x9,#16]    {our seconds, scale of the game's clock}
+     main+0x27814bc  movk x8,#0x41cd,lsl#48   -> ldr  d0,[x0,#8]
+     main+0x27814c0  fmov d1,x8               -> scvtf d0,d0
+     main+0x27814c4  scvtf d0,d0              -> fmla d1,d0,v1.d[1]  our seconds + clock * scale
+     main+0x27814c8  fdiv d0,d0,d1            -> fcvt s0,d1
      main+0x27814cc  fcvt s0,d0               -> nop
+   The code stays as it is while the game runs: {seconds, 0} is the 60 fps track and {0, 1e-9} the game's own step, and
+   key 5 stores the one or the other (one aligned 16-byte store, one 16-byte load: never half of each). It used to put
+   the 7 words back and forth, in text the loader had made read-only: the game crashed at the key (crash reports 2213
+   and 2217, 2026-12-31), and the main loop may be running those very words.
    (0x27814d0 mov x0,x22 and 0x27814d4 bl TaskManager::Update are untouched). Every original word is verified first; a
    mismatch stops the start rather than patching a different build. With the switch off no word is written and the game
    keeps its own step. The patch works only because the loader reserves this writable page after main (loader.c). */
@@ -2014,21 +2015,26 @@ static void put_word(Module *m, uint64_t off, uint32_t word, const char *what) {
     }
 }
 
-static int frame_step_active;
+static _Atomic int frame_step_active;   /* key 5 (main thread) and the presents (step_store) */
 /* The loader asks this before letting the port present on every display tick: the 60 fps track is only safe when the
    game's own step really reads our word (without it the game would run at double speed). */
 int runtime_frame_step_active(void) { return frame_step_active; }
+/* What the patched instructions read: 16 bytes after the first word of the page, stored and loaded whole. */
+typedef struct { _Alignas(16) double seconds, clock_scale; } StepChoice;
+static StepChoice *step_choice;
+static void step_store(float seconds) {   /* the 60 fps track's next step, or the game's own clock while the track is off */
+    if (!frame_step_data) return;
+    atomic_store_explicit(frame_step_data, frame_step_bits(seconds), memory_order_release);
+    const float64x2_t v = frame_step_active ? (float64x2_t){seconds, 0.0} : (float64x2_t){0.0, 1e-9};
+    *(volatile float64x2_t *)(void *)step_choice = v;
+}
 /* key 5: switch the experimental 60 fps track on or off while playing (the game keeps its own 30 fps step when off). */
 void runtime_frame_step_toggle(void) {
-    if (!g_step_can_toggle) { fprintf(stderr, "[pla] real-time frame step: not patchable in this build\n"); return; }
-    if (frame_step_active) {
-        memcpy(g_step_site, g_step_orig, 7 * 4); sys_icache_invalidate(g_step_site, 7 * 4); frame_step_active = 0;
-        fprintf(stderr, "[pla] real-time frame step: off (30 fps track, key 5 turns the experimental 60 fps track on)\n");
-    } else {
-        memcpy(g_step_site, g_step_repl, 7 * 4); sys_icache_invalidate(g_step_site, 7 * 4); frame_step_active = 1;
-        if (frame_step_data) atomic_store(frame_step_data, frame_step_bits(1.0f / 60.0f));
-        fprintf(stderr, "[pla] real-time frame step: on (experimental 60 fps track - the game runs faster than real time, key 5 goes back)\n");
-    }
+    if (!frame_step_data) { fprintf(stderr, "[pla] real-time frame step: not patchable in this build\n"); return; }
+    frame_step_active = !frame_step_active;
+    step_store(1.0f / 60.0f);
+    fprintf(stderr, frame_step_active ? "[pla] real-time frame step: on (experimental 60 fps track - the game runs faster than real time, key 5 goes back)\n"
+                                      : "[pla] real-time frame step: off (30 fps track, key 5 turns the experimental 60 fps track on)\n");
 }
 
 static int apply_realtime(Module *m, int strict) {
@@ -2056,14 +2062,13 @@ static int apply_realtime(Module *m, int strict) {
             return 0;
         }
     }
-    const uint32_t nop = 0xd503201f;
     repl[0] = adrp_reg(9, (uintptr_t)m->base + site, (uintptr_t)m->base + data_off);
-    repl[1] = 0xbd400520;   /* ldr s0, [x9, #4] : the step in seconds */
-    repl[2] = nop;
-    repl[3] = nop;
-    repl[4] = nop;
-    repl[5] = nop;
-    repl[6] = nop;
+    repl[1] = 0x3dc00521;   /* ldr   q1, [x9, #16]     : StepChoice */
+    repl[2] = 0xfd400400;   /* ldr   d0, [x0, #8]      : the game's clock, ns */
+    repl[3] = 0x5e61d800;   /* scvtf d0, d0 */
+    repl[4] = 0x5fc11801;   /* fmla  d1, d0, v1.d[1] */
+    repl[5] = 0x1e624020;   /* fcvt  s0, d1 */
+    repl[6] = 0xd503201f;   /* nop */
     if (CODE_PATCHED_AT_BUILD)
         for (size_t i = 0; i < 7; i++) put_word(m, site + 4 * i, repl[i], "real-time frame step");
     else {
@@ -2071,12 +2076,9 @@ static int apply_realtime(Module *m, int strict) {
         sys_icache_invalidate(m->base + site, sizeof repl);
     }
     frame_step_data = (_Atomic uint64_t *)(void *)(m->base + data_off);
-    atomic_store(frame_step_data, frame_step_bits(1.0f / 60.0f));
+    step_choice = (StepChoice *)(void *)(m->base + data_off + 16);
     frame_step_active = 1;
-    {   /* keep what a hotkey needs to switch the track on and off while the game runs */
-        static uint32_t saved_orig[7], saved_repl[7];
-        memcpy(saved_orig, original, sizeof original); memcpy(saved_repl, repl, sizeof repl);
-        g_step_site = m->base + site; g_step_orig = saved_orig; g_step_repl = saved_repl; g_step_can_toggle = 1; }
+    step_store(1.0f / 60.0f);
     fprintf(stderr, "[pla] real-time frame step: 7 verified instructions at main+0x%llx; initial 16.67 ms, sampled at each present; the port presents every display tick\n",
             (unsigned long long)site);
     return 1;
@@ -2087,7 +2089,7 @@ static _Atomic uint32_t pinned_step_us;
 void runtime_frame_step_pin(double ms) {
     uint32_t us = ms > 0 ? (uint32_t)(ms * 1000.0 + 0.5) : 0;
     atomic_store(&pinned_step_us, us);
-    if (frame_step_data && us) atomic_store_explicit(frame_step_data, frame_step_bits((float)(us / 1e6)), memory_order_release);
+    if (us) step_store((float)(us / 1e6));
     if (!us) fprintf(stderr, "[pla] frame step back to real time\n");
     else fprintf(stderr, "[pla] frame step pinned at %.3f ms (ratio %.3f, diagnostics)%s\n", us / 1000.0, us / 1e6 * 30.0,
                  frame_step_data ? "" : " -- but the real-time patch is off, nothing changes");
@@ -2116,11 +2118,17 @@ static void frame_step_report(uint64_t now_ns) {
 
 void runtime_frame_step_update(uint64_t now_ns) {
     if (!frame_step_data || !now_ns) return;
+    if (!frame_step_active) {   /* key 5 switched the track off: the game's own clock, stored again here in case this thread wrote a step after the key */
+        step_store(1.0f / 60.0f);
+        last_present_ns = report_since_ns = 0; frame_sample_count = frame_sample_next = 0;
+        report_frames = 0; report_wall = report_steps = 0;
+        return;
+    }
     frame_step_report(now_ns);
     uint32_t pinned = atomic_load_explicit(&pinned_step_us, memory_order_relaxed);
     if (pinned) {   /* diagnostics: keep the game's word at the pinned length and report it like real time */
         double step = pinned / 1e6;
-        atomic_store_explicit(frame_step_data, frame_step_bits((float)step), memory_order_release);
+        step_store((float)step);
         if (last_present_ns) {
             double dt = (double)(now_ns - last_present_ns) * 1e-9;
             if (dt > 0.0001 && dt < 0.25) { report_frames++; report_wall += dt; report_steps += step; }
@@ -2139,7 +2147,7 @@ void runtime_frame_step_update(uint64_t now_ns) {
     double sum = 0;
     for (unsigned i = 0; i < frame_sample_count; i++) sum += frame_samples[i];
     double step = sum / frame_sample_count;
-    atomic_store_explicit(frame_step_data, frame_step_bits((float)step), memory_order_release);
+    step_store((float)step);
     report_frames++;
     report_wall += dt;
     report_steps += step;

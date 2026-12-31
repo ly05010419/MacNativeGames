@@ -2844,6 +2844,9 @@ the game at double speed, so the port does both halves:
   atomic word). Data page is the loader's reserved writable page after the image (`0x4554000`), checked to carry no
   relocation. All 7 original words are verified first; `PLA_REALTIME=1` makes a mismatch fatal, the default-on path
   falls back to the game's own step (so another game version still boots at 30 fps).
+  Since 2026-12-31 the words are `adrp x9; ldr q1,[x9,#16]; ldr d0,[x0,#8]; scvtf; fmla d1,d0,v1.d[1]; fcvt s0,d1; nop`:
+  the page also holds {our seconds, 0} or {0, 1e-9}, so key 5 switches the track by data. It used to rewrite the words
+  in read-only text, which crashed the game.
 - **Present pacing**: `present_ticks()` returns 1 instead of the game's 2, but only when
   `runtime_frame_step_active()` says the patch really landed — the two halves can never be separated by
   configuration, which is what protects against the 2×-speed failure mode from the docs.
