@@ -2,6 +2,7 @@
 (games/oot/scripts/translation_carry.py). Synthetic files only."""
 import json
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -76,8 +77,12 @@ class Carry(unittest.TestCase):
 
     def test_a_row_is_for_this_repositorys_translator(self):
         """A row of another chain or program would silently carry nothing: every player translates everything again."""
-        import prepare_ns2_seed as seed
-        now = (seed.CHAIN, seed.code_sha256(ROOT / 'games/oot/prebuilt/macos-arm64/totk_xlate'))
+        # a Python of its own: another test module may have imported another game's script of the same name
+        ask = ('import sys; sys.path.insert(0, sys.argv[1]); import prepare_ns2_seed as seed; '
+               'print(seed.CHAIN, seed.code_sha256(sys.argv[2]))')
+        now = tuple(subprocess.run([sys.executable, '-B', '-c', ask, str(ROOT / 'games/oot/scripts'),
+                                    str(ROOT / 'games/oot/prebuilt/macos-arm64/totk_xlate')],
+                                   capture_output=True, text=True, check=True).stdout.split())
         self.assertIn(now, [(r['to_chain'], r['to_code']) for r in carry.CARRY])
 
 
