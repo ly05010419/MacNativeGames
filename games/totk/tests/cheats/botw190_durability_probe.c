@@ -13,7 +13,7 @@ static int failures, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); } } while (0)
 
 #ifdef GAME_BOTW2
-enum { AT = 0x428b80, WORDS = 7, MAIN_SIZE = 0xa40000, EXPECT_CHEATS = 5 };
+enum { AT = 0x428b80, WORDS = 7, MAIN_SIZE = 0x1663000, EXPECT_CHEATS = 13 };
 #define EXPECT_BID "417ADA05F4C747CD"
 #define PROBE_NAME "botw2-durability"
 #else
@@ -74,11 +74,11 @@ static void patch_sites(const Cheat *c, const uint32_t sites[][3], int n, uint64
 }
 #endif
 int main(void) {
-    static Cheat cs[8];
+    static Cheat cs[32];
     static uint64_t saved[16];
     char err[128] = "";
     main_mem = calloc(1, MAIN_SIZE);
-    int n = cheat_parse(mng_cheats_text, cs, 8, err, sizeof err);
+    int n = cheat_parse(mng_cheats_text, cs, 32, err, sizeof err);
     CHECK(n == EXPECT_CHEATS && !strcmp(MNG_CHEATS_BID, EXPECT_BID), "parse: %d %s", n, err);
     memcpy(main_mem + AT, wear_retail_words, 4 * WORDS);
     for (int i = 0; i < 2; i++) {

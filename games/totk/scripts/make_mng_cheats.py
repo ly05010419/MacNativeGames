@@ -229,8 +229,97 @@ BOTW2_DURABILITY = [(0x428b84, 0xaa0003e1, 0x910023e1), (0x428b98, 0x2a0003f5, 0
 BW2_INVINCIBLE = [(0x96183c, 0xb9000013, NOP), (0x95f3e8, 0xb90002b9, NOP), (0x95f3c8, 0x97fb236b, NOP)]
 BW2_STAMINA = [(0x961b20, 0xbd00a668, NOP)]
 BW2_ARROWS = [(0xa3c544, 0x4b160128, 0x51000128)]   # SUB W8, W9, #0: the count is left as it is
-BUILDS['bw2'] = dict(bid='417ADA05F4C747CD', game='Breath of the Wild Nintendo Switch 2 Edition', define='GAME_BOTW2',
-                     durability=BOTW2_DURABILITY, invincible=BW2_INVINCIBLE, stamina=BW2_STAMINA, arrows=BW2_ARROWS)
+# Eight extra high-frequency, zero-save-corruption code cheats for Breath of the Wild NS2 Edition (417ADA05F4C747CD),
+# each verified against retail main.elf (.text end 0x16627f0), bw2.bin (10,359 rewritten words) and bw2_runtime_sites.txt:
+# 1. Master Sword Never Loses Energy / Instant Recharge (two independent single-word patches — 100% live-patch race-free):
+#    - Weapon::calc (0x421584): at 0x421918..0x421920 Weapon::isMasterSword() (vtable+0x6d8) skips non-Master-Sword weapons
+#      straight to 0x421b10. Replacing only the redundant second isMasterSword() call at 0x421930 (blr x8) with fmov s8, wzr
+#      zeroes the wear scale s8 without ever corrupting x8; x0 holds aligned Weapon* x19 (bit 0 == 0) so 0x421934 tbz jumps
+#      to 0x421b10 -> WeaponLifeCondition::setDamageScale(0.0f) (0x42e758 stores 0 into [x20,#0x68]), and even falling through
+#      0x421938..0x421b0c is read-only and computes 0.0f * TrueFormBreakRatio == 0.0f. Leaves 0x428b84/0x428b98 untouched.
+#    - Player::calc (0x9704a4..0x9704e4): replace Timer::tick bl 0x13cc3a0 at 0x9704c8 on mMasterSwordRecoveryTime
+#      ([x19,#0x1e40]) with str wzr, [x0] so an already-depleted Master Sword recharges to full energy on the next frame.
+BW2_MASTER_SWORD = [(0x421930, 0xd63f0100, 0x1e2703e8), (0x9704c8, 0x94296fb6, 0xb900001f)]
+# 2. Instant Champion Abilities (seven independent single-word patches):
+#    - Player::calc (0x970434..0x9704a4): replace Timer::tick bl 0x13cc3a0 with str wzr, [x0] for all four cooldown timers
+#      (Revali +0x1e10 @ 0x97044c, Daruk +0x1e1c @ 0x970468, Urbosa +0x1e28 @ 0x970484, Mipha +0x1e34 @ 0x9704a0).
+#    - Charge-count decrements: Revali ([x8,#0x1ce4] @ 0x930ab8 sub w9,w9,#1 -> nop), Daruk ([x19,#0x1cec] @ 0x978c70
+#      sub w8,w8,#1 -> nop), Urbosa ([x0,#0x1ce8] @ 0x978a9c subs w8,w8,#1 -> subs w8,w8,#0, preserving flags for b.gt).
+BW2_CHAMPION_ABILITIES = [
+    (0x97044c, 0x94296fd5, 0xb900001f), (0x970468, 0x94296fce, 0xb900001f),
+    (0x970484, 0x94296fc7, 0xb900001f), (0x9704a0, 0x94296fc0, 0xb900001f),
+    (0x930ab8, 0x51000529, NOP), (0x978c70, 0x51000508, NOP), (0x978a9c, 0x71000508, 0x71000108),
+]
+# 3. Items & Materials Never Decrease (PauseMenuDataMgr; trashItem 0xa40b2c left intact so manual drop still works):
+#    - useItem ("PouchUse" 0xa40cb8): 0xa40dbc subs w8,w8,w22 -> subs w8,w8,#0 (food/elixirs/materials stay >=1).
+#    - removeHeldItems (0xa3d0d4, CanStack-guarded): 0xa3d1fc subs w8,w8,#1 -> subs w8,w8,#0 (holding/cooking materials).
+#    - addOrRemoveItem ("PouchDeleteFromFlow" 0xa3df48, CanStack-guarded): 0xa3e27c..0xa3e280 sub w25,w8,w28; sub w28,w28,w8
+#      -> mov w25,w8; mov w28,wzr (atomic); 0xa3e7ac subs w8,w8,w28 -> subs w8,w8,#0.
+#    - removeItems ("PouchUseFromRecipe" 0xa42db8, Great Fairy / dye / recipes, CanStack-guarded): 0xa42fc8
+#      ldr w9,[x12,x8,lsl #2] -> mov w9,wzr (deducts 0 and completes loop cleanly).
+#    - removeItem ("PouchDelete" 0xa3bec0, Fairy revive etc., CanStack-guarded): write 0xa3c0a0 sub w8,w8,#1 -> nop BEFORE
+#      0xa3c010 cmp w8,#2 -> cmp w8,#0 (atomic) so neither forward enable nor reverse disable ever leaves a count-0 item.
+BW2_ITEMS_SINGLE = [
+    (0xa40dbc, 0x6b160108, 0x71000108), (0xa3d1fc, 0x71000508, 0x71000108),
+    (0xa3e7ac, 0x6b1c0108, 0x71000108), (0xa42fc8, 0xb8687989, 0x2a1f03e9),
+]
+BW2_ITEMS_FLOW_SPLIT = [(0xa3e27c, 0x4b1c0119, 0x2a0803f9), (0xa3e280, 0x4b08039c, 0x2a1f03fc)]
+BW2_ITEMS_DELETE = [(0xa3c0a0, 0x51000508, NOP), (0xa3c010, 0x7100091f, 0x7100011f)]
+# 4. Rupees Never Decrease (all CurrentRupee debit paths; positive rupee gains remain unchanged in every state):
+#    - Shop purchase debit (0xb2ec60): 0xb2ec94 and 0xb2eccc neg w0,w8 -> mov w0,wzr (Kilton Mon 0xb2ecb0 untouched).
+#    - EventFlow GameDataAddRupee IsMinus (0x2ac460): 0x2ac4b8 neg w1,w1 -> mov w1,wzr.
+#    - EventFlow AddRupee (0xe53a1c): strictly transient-free 5-word atomic sequence (0xe53a70..0xe53a7c written while parked
+#      behind 0xe53a70 b 0xe53a84, then 0xe53a6c flipped LAST to tbz w1,#31,0xe53a74; reverse restore flips 0xe53a6c back to
+#      bl 0xdf886c FIRST while 0xe53a74..0xe53a7c stay parked behind b 0xe53a84). Positive gains ALWAYS call bl 0xdf886c once
+#      in every intermediate state on both enable and disable; negative debits fall through to b 0xe53a84 once active.
+BW2_RUPEES_NEG = [(0xb2ec94, 0x4b0803e0, MOV_W0_WZR), (0xb2eccc, 0x4b0803e0, MOV_W0_WZR), (0x2ac4b8, 0x4b0103e1, 0x2a1f03e1)]
+BW2_RUPEES_EVENTFLOW = [
+    (0xe53a70, 0xf9401268, 0x14000005),               # B 0xe53a84 (parks 0xe53a74..0xe53a7c first; restored last)
+    (0xe53a74, 0xb9400100, bl(0xe53a74, 0xdf886c)),   # BL GameData::addS32 (0xdf886c, retail .text)
+    (0xe53a78, 0x7100041f, 0xf9401268),               # LDR X8, [X19, #0x20]
+    (0xe53a7c, 0x5400004b, 0xb9400100),               # LDR W0, [X8] (feeds 0xe53a80 BL 0xee11b0)
+    (0xe53a6c, 0x97fe9380, 0x36f80041),               # TBZ W1, #31, 0xe53a74 (flipped last; restored first)
+]
+# 5. One-Hit Kill (chosen over Max Inventory Slots, which writes persistent pouch counts into save files):
+#    - Weapon attack power calculation (0x426480..0x42685c): 0x4264ec..0x426500 is reached only after isDerived(Player)
+#      succeeds (enemies keep s8 = 1.0f). Replace Player::getAttackPowerMultiplier call (0x4264f8..0x4264fc) atomically
+#      with movz w8, #0x461c, lsl #16; fmov s8, w8 (9984.0f -> 1-hit kills every enemy including 8000 HP bosses without int32 overflow).
+BW2_ONE_HIT_KILL = [(0x4264f8, 0xd63f0100, 0x52a8c388), (0x4264fc, 0x1e204008, 0x1e270108)]
+# 6. Move Speed 1.5x (single-word convergence patch):
+#    - Player::calcMoveSpeedRate (0x971d8c, 17 Player-only callers across ground/swim/climb; cutscene early-return 1.0f at
+#      0x971d94 -> 0x971ee0 stays intact): patch convergence point 0x971ec8 fmul s0,s9,s8 -> fmov s0,#1.5 so states 13/22
+#      (0x971e0c) and every terrain/movement branch consistently return 1.5x.
+BW2_MOVE_SPEED = [(0x971ec8, 0x1e280920, 0x1e2f1000)]
+# 7. Moon Jump (six independent single-word patches in safe enable/reverse-disable order; zero split ADRP+ADD rewrites):
+#    - tryJump (0x94a44c): 0x94a4a8 fcmp s0,s1 -> fcmp s0,s0 bypasses in-air coyote-time rejection.
+#    - ActionJump::enter (0x916258): fcmp s0,s1 -> fcmp s0,s0 skips coyote-time jump velocity decay so mid-air jumps keep full lift.
+#    - tryOpenParaglider (0x94b994, called during Jump/Fall while Player has control): single-word 0x94bacc bl 0x9483a8 ->
+#      bl 0x94a44c (tryJump) reuses main.elf's own untouched "ジャンプ" ADRP+ADD at 0x94a570 (respecting JumpButtonChange X/B).
+#    - ActionJump air transition (0x94710c): b.pl 0x947128 -> b.pl 0x94711c skips Cucco gliding (0x94d58c) while ascending and
+#      branches straight to 0x94711c (tryOpenParaglider -> tryJump).
+#    - 0x94ba54 (height check) and 0x94b9b4 (hasParaglider) are NOPed LAST so reverse restore re-enables both checks BEFORE
+#      0x94bacc reverts to Paraglider (100% safe even on Great Plateau before obtaining the Paraglider).
+BW2_MOON_JUMP = [
+    (0x94a4a8, 0x1e212000, 0x1e202000),
+    (0x916258, 0x1e212000, 0x1e202000),
+    (0x94bacc, 0x97fff237, bl(0x94bacc, 0x94a44c)),
+    (0x94710c, 0x540000e5, 0x54000085),
+    (0x94ba54, 0x36000428, NOP),
+    (0x94b9b4, 0x36000160, NOP),
+]
+# 8. Freeze Time of Day:
+#    - TimeMgr::calc (0x12d20f4, normal overworld progression at 0x12d2828..0x12d28c4): 0x12d283c fmul s8,s8,s0 -> fmov s8,wzr
+#      freezes both time-of-day and Blood Moon timer while campfire/inn time-skip ([x19,#0xc0] @ 0x12d22ac) still works.
+BW2_FREEZE_TIME = [(0x12d283c, 0x1e200908, 0x1e2703e8)]
+BUILDS['bw2'] = dict(
+    bid='417ADA05F4C747CD', game='Breath of the Wild Nintendo Switch 2 Edition', define='GAME_BOTW2',
+    durability=BOTW2_DURABILITY, invincible=BW2_INVINCIBLE, stamina=BW2_STAMINA, arrows=BW2_ARROWS,
+    master_sword=BW2_MASTER_SWORD, champion_abilities=BW2_CHAMPION_ABILITIES,
+    items_single=BW2_ITEMS_SINGLE, items_flow_split=BW2_ITEMS_FLOW_SPLIT, items_delete=BW2_ITEMS_DELETE,
+    rupees_neg=BW2_RUPEES_NEG, rupees_eventflow=BW2_RUPEES_EVENTFLOW,
+    one_hit_kill=BW2_ONE_HIT_KILL, move_speed=BW2_MOVE_SPEED,
+    moon_jump=BW2_MOON_JUMP, freeze_time=BW2_FREEZE_TIME,
+)
 
 ARMOR_PLACES = 300   # String64Array Pouch.Armor.Content.Name
 ARMOR_SETS = [  # the armour each "armour set" cheat adds (actor names)
@@ -277,6 +366,24 @@ def cheats(at=None):
             rows.append(('MNG: Infinite Stamina', '无限耐力', patch(at['stamina'])))
         if 'arrows' in at:
             rows.append(('MNG: Infinite Arrows', '箭矢不减', patch(at['arrows'])))
+        if 'master_sword' in at:
+            rows.append(('MNG: Master Sword Never Loses Energy', '大师剑不耗能（瞬间充能）', patch(at['master_sword'])))
+        if 'champion_abilities' in at:
+            rows.append(('MNG: Instant Champion Abilities', '四英杰技能无冷却', patch(at['champion_abilities'])))
+        if 'items_single' in at:
+            rows.append(('MNG: Items & Materials Never Decrease', '消耗品和素材不减',
+                         patch(at['items_single']) + patch_atomic(at['items_flow_split']) + patch_atomic(at['items_delete'])))
+        if 'rupees_neg' in at:
+            rows.append(('MNG: Rupees Never Decrease', '消费卢比不减',
+                         patch(at['rupees_neg']) + patch_atomic(at['rupees_eventflow'])))
+        if 'one_hit_kill' in at:
+            rows.append(('MNG: One-Hit Kill', '一击必杀', patch_atomic(at['one_hit_kill'])))
+        if 'move_speed' in at:
+            rows.append(('MNG: Move Speed 1.5x', '移动速度 1.5 倍', patch(at['move_speed'])))
+        if 'moon_jump' in at:
+            rows.append(('MNG: Moon Jump', '月亮跳（空中无限跳）', patch(at['moon_jump'])))
+        if 'freeze_time' in at:
+            rows.append(('MNG: Freeze Time of Day', '冻结昼夜时间', patch(at['freeze_time'])))
         return rows
     life_guard = mov(E, F) + load(E, 0x18) + if_regs(8, EQ, E, D)   # the life component belongs to the actor
     rows = [
