@@ -274,6 +274,7 @@ static void hid_pad_start(void) {
     IOHIDManagerOpen(hidManager, kIOHIDOptionsTypeNone);
 }
 
+#if GAMEPAD_MOUSE_MODE   /* its only caller is mouse mode: unused elsewhere, which ended Echoes of Wisdom's build (-Werror) */
 /* A pad that is GameController's is attached now.  macOS shows the device at once, GameController hands the controller over
    only later (2026-12-29: a DualSense plugged in before the start; mouse mode came on and held the pointer until then). */
 static int hid_pad_gamecontroller_attached(void) {   /* main thread */
@@ -294,6 +295,7 @@ static int hid_pad_gamecontroller_attached(void) {   /* main thread */
     if (set) CFRelease(set);
     return found;
 }
+#endif
 
 #else
 typedef struct { int present; uint64_t buttons; int32_t lx, ly, rx, ry; } HIDPadState;
