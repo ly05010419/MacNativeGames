@@ -1,17 +1,21 @@
 {
-  "version": "1.3.1",
+  "version": "1.3.2",
   "items": [
     {
-      "zh": "以后修好的问题不用再等新版 Launcher：点游戏的“极速更新”，会先下载最新代码，再更新这个游戏",
-      "en": "Fixes no longer wait for a new Launcher: Express update on a game downloads the newest code first, then updates the game"
+      "zh": "王国之泪、旷野之息 Switch 2 版：修复过场动画在 M1、M2 上花屏，播放也更流畅（更新后第一次会久一些）",
+      "en": "Tears of the Kingdom and Breath of the Wild Switch 2 Editions: cutscenes no longer show broken pixels on M1 and M2, and play more smoothly (the first update takes longer)"
     },
     {
-      "zh": "手机扫码就能当手柄用（在游戏里按 ⌘⇧G）",
-      "en": "Scan a code with your phone to use it as a controller (press ⌘⇧G in the game)"
+      "zh": "时之笛：修复人物眼白发青、发绿或发紫",
+      "en": "Ocarina of Time: the whites of characters' eyes no longer turn cyan, green or purple"
     },
     {
-      "zh": "修复各种崩溃问题；游戏打不开时会说明原因，比如模组不匹配、内存不够",
-      "en": "Fixed various crashes; a game that cannot start now says why, such as mods that do not match or too little memory"
+      "zh": "“模组”页新增旷野之息 Switch 2 版和动物森友会",
+      "en": "The Mods page now covers Breath of the Wild Switch 2 Edition and Animal Crossing"
+    },
+    {
+      "zh": "修复电脑卡住一会儿后游戏被误关，以及“贡献着色器”选过还会再问",
+      "en": "Games are no longer closed by mistake after the Mac stalls for a while, and \"Contribute shaders\" no longer asks again once answered"
     }
   ]
 }
