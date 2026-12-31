@@ -46,7 +46,7 @@ enum {   /* the veneer block, in bytes from its start */
     BW2_PHYS_BODY_CONSTR = 516,                           /* bw2_patch_phys_tick: constrained bodies (516..624) */
     BW2_VENEERS = 624,
     BW2_MOUSE = 640, BW2_MOUSE_WORDS = 84,        /* bw2_patch_mouse_camera (640..976) */
-    BW2_FONT_TYPING = 976, BW2_FONT_TYPING_WORDS = 23,   /* bw2_patch_font_size: typewriter speed (976..1068) */
+    BW2_FONT_TYPING = 976, BW2_FONT_TYPING_WORDS = 27,   /* bw2_patch_font_size: typewriter speed (976..1084) */
     BW2_CAPTURE = 1088, BW2_CAPTURE_WORDS = 33,          /* bw2_patch_capture_res: UI capture A+B (1088..1220) */
     BW2_VENEERS_ALL = BW2_CAPTURE + BW2_CAPTURE_WORDS * 4,
 };

@@ -106,6 +106,34 @@ class Bw2FontCaptureTests(unittest.TestCase):
         self.assertIn('font raster x2.00 for 2880p canvas (36->72, 40->80, 60->120, 160->255)', res.stderr)
         self.assertIn('UI capture textures x4.00 for 2880p canvas', res.stderr)
 
+    def test_typewriter_exact_reveal_timing_across_1440p_4k_5k(self):
+        """With constant +2 (and 0) mCharSpace, every CJK glyph reveals on the exact same frame across 1440p, 4K and 5K."""
+        res_1440 = self.run_probe('1440p', TOTK_OUTPUT_RES='0')
+        self.assertEqual(res_1440.returncode, 0, res_1440.stdout + res_1440.stderr)
+        res_4k = self.run_probe('4k')
+        self.assertEqual(res_4k.returncode, 0, res_4k.stdout + res_4k.stderr)
+        with tempfile.TemporaryDirectory() as app:
+            mark = Path(app) / 'extracted/bw2/native-5k'
+            mark.parent.mkdir(parents=True)
+            mark.write_text('5120x2880\n')
+            res_5k = self.run_probe('5k', cwd=app)
+        self.assertEqual(res_5k.returncode, 0, res_5k.stdout + res_5k.stderr)
+
+        def parse_reveals(stdout):
+            parsed = {}
+            for line in stdout.splitlines():
+                m = re.match(r'^reveal \S+ (space=\d+): (.+)$', line)
+                if m:
+                    parsed[m.group(1)] = m.group(2)
+            return parsed
+
+        r1440 = parse_reveals(res_1440.stdout)
+        r4k = parse_reveals(res_4k.stdout)
+        r5k = parse_reveals(res_5k.stdout)
+        self.assertEqual(set(r1440), {'space=2', 'space=0'})
+        self.assertEqual(r4k, r1440, f'4K reveal timing drifted from 1440p: {r4k} != {r1440}')
+        self.assertEqual(r5k, r1440, f'5K reveal timing drifted from 1440p: {r5k} != {r1440}')
+
     def test_capture_min_width_override(self):
         res = self.run_probe('4k', TOTK_CAPTURE_MIN_W='85')
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -129,6 +157,8 @@ class Bw2FontCaptureTests(unittest.TestCase):
             ('12963f0', 'font raster code differs'),
             ('12963f8', 'font raster code differs'),
             ('c11760', 'font raster code differs'),
+            ('c11a40', 'font raster code differs'),
+            ('c11a44', 'font raster code differs'),
             ('c12064', 'font raster code differs'),
             ('340a0', 'font raster code differs'),
             ('17ffd00', 'font table relocations differ'),
@@ -150,7 +180,7 @@ class Bw2FontCaptureTests(unittest.TestCase):
 
     def test_occupied_veneer_and_data_page_rejected(self):
         for off, msg in ((976, 'font typing veneer space in use'),
-                         (1067, 'font typing veneer space in use'),
+                         (1083, 'font typing veneer space in use'),
                          (1088, 'UI capture veneer space in use'),
                          (1219, 'UI capture veneer space in use')):
             with self.subTest(veneer_off=off):

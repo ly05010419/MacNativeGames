@@ -22,9 +22,10 @@
         'scfont' ExpHeap of 0x028eb851 (40.92 MiB, main+0x1290048/0x1290060). Above 1440p, cache height doubles to 16384
         (4096x16384 = 64 MiB, within Metal's 16384 max dimension) and scfont grows by +32 MiB to 0x048eb851 (72.92 MiB).
       - Typewriter speed: NS2's setSpeed (main+0xc12064) already doubles speed (fadd s0, s0, s0) for 2x fonts, and the
-        typewriter update (main+0xc116fc, speed load at main+0xc11760) advances by GetCharWidth (vtable +0x80). Calling
-        the typing veneer at BW2_FONT_TYPING multiplies speed by W / table[W] (from data page +0x1000), conserving typing
-        speed for scaled CJK fonts while leaving bitmap fonts at 1.0x.
+        typewriter update (main+0xc116fc, speed load at main+0xc11760) advances by GetCharWidth (vtable +0x80) plus the
+        box's unscaled mCharSpace at [box, #0x10c] (main+0xc11a40/0xc11a44, e.g. +2.0f in talk windows). Calling the
+        typing veneer at BW2_FONT_TYPING multiplies speed by (W + mCharSpace) / (table[W] + mCharSpace) (from data page
+        +0x1000), conserving exact per-glyph reveal timing for scaled CJK fonts while leaving bitmap fonts at 1.0x.
 
    2. Sharp UI captures (TOTK_CAPTURE_RES):
       - UI layouts remain in 1280x720 layout units (main+0xc2b5c4/0xc2b5e0). Both the kept texture creator
@@ -45,7 +46,7 @@
 enum {
     BW2_FONT_TABLE = 0x1000, BW2_FONT_TABLE_N = 3072,   /* 12 KiB float table at data page +0x1000..+0x3fff */
     BW2_FONT_TYPE_SITE = 0xc11760u,
-    BW2_FONT_TYPE_ADRP = 13,
+    BW2_FONT_TYPE_ADRP = 11,
     BW2_CAPTURE_SITE_A = 0xc15f50u,
     BW2_CAPTURE_SITE_B = 0xc168b4u,
     BW2_CAPTURE_STUB_B_AT = 14,
@@ -86,16 +87,19 @@ static const Bw2DataWord g_bw2_font_ref[] = {
 };
 
 static const uint32_t g_bw2_font_type_stub[BW2_FONT_TYPING_WORDS] = {
-    0xa9be7bfdu, 0x910003fdu, 0xf9000be2u, 0xbd001be0u,   /* stp x29, x30, [sp, #-32]! / mov x29, sp / str x2, [sp, #16] / str s0, [sp, #24] */
+    0xa9be7be2u, 0xbd0013e0u,                             /* stp x2, x30, [sp, #-32]! / str s0, [sp, #16] */
     0xf9401668u, 0xf9407d00u,                             /* ldr x8, [x19, #0x28] / ldr x0, [x8, #0xf8]: the box's font */
     0xf9400008u, 0xf9401108u, 0xd63f0100u,                /* ldr x8, [x0] / ldr x8, [x8, #0x20] / blr x8: W = GetWidth() */
     0xbd404261u,                                          /* ldr s1, [x19, #0x40]: the speed */
-    0x51000409u, 0x712ffd3fu, 0x540000c2u,                /* sub w9, w0, #1 / cmp w9, #3071 / b.hs +0x18 */
+    0x51000409u, 0x712ffd3fu, 0x540001c2u,                /* sub w9, w0, #1 / cmp w9, #3071 / b.hs done */
     0x90000008u,                                          /* adrp x8, data_page + BW2_FONT_TABLE (set at patch time) */
     0xbc605902u,                                          /* ldr s2, [x8, w0, uxtw #2]: the shipped width */
-    0x1e230003u, 0x1e221863u, 0x1e230821u,                /* ucvtf s3, w0 / fdiv s3, s3, s2 / fmul s1, s1, s3 */
-    0x1e204022u,                                          /* fmov s2, s1 */
-    0xbd401be0u, 0xf9400be2u, 0xa8c27bfdu, 0xd65f03c0u,   /* ldr s0, [sp, #24] / ldr x2, [sp, #16] / ldp x29, x30, [sp], #32 / ret */
+    0x1e230003u, 0x1e222060u, 0x54000120u,                /* ucvtf s3, w0 / fcmp s3, s2 / b.eq done (bitmap: exact 1.0x) */
+    0xf9401668u, 0xbd410d04u,                             /* ldr x8, [x19, #0x28] / ldr s4, [x8, #0x10c]: box->mCharSpace */
+    0x1e242863u, 0x1e242842u,                             /* fadd s3, s3, s4 (W + c) / fadd s2, s2, s4 (W_shipped + c) */
+    0x1e202048u, 0x5400006du,                             /* fcmp s2, #0.0 / b.le done (guard non-positive denominator) */
+    0x1e221863u, 0x1e230821u,                             /* fdiv s3, s3, s2 / fmul s1, s1, s3 */
+    0xbd4013e0u, 0xa8c27be2u, 0xd65f03c0u,                /* done: ldr s0, [sp, #16] / ldp x2, x30, [sp], #32 / ret */
 };
 
 static const uint32_t g_bw2_capture_stub[BW2_CAPTURE_WORDS] = {
@@ -171,6 +175,8 @@ static void bw2_patch_font_size(Module *m, uint64_t page, uint64_t stub) {
         {0xc11750u, 0x7940ba62u /* ldrh w2, [x19, #0x5c] */, 0x7940ba62u},
         {BW2_FONT_TYPE_SITE, 0xbd404261u /* ldr s1, [x19, #0x40] */, edition_branch(BW2_FONT_TYPE_SITE, stub) | 0x80000000u},
         {0xc11774u, 0x1f000820u /* fmadd s0, s1, s0, s2 */, 0x1f000820u},
+        {0xc11a40u, 0xbd410d01u /* ldr s1, [x8, #0x10c]: box->mCharSpace */, 0xbd410d01u},
+        {0xc11a44u, 0x1e202820u /* fadd s0, s1, s0: advance = charW + mCharSpace */, 0x1e202820u},
         {0xc12064u, 0x1e202800u /* fadd s0, s0, s0 */, 0x1e202800u},
         {0x340a0u, 0xf9407c00u /* ldr x0, [x0, #0xf8] */, 0xf9407c00u},
     };

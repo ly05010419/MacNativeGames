@@ -67,17 +67,23 @@ static const SiteWord FONT_TEXT_SITES[] = {
     {0x12900f0, 0xf0002b69}, {0x12900f4, 0x91340129}, {0x12900f8, 0xb8a8d928}, {0x12900fc, 0x8b080128},
     /* TextureCache 4096x8192 */
     {0x1290770, 0xd2820009}, {0x1290778, 0xf2c40009}, {0x1290780, 0xf9000269},
-    /* font ref reader (0x12963d0..0x1296400) */
+    /* font ref reader (0x12963d0..0x1296434) */
     {0x12963d0, 0x90005ca8}, {0x12963d4, 0x912e2108}, {0x12963d8, 0xbd410260}, {0x12963dc, 0x8b091108},
     {0x12963e0, 0xaa1403e0}, {0x12963e4, 0x2d410901}, {0x12963e8, 0xf9400288}, {0x12963ec, 0xf9401108},
     {0x12963f0, 0x5e21d821}, {0x12963f4, 0x1e211808}, {0x12963f8, 0x5e21d841}, {0x12963fc, 0xbd410660},
-    {0x1296400, 0x1e211809},
-    /* typewriter (0xc11750..0xc1177c) + setSpeed (0xc12064) + TextBox::GetFont (0x340a0) */
+    {0x1296400, 0x1e211809}, {0x1296404, 0xd63f0100}, {0x1296408, 0x1e220000}, {0x129640c, 0xaa1403e0},
+    {0x1296410, 0x1e200900}, {0x1296414, 0xbd001ba0}, {0x1296418, 0xf9400288}, {0x129641c, 0xf9401508},
+    {0x1296420, 0xd63f0100}, {0x1296424, 0x1e220000}, {0x1296428, 0x910063a1}, {0x129642c, 0xaa1303e0},
+    {0x1296430, 0x1e200920}, {0x1296434, 0xbd001fa0},
+    /* typewriter (0xc11750..0xc1177c, 0xc11a20..0xc11a48) + setSpeed (0xc12064) + TextBox::GetFont (0x340a0..0x340a4) */
     {0xc116fc, 0xaa0003f3}, {0xc11724, 0xf9401660}, {0xc11750, 0x7940ba62},
     {0xc11754, 0x7940b275}, {0xc11758, 0x6b15005f}, {0xc1175c, 0x540037a9},
     {0xc11760, 0xbd404261}, {0xc11764, 0x1e2e1009}, {0xc11768, 0x9101a278}, {0xc1176c, 0xbd405662},
     {0xc11770, 0x91019279}, {0xc11774, 0x1f000820}, {0xc11778, 0xbd404a6a}, {0xc1177c, 0xbd005660},
-    {0xc12064, 0x1e202800}, {0x340a0, 0xf9407c00},
+    {0xc11a20, 0x97d089a0}, {0xc11a24, 0xf9400008}, {0xc11a28, 0x2a1403e1}, {0xc11a2c, 0xf9404108},
+    {0xc11a30, 0xd63f0100}, {0xc11a34, 0x1e220000}, {0xc11a38, 0x2a1f03fc}, {0xc11a3c, 0xf9401668},
+    {0xc11a40, 0xbd410d01}, {0xc11a44, 0x1e202820}, {0xc11a48, 0x1e20290a},
+    {0xc12064, 0x1e202800}, {0x340a0, 0xf9407c00}, {0x340a4, 0xd65f03c0},
 };
 
 static const SiteWord CAPTURE_TEXT_SITES[] = {
@@ -112,6 +118,7 @@ typedef struct {
     uint64_t x[29];
     float s[12];
     uint64_t nzcv;
+    uint64_t fp;   /* optional x29 frame base when non-zero (restored on return) */
 } Regs;
 
 extern void enter(Regs *r, void *at);
@@ -135,6 +142,10 @@ __asm__(
     "  ldp s10, s11, [x14, #40]\n"
     "  ldr x12, [x14, #48]\n"
     "  msr nzcv, x12\n"
+    "  ldr x12, [x14, #56]\n"
+    "  cbz x12, 0f\n"
+    "  mov x29, x12\n"
+    "0:\n"
     "  ldr x0,  [x17, #0]\n"
     "  ldr x2,  [x17, #16]\n"
     "  ldr x9,  [x17, #72]\n"
@@ -184,9 +195,94 @@ static void run(uint64_t from, uint64_t to, Regs *r) {
     code_runs(0); put(to, was);
 }
 
-/* Fake Font object whose vtable +0x20 returns its width field. */
-typedef struct { void **vtable; uint32_t width; } FakeFont;
+/* Fake Font object: vtable +0x20 GetWidth, +0x28 GetHeight, +0x80 GetCharWidth. */
+typedef struct { void **vtable; uint32_t width, height; } FakeFont;
 static uint32_t fake_get_width(FakeFont *f) { return f->width; }
+static uint32_t fake_get_height(FakeFont *f) { return f->height; }
+static uint32_t fake_get_char_width(FakeFont *f, uint32_t ch) { (void)ch; return f->width; }
+
+/* Retail ScalableFont::Initialize (main+0x23084..0x230a0): height = (int32_t)(height_ratio * size + 0.5f). */
+static uint32_t retail_scalable_height(uint32_t size, float height_ratio) {
+    return (uint32_t)(int32_t)fmaf(height_ratio, (float)size, 0.5f);
+}
+
+/* Simulate a full multi-glyph typewriter reveal loop executing the real 0xc11750..0xc11780 (budget step)
+   and 0xc11a20..0xc11a4c (GetCharWidth + mCharSpace per-glyph advance) instructions natively.
+   Returns total frames needed to reveal n_chars full-width glyphs and mixes every glyph's reveal frame into *hash. */
+static unsigned simulate_reveal_frames(uint32_t font_w, float char_space, float base_speed, float step,
+                                       unsigned n_chars, uint64_t *hash) {
+    uint8_t textbox[0x120]; memset(textbox, 0, sizeof textbox);
+    uint8_t tw[0x80]; memset(tw, 0, sizeof tw);
+    void *vt[20] = {0};
+    vt[4] = (void *)fake_get_width;       /* vtable +0x20 */
+    vt[5] = (void *)fake_get_height;      /* vtable +0x28 */
+    vt[16] = (void *)fake_get_char_width; /* vtable +0x80 */
+    FakeFont ff = {.vtable = vt, .width = font_w, .height = font_w};
+    uint64_t tb_ptr = (uintptr_t)textbox, font_ptr = (uintptr_t)&ff;
+    memcpy(tw + 0x28, &tb_ptr, 8);
+    memcpy(textbox + 0xf8, &font_ptr, 8);
+    memcpy(textbox + 0x10c, &char_space, 4);
+    uint16_t char_count = (uint16_t)n_chars;
+    memcpy(tw + 0x5c, &char_count, 2);
+    memcpy(tw + 0x40, &base_speed, 4);
+
+    const uint32_t w_upd = word_at(0xc11780), w_a1 = word_at(0xc11a38), w_a2 = word_at(0xc11a4c);
+    code_runs(0);
+    put(0xc11780, BR_X28); put(0xc11a38, BR_X28); put(0xc11a4c, BR_X28);
+    code_runs(1);
+
+    float budget = 0.0f, next_threshold = 0.0f;
+    memcpy(tw + 0x54, &budget, 4);
+    unsigned revealed = 0, frame = 0;
+    uint64_t h = 1469598103934665603ULL;
+    while (revealed < n_chars && frame < 10000) {
+        frame++;
+        Regs ru; memset(&ru, 0, sizeof ru);
+        ru.x[19] = (uintptr_t)tw;
+        ru.s[0] = step;
+        enter(&ru, m.base + 0xc11750);
+        memcpy(&budget, tw + 0x54, 4);
+        while (revealed < n_chars) {
+            Regs ra; memset(&ra, 0, sizeof ra);
+            ra.x[0] = (uintptr_t)textbox;
+            ra.x[19] = (uintptr_t)tw;
+            ra.x[20] = 0x3042; /* full-width CJK char */
+            ra.s[8] = next_threshold;
+            /* 0xc11a38 clears w28 (our harness's return register), so step across it cleanly. */
+            enter(&ra, m.base + 0xc11a20);
+            enter(&ra, m.base + 0xc11a3c);
+            float thresh = ra.s[10];
+            if (budget > thresh) {
+                next_threshold = thresh;
+                revealed++;
+                h = (h ^ frame) * 1099511628211ULL;
+            } else {
+                break;
+            }
+        }
+    }
+    code_runs(0);
+    put(0xc11780, w_upd); put(0xc11a38, w_a1); put(0xc11a4c, w_a2);
+    if (hash) *hash = h;
+    return frame;
+}
+
+static void report_reveal_timing(const char *tag, const uint32_t widths[4]) {
+    const float spaces[2] = {2.0f, 0.0f};
+    /* Realistic non-integer-tie speed (31.4f at 60 fps step 0.5) so float32 ULP rounding never lands on
+       an exact integer budget == threshold boundary; over 64 chars, uncompensated 60->120 with +2 spacing
+       would drift by >4 frames (1.64%), whereas compensated reveal matches 1440p on every single glyph. */
+    const float speed = 31.4f, step = 0.5f;
+    for (int si = 0; si < 2; si++) {
+        printf("reveal %s space=%.0f:", tag, spaces[si]);
+        for (int f = 0; f < 4; f++) {
+            uint64_t h = 0;
+            unsigned frames = simulate_reveal_frames(widths[f], spaces[si], speed, step, 64, &h);
+            printf(" f%d=%u/%016llx", f, frames, (unsigned long long)h);
+        }
+        printf("\n");
+    }
+}
 
 static void verify_track5_tail_untouched(void) {
     /* Track 5 reserves 1280..1535; our veneers end at 1088 + 33*4 = 1220 <= 1264. */
@@ -235,12 +331,17 @@ static void verify_font_scaled(const uint32_t want_big[4]) {
         }
     }
 
-    /* 2. Reference table rewritten to float * big[f]/fs[f], scvtf patched, native execution preserves layout size. */
+    /* 2. Reference table rewritten to float * big[f]/fs[f], scvtf patched, native execution of 0x12963d0..0x1296438
+       verifies both GetWidth() and the independently rounded retail GetHeight() ratio across realistic height metrics. */
     CHECK(word_at(0x12963f0) == 0xd503201fu, "scvtf #1 not NOP (%#x)", word_at(0x12963f0));
     CHECK(word_at(0x12963f8) == 0x1e204041u, "scvtf #2 not fmov s1, s2 (%#x)", word_at(0x12963f8));
     uint8_t textbox[0x120]; memset(textbox, 0, sizeof textbox);
-    void *fake_vt[8] = {0};
-    FakeFont ff = {.vtable = fake_vt, .width = 0};
+    void *fake_vt[20] = {0};
+    fake_vt[4] = (void *)fake_get_width;       /* vtable +0x20 */
+    fake_vt[5] = (void *)fake_get_height;      /* vtable +0x28 */
+    fake_vt[16] = (void *)fake_get_char_width; /* vtable +0x80 */
+    FakeFont ff = {.vtable = fake_vt, .width = 0, .height = 0};
+    static const float height_ratios[] = {1.15f, 1.23f, 1.3333334f};
     for (unsigned idx = 0; idx < 4; idx++) {
         int f = ref_font[idx];
         float want_rw = (float)((double)ref_orig[2 * idx] * (double)want_big[f] / (double)fs[f]);
@@ -248,29 +349,46 @@ static void verify_font_scaled(const uint32_t want_big[4]) {
         CHECK(near_to(float_at(0x1e2ab90u + idx * 16), want_rw), "ref[%u].w=%g want=%g", idx, float_at(0x1e2ab90u + idx * 16), want_rw);
         CHECK(near_to(float_at(0x1e2ab94u + idx * 16), want_rh), "ref[%u].h=%g want=%g", idx, float_at(0x1e2ab94u + idx * 16), want_rh);
 
-        /* Run 0x12963d0..0x1296404 natively: s8 = textSize.x / ref.w, s9 = textSize.y / ref.h */
-        float lay_w = 24.0f, lay_h = 30.0f;
-        memcpy(textbox + 0x100, &lay_w, 4);
-        memcpy(textbox + 0x104, &lay_h, 4);
-        Regs reg; memset(&reg, 0, sizeof reg);
-        reg.x[9] = idx;
-        reg.x[19] = (uintptr_t)textbox;
-        reg.x[20] = (uintptr_t)&ff;
-        run(0x12963d0, 0x1296404, &reg);
-        float got_w = reg.s[8] * (float)want_big[f];
-        float got_h = reg.s[9] * (float)want_big[f];
-        float orig_w = (lay_w / (float)ref_orig[2 * idx]) * (float)fs[f];
-        float orig_h = (lay_h / (float)ref_orig[2 * idx + 1]) * (float)fs[f];
-        CHECK(near_to(got_w, orig_w) && near_to(got_h, orig_h),
-              "ref exec font %u: got (%g,%g) want (%g,%g)", idx, got_w, got_h, orig_w, orig_h);
+        for (unsigned hi = 0; hi < sizeof height_ratios / sizeof *height_ratios; hi++) {
+            const float hr = height_ratios[hi];
+            const uint32_t h_orig = retail_scalable_height(fs[f], hr);
+            const uint32_t h_new = retail_scalable_height(want_big[f], hr);
+            CHECK(h_new != want_big[f] && h_orig != fs[f], "non-unity height metric sanity");
+            ff.width = want_big[f];
+            ff.height = h_new;
+
+            /* Run full 0x12963d0..0x1296438 natively: calls GetWidth (+0x20) and GetHeight (+0x28),
+               stores {new_w, new_h} to [x29, #0x18] and [x29, #0x1c]. */
+            float lay_w = 24.0f, lay_h = 30.0f;
+            float out_frame[8] = {0};
+            memcpy(textbox + 0x100, &lay_w, 4);
+            memcpy(textbox + 0x104, &lay_h, 4);
+            Regs reg; memset(&reg, 0, sizeof reg);
+            reg.x[9] = idx;
+            reg.x[19] = (uintptr_t)textbox;
+            reg.x[20] = (uintptr_t)&ff;
+            reg.fp = (uintptr_t)out_frame;
+            run(0x12963d0, 0x1296438, &reg);
+            float got_w = out_frame[6], got_h = out_frame[7];
+            float orig_w = (lay_w / (float)ref_orig[2 * idx]) * (float)fs[f];
+            float orig_h = (lay_h / (float)ref_orig[2 * idx + 1]) * (float)h_orig;
+            float true_height_ratio = ((float)h_new / (float)want_big[f]) / ((float)h_orig / (float)fs[f]);
+            float want_h = orig_h * true_height_ratio;
+            float max_round_rel = 0.5f / (float)h_orig + 0.5f / (float)h_new + 1e-5f;
+            CHECK(near_to(got_w, orig_w), "ref exec font %u hr=%g: got_w=%g want_w=%g", idx, hr, got_w, orig_w);
+            CHECK(near_to(got_h, want_h),
+                  "ref exec font %u hr=%g: got_h=%g want_h=%g (h_orig=%u h_new=%u)", idx, hr, got_h, want_h, h_orig, h_new);
+            CHECK(fabsf(got_h - orig_h) <= orig_h * max_round_rel,
+                  "ref exec font %u hr=%g: height drift |%g-%g| exceeds 0.5px rounding bound", idx, hr, got_h, orig_h);
+        }
     }
 
     /* 3. Glyph cache height 8192 -> 16384 and scfont heap 0x028eb851 -> 0x048eb851 (+32 MiB). */
     CHECK(word_at(0x1290778) == 0xf2c80009u, "glyph cache height word %#x", word_at(0x1290778));
     CHECK(word_at(0x1290060) == 0x72a091c0u, "scfont heap word %#x", word_at(0x1290060));
 
-    /* 4. Typewriter speed conservation via native execution of 0xc11750..0xc11780. */
-    fake_vt[4] = (void *)fake_get_width;   /* vtable +0x20 */
+    /* 4. Typewriter speed conservation with mCharSpace (+2.0f talk windows, 0.0f, and non-positive denom guard)
+       via native execution of 0xc11750..0xc11780. */
     uint8_t tw[0x80]; memset(tw, 0, sizeof tw);
     uint64_t tb_ptr = (uintptr_t)textbox, font_ptr = (uintptr_t)&ff;
     memcpy(tw + 0x28, &tb_ptr, 8);
@@ -280,22 +398,45 @@ static void verify_font_scaled(const uint32_t want_big[4]) {
     float base_speed = 18.5f, init_budget = 3.25f, step = 0.5f;
     memcpy(tw + 0x40, &base_speed, 4);
 
-    /* Scaled CJK fonts: budget advances by speed * (big[f] / fs[f]) * step -> exact speed conservation. */
-    for (int f = 0; f < 4; f++) {
-        ff.width = want_big[f];
+    /* Scaled CJK fonts: budget advances by speed * ((big[f] + char_space) / (fs[f] + char_space)) * step. */
+    static const float test_spaces[] = {0.0f, 2.0f, 4.0f};
+    for (unsigned si = 0; si < sizeof test_spaces / sizeof *test_spaces; si++) {
+        float cs = test_spaces[si];
+        memcpy(textbox + 0x10c, &cs, 4);
+        for (int f = 0; f < 4; f++) {
+            ff.width = want_big[f];
+            memcpy(tw + 0x54, &init_budget, 4);
+            Regs reg; memset(&reg, 0, sizeof reg);
+            reg.x[19] = (uintptr_t)tw;
+            reg.s[0] = step;
+            run(0xc11750, 0xc11780, &reg);
+            float want_speed = base_speed * (((float)want_big[f] + cs) / ((float)fs[f] + cs));
+            float want_budget = init_budget + want_speed * step;
+            float got_budget; memcpy(&got_budget, tw + 0x54, 4);
+            CHECK((reg.x[2] & 0xffffu) == char_count, "typewriter x2 clobbered: %#llx", (unsigned long long)reg.x[2]);
+            CHECK(near_to(got_budget, want_budget),
+                  "typewriter CJK f=%d (W=%u, cs=%g): budget=%g want=%g", f, want_big[f], cs, got_budget, want_budget);
+        }
+    }
+
+    /* Non-positive denominator guard (mCharSpace = -100.0f <= -W_shipped): returns unscaled speed cleanly. */
+    {
+        float neg_cs = -100.0f;
+        memcpy(textbox + 0x10c, &neg_cs, 4);
+        ff.width = want_big[3]; /* Normal_00: W_shipped = 60, 60 + (-100) = -40 <= 0 */
         memcpy(tw + 0x54, &init_budget, 4);
         Regs reg; memset(&reg, 0, sizeof reg);
         reg.x[19] = (uintptr_t)tw;
         reg.s[0] = step;
         run(0xc11750, 0xc11780, &reg);
-        float want_speed = base_speed * ((float)want_big[f] / (float)fs[f]);
-        float want_budget = init_budget + want_speed * step;
+        float want_budget = init_budget + base_speed * step;
         float got_budget; memcpy(&got_budget, tw + 0x54, 4);
-        CHECK((reg.x[2] & 0xffffu) == char_count, "typewriter x2 clobbered: %#llx", (unsigned long long)reg.x[2]);
-        CHECK(near_to(got_budget, want_budget), "typewriter CJK f=%d (W=%u): budget=%g want=%g", f, want_big[f], got_budget, want_budget);
+        CHECK(near_to(got_budget, want_budget), "typewriter non-positive denom guard: budget=%g want=%g", got_budget, want_budget);
     }
 
-    /* Bitmap fonts & out-of-range widths: speed stays strictly 1.0x. */
+    /* Bitmap fonts & out-of-range widths (with mCharSpace = 2.0f): speed stays strictly 1.0x. */
+    float talk_cs = 2.0f;
+    memcpy(textbox + 0x10c, &talk_cs, 4);
     static const uint32_t passthrough_w[] = {0u, 14u, 19u, 24u, 28u, 31u, 38u, 48u, 50u, 62u, 92u, 100u, 184u, 3072u, 5000u};
     for (unsigned i = 0; i < sizeof passthrough_w / sizeof *passthrough_w; i++) {
         ff.width = passthrough_w[i];
@@ -393,17 +534,21 @@ int main(int argc, char **argv) {
     verify_track5_tail_untouched();
 
     if (!strcmp(mode, "1440p")) {
+        const uint32_t shipped[4] = {160u, 36u, 40u, 60u};
         verify_font_untouched();
         verify_capture_untouched();
+        report_reveal_timing("1440p", shipped);
     } else if (!strcmp(mode, "4k")) {
         const uint32_t want[4] = {240u, 54u, 60u, 90u};
         verify_font_scaled(want);
         const char *mw = getenv("TOTK_CAPTURE_MIN_W");
         verify_capture_scaled(3.0f, mw && *mw ? (float)atof(mw) : 150.0f);
+        report_reveal_timing("4k", want);
     } else if (!strcmp(mode, "5k")) {
         const uint32_t want[4] = {255u, 72u, 80u, 120u};
         verify_font_scaled(want);
         verify_capture_scaled(4.0f, 150.0f);
+        report_reveal_timing("5k", want);
     } else if (!strcmp(mode, "font-off")) {
         verify_font_untouched();
         verify_capture_scaled(3.0f, 150.0f);
