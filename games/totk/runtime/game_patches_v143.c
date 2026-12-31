@@ -336,6 +336,43 @@ static void patch_physics_steps(Module *m){
 #endif
     fprintf(stderr,"[totk] 1.4.3 high-FPS fix: at least one physics step a frame at 2 sites, veneer +%#llx\n",(unsigned long long)stub);
 }
+/* A model without materials (a mod's emptied model) has no material animation slots: the model instance's constructor
+   (main+0xa0a1f0) makes the slot table only when a model has materials, so its count (+0xa0) and its address (+0xa8) stay
+   0. Finding an animation by name (main+0x5bafb0) looks at the animation files alone and still finds it, and what takes the
+   answer (main+0x577c9c) reads the first slot of the table that is not there: main+0x577d34 and +0x577cd4, 21 players' reports to
+   2026-12-31, all with an emptied model (Item_Battery, whose actor names an animation to start with). The search now
+   answers "not found" (main+0x5bb068, 0xffffffff) for a model without slots, which its callers handle: there is nothing to
+   animate. w8 is free here: both ways on write it before they read it. */
+static void patch_no_anim_slots(Module *m){
+    const uint64_t site=0x5bafc0,none=0x5bb068,stub=PAD_V143_BASE(m)+PAD_V143_ANIM;
+    if(!PAD_V143_TAIL_FITS(m)||stub+PAD_V143_ANIM_LEN>PAD_V143_BASE(m)+PAD_V143_SIZE)runtime_fail("1.4.3 animation-slot veneer layout");
+    const uint32_t veneer[]={
+        0x910003fd,                 /* mov x29, sp (the site's own word) */
+        0xb940a008,                 /* ldr w8, [x0, #0xa0]: the slots */
+        0x34000048,                 /* cbz w8, +8 */
+        branch(stub+12,site+4),     /* the search */
+        branch(stub+16,none),       /* not found */
+    };
+    _Static_assert(sizeof veneer==PAD_V143_ANIM_LEN,"1.4.3 padding: the animation-slot veneer's size");
+    const Patch words[]={
+        {site,0x910003fd,branch(site,stub)},
+        {0x5bafc4,0x35000681,0x35000681},   /* cbnz w1, main+0x5bb094: the search */
+        {0x5bafc8,0xb980d80a,0xb980d80a},   /* ldrsw x10, [x0, #0xd8]: the animation files */
+        {none,0x529fffe8,0x529fffe8},
+        {none+4,0x529fffed,0x529fffed},
+    };
+    YIELD_TO_PLUGIN(words,"no_anim_slots");
+#if TARGET_OS_IPHONE
+    for(unsigned i=0;i<sizeof words/sizeof *words;i++){uint32_t got;memcpy(&got,m->base+words[i].off,4);if(got!=words[i].replacement)runtime_fail("1.4.3 embedded animation-slot patch mismatch");}
+    if(memcmp(m->base+stub,veneer,sizeof veneer))runtime_fail("1.4.3 embedded animation-slot veneer mismatch");
+#else
+    for(unsigned i=0;i<sizeof words/sizeof *words;i++){uint32_t w;memcpy(&w,m->base+words[i].off,4);if(w!=words[i].original)runtime_fail("1.4.3 animation slots: original instruction mismatch");}
+    for(unsigned i=0;i<sizeof veneer;i++)if(m->base[stub+i])runtime_fail("1.4.3 animation-slot veneer padding not empty");
+    memcpy(m->base+stub,veneer,sizeof veneer);
+    memcpy(m->base+site,&words[0].replacement,4);
+#endif
+    fprintf(stderr,"[totk] 1.4.3: a model without materials has no animation to start, veneer +%#llx\n",(unsigned long long)stub);
+}
 /* Benchmark camera (survey sessions only, 2026-10-20). The look-at camera update stores the frame's eye (doubles +0x60,
    floats +0x38), target (doubles +0x78, floats +0x44) and normalised up (+0x50) into the camera in x20 at
    main+0x6287b4..0x628824, then builds the view matrix from d1,d2,d0 / d3,d4,d5 / s7,s16,s17. The adrp at main+0x628828
@@ -1112,6 +1149,7 @@ void runtime_game_patches(Module *m) {
     patch_slowmo_bounce(m);
     patch_fade_increment(m);
     patch_physics_steps(m);
+    patch_no_anim_slots(m);
 #if !TARGET_OS_IPHONE
     diag_main=m;   /* frmwatch / xpoke */
     totk_vr_bind(m,&V143_VR);   /* the VR camera's helpers and probes (totk_vr_headlook.h) */
