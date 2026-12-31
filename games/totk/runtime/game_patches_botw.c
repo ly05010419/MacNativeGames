@@ -227,6 +227,7 @@ static uint32_t branch_to(uint64_t site, uint64_t target) {   /* b <target>, bot
     if ((delta & 3) || delta < -(1 << 27) || delta >= (1 << 27)) runtime_fail("patch branch outside range");
     return 0x14000000u | ((uint32_t)(delta >> 2) & 0x3ffffffu);
 }
+#include "botw_picked.h"
 /* Particle emitters at any frame rate (TOTK_EMIT_WAIT=0: as shipped; Mac only; #2506). An emitter that emits by time
    (1.9.0 main+0x4eb90, 1.6.0 main+0x1d5a990: x1 / x2 / x3 = its counter +0x48, saving +0x4c and interval +0x50, s0 = its
    step) adds the step to the counter until the counter reaches the interval; on the frame after that it adds its rate to
@@ -1762,6 +1763,7 @@ void runtime_game_patches(Module *m) {
 #if TARGET_OS_OSX
     botw_mouse_camera_install(m);
 #endif
+    patch_picked(m);   /* after the stubs at the patch area's end (patch_font_size, patch_capture_res) */
 #endif
     { const char *a = getenv("TOTK_EXCL_ACQUIRE");
       if (ios_code() || !a || strcmp(a, "0")) {
