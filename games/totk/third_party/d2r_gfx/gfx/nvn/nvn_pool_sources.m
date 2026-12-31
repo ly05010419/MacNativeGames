@@ -186,16 +186,30 @@ static proof trace(NSString *expr,NSDictionary *defs,NSDictionary *types,NSDicti
    (2026-11-18: rangeOfString per binding cost more). */
 BOOL nvn_pool_sources_pooled(const nvn_refl *rf,NSArray *bindings,NSString *src) {
     if(bindings.count!=(NSUInteger)rf->nb)return NO;
-    const char *text=src.UTF8String;
-    for(int i=0;i<rf->nb;i++){
+    const char *names[NVN_REFL_MAXB]; size_t lens[NVN_REFL_MAXB]; int ntexp=0;
+    for(int i=0;i<rf->nb&&ntexp<NVN_REFL_MAXB;i++){
         if(rf->b[i].kind!=NVN_RB_TEXP)continue;
-        NSString *name=[bindings[i] isKindOfClass:NSDictionary.class]?bindings[i][@"msl_name"]:nil;if(![name isKindOfClass:NSString.class]||!name.length)continue;
+        NSString *name=[bindings[i] isKindOfClass:NSDictionary.class]?bindings[i][@"msl_name"]:nil;
+        if(![name isKindOfClass:NSString.class]||!name.length)continue;
+        const char *ns=name.UTF8String; if(!ns||!*ns)continue;
+        names[ntexp]=ns; lens[ntexp]=strlen(ns); ntexp++;
+    }
+    if(!ntexp)return NO;
+    const char *text=src.UTF8String; if(!text)return NO;
 #if defined(GAME_FEFW)
-        NSString *pat=[NSString stringWithFormat:@"&spvDescriptorSet0.%@->t[0])[min(",name];
+    static const char k_pre[]="&spvDescriptorSet0.";
+    static const char k_suf[]="->t[0])[min(";
 #else
-        NSString *pat=[NSString stringWithFormat:@"(&spvDescriptorSet0.%@->e[0])[min(",name];
+    static const char k_pre[]="(&spvDescriptorSet0.";
+    static const char k_suf[]="->e[0])[min(";
 #endif
-        if(text&&strstr(text,pat.UTF8String))return YES;
+    const size_t pre_len=sizeof k_pre - 1, suf_len=sizeof k_suf - 1;
+    for(const char *p=strstr(text,k_suf);p;p=strstr(p+suf_len,k_suf)){
+        size_t avail=(size_t)(p-text);
+        for(int k=0;k<ntexp;k++){
+            size_t need=pre_len+lens[k];
+            if(avail>=need&&!memcmp(p-lens[k],names[k],lens[k])&&!memcmp(p-need,k_pre,pre_len))return YES;
+        }
     }
     return NO;
 }
@@ -269,28 +283,40 @@ NSDictionary *nvn_pool_sources(nvn_refl *rf,NSArray *bindings,NSString *src) {
    read), so the stores themselves are looked for. The deferred-lighting quads store a per-tile feedback word the next frame's
    class marker reads; skipping them as "0 samples passed" blacked out the title mural (claude.md "标题壁画丢失").
    Here since 2026-11-18 (from nvn_mtl.m): the packaging tool marks the bindings as the runtime does before the proof. */
-static int msl_stores_through(NSString *src, NSString *name) {
-    const char *s = src.UTF8String; if (!s || !name) return 0;
-    char pat[160];
-    snprintf(pat, sizeof pat, "&(*spvDescriptorSet0.%s)", name.UTF8String);
-    if (strstr(s, pat)) return 1;
-    snprintf(pat, sizeof pat, "(*spvDescriptorSet0.%s)._m0[", name.UTF8String);
-    size_t pl = strlen(pat);
-    for (const char *p = strstr(s, pat); p; p = strstr(p, pat)) {
-        p += pl; int depth = 1;
-        while (*p && depth) { if (*p == '[') depth++; else if (*p == ']') depth--; p++; }
-        if (*p == '.') { p++; while (*p == 'x' || *p == 'y' || *p == 'z' || *p == 'w') p++; }
-        while (*p == ' ') p++;
-        if (p[0] == '=' && p[1] != '=') return 1;
-    }
-    return 0;
-}
 void nvn_refl_mark_stores(nvn_refl *rf, NSArray *bs, NSString *src) {
     if (![bs isKindOfClass:[NSArray class]] || (int)bs.count != rf->nb) return;   // nvn_refl_from_json keeps the json order 1:1
-    for (int i = 0; i < rf->nb; i++) {
+    int idxs[NVN_REFL_MAXB]; const char *names[NVN_REFL_MAXB]; size_t lens[NVN_REFL_MAXB]; int nb = 0;
+    for (int i = 0; i < rf->nb && nb < NVN_REFL_MAXB; i++) {
         nvn_rbind *b = &rf->b[i]; if (b->rw || (b->kind != NVN_RB_SBUFP && b->kind != NVN_RB_SBUFU)) continue;
         NSDictionary *d = bs[(NSUInteger)i]; if (![d isKindOfClass:[NSDictionary class]]) continue;
-        if (msl_stores_through(src, d[@"msl_name"])) b->rw = 1;
+        NSString *nm = d[@"msl_name"]; if (![nm isKindOfClass:[NSString class]] || !nm.length) continue;
+        const char *ns = nm.UTF8String; if (!ns || !*ns) continue;
+        idxs[nb] = i; names[nb] = ns; lens[nb] = strlen(ns); nb++;
+    }
+    if (!nb) return;
+    const char *s = src.UTF8String; if (!s) return;
+    static const char k_pre[] = "(*spvDescriptorSet0.";
+    const size_t pre_len = sizeof k_pre - 1;
+    int remaining = nb;
+    for (const char *p = strstr(s, k_pre); p && remaining > 0; p = strstr(p + pre_len, k_pre)) {
+        const char *q = p + pre_len;
+        const char *rp = strchr(q, ')');
+        if (!rp) break;
+        size_t nl = (size_t)(rp - q);
+        int is_addr = p > s && p[-1] == '&';
+        int is_store = is_addr;
+        if (!is_store && !strncmp(rp, ")._m0[", 6)) {
+            const char *c = rp + 6; int depth = 1;
+            while (*c && depth) { if (*c == '[') depth++; else if (*c == ']') depth--; c++; }
+            if (*c == '.') { c++; while (*c == 'x' || *c == 'y' || *c == 'z' || *c == 'w') c++; }
+            while (*c == ' ') c++;
+            if (c[0] == '=' && c[1] != '=') is_store = 1;
+        }
+        if (!is_store) continue;
+        for (int k = 0; k < nb; k++) {
+            int i = idxs[k];
+            if (!rf->b[i].rw && lens[k] == nl && !memcmp(q, names[k], nl)) { rf->b[i].rw = 1; remaining--; }
+        }
     }
 }
 
