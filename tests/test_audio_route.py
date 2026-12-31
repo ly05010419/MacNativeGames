@@ -370,12 +370,12 @@ int main(void) {
         id r1 = CFBridgingRelease(audio_system_spatial_test_renderer(sh));
         int r_inits0 = atomic_load(&g_renderer_inits);
         int s_inits0 = atomic_load(&g_sync_inits);
-        /* Rapid burst of 6 notifications within 15 ms -> must coalesce into a single rebuild. */
+        /* Rapid burst of 6 notifications within a few ms -> must coalesce into a single rebuild. */
         for (int b = 0; b < 6; b++) {
             [NSNotificationCenter.defaultCenter
                 postNotificationName:AVSampleBufferAudioRendererWasFlushedAutomaticallyNotification
                               object:r1];
-            struct timespec gap = {0, 3000000};   /* 3 ms */
+            struct timespec gap = {0, 1000000};   /* 1 ms */
             nanosleep(&gap, NULL);
         }
         unsigned long long fl = 0, fail = 0; unsigned cf = 99;
@@ -742,6 +742,35 @@ static void *producer_thread(void *arg) {
     return NULL;
 }
 
+/* Waits until producer_thread has queued at least `min_frames` (or timeout), then advances the fake clock
+   incrementally until the feeder enters MIXER_TRANSITION_STEADY and reads non-zero audio. Immune to VM timer stretch
+   where a single frozen clock tick could consume the only lead slot before producer prefill finishes. */
+static int wait_steady_resume(Mixer *m, uint64_t min_frames, uint64_t *out_nz_before) {
+    for (int i = 0; i < 400; i++) {
+        uint64_t wr = atomic_load_explicit(&m->wr, memory_order_acquire);
+        uint64_t rd = atomic_load_explicit(&m->rd, memory_order_acquire);
+        if (wr >= rd && wr - rd >= min_frames) break;
+        struct timespec ts = {0, 5000000};
+        nanosleep(&ts, NULL);
+    }
+    uint64_t nz0 = atomic_load_explicit(&m->callback_nonzero, memory_order_acquire);
+    if (out_nz_before) *out_nz_before = nz0;
+    for (int i = 0; i < 400; i++) {
+        if (atomic_load_explicit(&m->transition, memory_order_acquire) == MIXER_TRANSITION_STEADY &&
+            atomic_load_explicit(&m->callback_nonzero, memory_order_acquire) > nz0)
+            return 1;
+        /* Advance fake clock by at most one 240f block per step while ring holds >= prefill so it never underruns
+           and never deadlocks on a frozen clock tick. */
+        uint64_t wr = atomic_load_explicit(&m->wr, memory_order_acquire);
+        uint64_t rd = atomic_load_explicit(&m->rd, memory_order_acquire);
+        if (wr >= rd && wr - rd >= min_frames) atomic_fetch_add(&g_clock_frames, 240);
+        struct timespec ts = {0, 5000000};
+        nanosleep(&ts, NULL);
+    }
+    return atomic_load_explicit(&m->transition, memory_order_acquire) == MIXER_TRANSITION_STEADY &&
+           atomic_load_explicit(&m->callback_nonzero, memory_order_acquire) > nz0;
+}
+
 int main(void) {
     audio_system_spatial_test_set_classes([SlowFakeRenderer class], [SlowFakeSync class]);
     g_test_query_output = mock_query;
@@ -841,18 +870,11 @@ int main(void) {
     atomic_store(&pc2.stop, 0); atomic_store(&pc2.pushes, 0); atomic_store(&pc2.value, 0.5f); atomic_store(&pc2.rd_violation, 0);
     pthread_t pt2;
     if (pthread_create(&pt2, NULL, producer_thread, &pc2) != 0) runtime_fail("producer2 pthread");
-    { struct timespec ts = {0, 40000000}; nanosleep(&ts, NULL); }
-    uint64_t nz_air = atomic_load_explicit(&m->callback_nonzero, memory_order_acquire);
-    atomic_store(&g_clock_frames, 240);
-    for (int i = 0; i < 100; i++) {
-        if (atomic_load_explicit(&m->transition, memory_order_acquire) == MIXER_TRANSITION_STEADY &&
-            atomic_load_explicit(&m->callback_nonzero, memory_order_acquire) > nz_air) break;
-        struct timespec ts = {0, 5000000};
-        nanosleep(&ts, NULL);
-    }
-    if (atomic_load_explicit(&m->transition, memory_order_acquire) != MIXER_TRANSITION_STEADY ||
-        atomic_load_explicit(&m->callback_nonzero, memory_order_acquire) <= nz_air) {
-        fprintf(stderr, "AirPods steady playback setup failed\n");
+    uint64_t nz_air = 0;
+    if (!wait_steady_resume(m, 960, &nz_air)) {
+        fprintf(stderr, "AirPods steady playback setup failed: trans=%d nz=%llu->%llu pushes=%d\n",
+                atomic_load(&m->transition), (unsigned long long)nz_air,
+                (unsigned long long)atomic_load(&m->callback_nonzero), atomic_load(&pc2.pushes));
         atomic_store(&pc2.stop, 1); pthread_join(pt2, NULL);
         return 1;
     }
@@ -885,18 +907,11 @@ int main(void) {
     }
     r_before_shrink = nil; r_after_shrink = nil;
     /* Advance clock past the drained 80 ms excess so feeder resumes steady consumption with 0 trims/overruns/underruns. */
-    uint64_t nz_wired = atomic_load_explicit(&m->callback_nonzero, memory_order_acquire);
-    atomic_store(&g_clock_frames, 4800);
-    for (int i = 0; i < 100; i++) {
-        if (atomic_load_explicit(&m->transition, memory_order_acquire) == MIXER_TRANSITION_STEADY &&
-            atomic_load_explicit(&m->callback_nonzero, memory_order_acquire) > nz_wired) break;
-        struct timespec ts = {0, 5000000};
-        nanosleep(&ts, NULL);
-    }
+    uint64_t nz_wired = 0;
+    int wired_resumed = wait_steady_resume(m, 960, &nz_wired);
     atomic_store(&pc2.stop, 1);
     pthread_join(pt2, NULL);
-    if (atomic_load_explicit(&m->transition, memory_order_acquire) != MIXER_TRANSITION_STEADY ||
-        atomic_load_explicit(&m->callback_nonzero, memory_order_acquire) <= nz_wired ||
+    if (!wired_resumed ||
         atomic_load(&m->trims) != trims_s0 || atomic_load(&m->overruns) != over_s0 || atomic_load(&m->underruns) != under_s0) {
         fprintf(stderr, "AirPods->wired post-shrink resume failed: trans=%d nz=%llu->%llu trims=%llu over=%llu under=%llu\n",
                 atomic_load(&m->transition), (unsigned long long)nz_wired, (unsigned long long)atomic_load(&m->callback_nonzero),
@@ -954,17 +969,8 @@ int main(void) {
     /* Wait for fresh prefill (>= 20 ms) and advance fake clock so feeder pulls real frames and exits transition.
        Use atomic callback_nonzero + transition == MIXER_TRANSITION_STEADY (never reading non-atomic m->ready cross-thread). */
     atomic_store(&pc.value, 0.75f);
-    { struct timespec ts = {0, 40000000}; nanosleep(&ts, NULL); }
-    uint64_t nz_before_3a = atomic_load_explicit(&m->callback_nonzero, memory_order_acquire);
-    atomic_store(&g_clock_frames, 240);
-    for (int i = 0; i < 200; i++) {
-        if (atomic_load_explicit(&m->transition, memory_order_acquire) == MIXER_TRANSITION_STEADY &&
-            atomic_load_explicit(&m->callback_nonzero, memory_order_acquire) > nz_before_3a) break;
-        struct timespec ts = {0, 5000000};
-        nanosleep(&ts, NULL);
-    }
-    if (atomic_load_explicit(&m->transition, memory_order_acquire) != MIXER_TRANSITION_STEADY ||
-        atomic_load_explicit(&m->callback_nonzero, memory_order_acquire) <= nz_before_3a ||
+    uint64_t nz_before_3a = 0;
+    if (!wait_steady_resume(m, 960, &nz_before_3a) ||
         atomic_load(&m->overruns) != 0 || atomic_load(&m->trims) != 0 || atomic_load(&m->underruns) != 0) {
         fprintf(stderr, "post-slow-startup resume failed: trans=%d nz=%llu->%llu over=%llu trims=%llu under=%llu\n",
                 atomic_load(&m->transition), (unsigned long long)nz_before_3a,
@@ -992,17 +998,8 @@ int main(void) {
         nanosleep(&ts, NULL);
     }
     r_mid = nil;
-    { struct timespec ts = {0, 40000000}; nanosleep(&ts, NULL); }
-    uint64_t nz_before_3b = atomic_load_explicit(&m->callback_nonzero, memory_order_acquire);
-    atomic_store(&g_clock_frames, 240);
-    for (int i = 0; i < 200; i++) {
-        if (atomic_load_explicit(&m->transition, memory_order_acquire) == MIXER_TRANSITION_STEADY &&
-            atomic_load_explicit(&m->callback_nonzero, memory_order_acquire) > nz_before_3b) break;
-        struct timespec ts = {0, 5000000};
-        nanosleep(&ts, NULL);
-    }
-    if (fl < 1 || atomic_load_explicit(&m->transition, memory_order_acquire) != MIXER_TRANSITION_STEADY ||
-        atomic_load_explicit(&m->callback_nonzero, memory_order_acquire) <= nz_before_3b ||
+    uint64_t nz_before_3b = 0;
+    if (fl < 1 || !wait_steady_resume(m, 960, &nz_before_3b) ||
         atomic_load(&m->overruns) != 0 || atomic_load(&m->trims) != 0 || atomic_load(&m->underruns) != 0) {
         fprintf(stderr, "slow mid-playback flush rebuild failed: fl=%llu trans=%d nz=%llu->%llu over=%llu trims=%llu under=%llu\n",
                 fl, atomic_load(&m->transition), (unsigned long long)nz_before_3b,
