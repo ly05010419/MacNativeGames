@@ -309,7 +309,8 @@ static void mtk_warm_row(NSArray<NSString *> *c,NSMutableDictionary<NSString *,N
    fs->hdr_fn, or diagnostic modes), so callers fail closed and fall through to mtk_fill_row(). */
 static NSString *mtk_row_archive_key_fast(NSArray<NSString *> *c) {
     if (c.count < 3 || ![c[0] isEqualToString:@"M"] || !c[1].length) return nil;
-    if (g_mtk_geometry || mtk_empty_export_on() || mtk_translation_mode() || oot_umul_diagnostic_on()) return nil;
+    const char *dump = getenv("TOTK_MESH_SRC_DUMP");
+    if ((dump && *dump) || g_mtk_geometry || mtk_empty_export_on() || mtk_translation_mode() || oot_umul_diagnostic_on()) return nil;
     pso_skey sk;
     if (pso_skey_parse(c[2].UTF8String, &sk) || sk.fz || sk.merged) return nil;
     if (sk.k.a2c & PSO_HDR) return nil;   // pack depends on fs->hdr_fn: defer to mtk_fill_row
@@ -331,7 +332,8 @@ static int mtk_fill_row(NSArray<NSString *> *c,NSMutableDictionary<NSString *,Nv
     mtk_row r={0};int parsed=mtk_row_parse(c,dict,&r);
     if(parsed<=0)return parsed;
     id<MTLFunction> base=nil;int pack=0;mtk_row_variant(&r,&base,&pack);
-    if(!g_par_recheck){
+    const char *dump=getenv("TOTK_MESH_SRC_DUMP");
+    if(!g_par_recheck&&!(dump&&*dump)){
         NSString *akey=mtk_archive_key(r.ts,r.ms,r.fs,&r.key);
         if(akey){
             pthread_mutex_lock(&g_par_mu);BOOL have=[g_par_have containsObject:akey];pthread_mutex_unlock(&g_par_mu);

@@ -134,7 +134,10 @@ int main(void) {{ @autoreleasepool {{
     pso_skey sk_hdr; pso_skey_from(&hdr.p, &ms, &fs, 0, NULL, &sk_hdr);
     expect(mtk_row_archive_key_fast(@[@"M", @"-", skey_hex(&sk_hdr)]) == nil, "PSO_HDR defers to mtk_fill_row");
 
-    // 6. Diagnostic modes defer (return nil)
+    // 6. Diagnostic modes & TOTK_MESH_SRC_DUMP defer (return nil)
+    setenv("TOTK_MESH_SRC_DUMP", "/tmp/mesh-dump", 1);
+    expect(mtk_row_archive_key_fast(@[@"M", @"-", hex]) == nil, "TOTK_MESH_SRC_DUMP returns nil");
+    unsetenv("TOTK_MESH_SRC_DUMP");
     g_mtk_geometry = 1;
     expect(mtk_row_archive_key_fast(@[@"M", @"-", hex]) == nil, "g_mtk_geometry returns nil");
     g_mtk_geometry = 0; g_empty_export = 1;
@@ -174,10 +177,16 @@ int main(void) {{ @autoreleasepool {{
         self.assertLess(fill.index('block = warm_fill_pending('), fill.index('mtk_row_archive_key_fast('))
         self.assertLess(fill.index('mtk_row_archive_key_fast('), fill.index('warm_load_rows(block, dict)'))
         self.assertIn('if (!g_par_recheck && block.count)', fill)
+        self.assertIn('if (mk && par_have(mk))', fill)
+        self.assertIn('hits++;', fill)
+        self.assertIn('if (keep) [keep addObject:line];', fill)
+        self.assertIn('if (keep) block = keep;', fill)
+        self.assertLess(fill.index('if (!block.count)'), fill.index('else if (workers > 1)'))
 
         mtk = (NVN / 'nvn_mesh_tasks.inc').read_text()
         row = extract_function(mtk, 'static int mtk_fill_row(')
-        self.assertLess(row.index('if(!g_par_recheck){'), row.index('mtk_build('))
+        self.assertLess(row.index('if(!g_par_recheck&&!(dump&&*dump)){'), row.index('mtk_build('))
+        self.assertIn('getenv("TOTK_MESH_SRC_DUMP")', row)
         self.assertIn('[g_par_have containsObject:akey]', row)
         self.assertIn('if(have)return 2;', row)
 
