@@ -64,6 +64,13 @@ static inline void totk_inbox_choose(NSString *path, BOOL on) {
     if (![(on ? @"auto\n" : @"off\n") writeToFile:totk_contrib_side(path, @"upload") atomically:YES encoding:NSUTF8StringEncoding error:&error])
         fprintf(stderr, "[shader-inbox] cannot keep the choice: %s\n", error.localizedDescription.UTF8String);
 }
+/* The answer goes along when the contribution file changes folders (the launcher's contrib_file: MNG Launcher's folder, a
+   checkout's, or the data folder while that one is gone): it lies beside the file, so a player who had answered was asked
+   again (2026-12-31). An answer given in the new folder stays. */
+static inline void totk_inbox_carry_choice(NSString *from, NSString *to) {
+    NSString *choice = totk_inbox_choice(to) ? nil : totk_inbox_choice(from);
+    if (choice && to) totk_inbox_choose(to, [choice isEqualToString:@"auto"]);
+}
 
 /* The one question, Mac and iOS alike: title, text and the answers in order (auto, never). */
 typedef enum { TOTK_INBOX_AUTO = 0, TOTK_INBOX_NEVER = 1 } totk_inbox_answer_t;

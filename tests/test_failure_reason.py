@@ -71,6 +71,13 @@ class Steps(unittest.TestCase):
             self.assertEqual(_FULL_OUTPUT.search(line)[1], str(log))   # MNG Launcher still finds the log
             return line
 
+    def test_a_firmware_the_keys_do_not_fit_is_said(self):
+        """Reports 2346 to 2348: "extracting the Mii parts failed (exit 1; its output is above)", three times over."""
+        text = (REPO / 'games/mk8dx/scripts/extract_mii_model.py').read_text()
+        said = re.search(r"raise SystemExit\(f'(ERROR: the console\\'s Mii parts cannot be read[^']*)'", text)
+        self.assertIsNotNone(said)
+        self.assertIn('Mii parts cannot be read', failure_reason([said[1].replace("\\'", "'")]))
+
     def test_a_damaged_game_file_is_said(self):
         """Reports 2060 and 2061: "merging the RomFS failed (its output is above)", and above only a block number."""
         said = failure_reason(['ValueError: IVFC level 5 block 37673 failed'])

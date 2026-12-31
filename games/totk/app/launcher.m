@@ -163,6 +163,7 @@ static NSString *contrib_file(NSString *data) {
         NSString *state = [old stringByAppendingString:@".reminded"];   // where the state was kept before (totk_contrib_state)
         if ([fm fileExistsAtPath:state]) [fm moveItemAtPath:state toPath:totk_contrib_state(mine) error:nil];
     }
+    totk_inbox_carry_choice(old, mine);   // and the answer to the one question, when this folder has none
     return mine;
 }
 

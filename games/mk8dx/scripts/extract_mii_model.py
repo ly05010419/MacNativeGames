@@ -64,7 +64,7 @@ def main():
         try:
             nca_romfs(nca, keys, image)
         except ValueError as error:   # keys older than the firmware: "Missing key_area_key_application_14" (report 541)
-            raise SystemExit(f'the console\'s Mii parts cannot be read from this firmware: {error}. The prod.keys are older '
+            raise SystemExit(f'ERROR: the console\'s Mii parts cannot be read from this firmware: {error}. The prod.keys are older '
                              'than the firmware: use the two from the same console version')
         entries = index_romfs(image)
         names = {e['path'] for e in entries}

@@ -104,9 +104,9 @@ def check(romfs, pin=PIN):
     rows = file_hashes(romfs)
     damaged = damaged_zstd(romfs, rows)
     if damaged:   # before the same-size pass: a package's own hashes cannot vouch for bytes the game cannot read
-        raise ValueError('RomFS is damaged: ' + named('damaged', damaged)
-                         + ' do not start with the zstd header, so the game cannot read them (rooms then load without '
-                         'floors or walls, #2386): the dump is damaged: dump the game again (docs/install.md)')
+        raise ValueError('this game file is damaged inside, and trying again with it cannot help: dump the game from your own '
+                         'console again. （这份游戏文件本身是坏的，重试没有用：请从自己的主机重新导出一份。） ' + named('damaged', damaged)
+                         + ' do not start with the zstd header, so rooms would have no floors or walls (#2386)')
     have = {row['path']: (row['size'], row['sha256'][:SHORT]) for row in rows}
     missing = sorted(p for p in want if p not in have)
     resized = sorted(p for p in want if p in have and have[p][0] != want[p][0])
