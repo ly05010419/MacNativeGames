@@ -332,7 +332,7 @@ static int input_game_command(char *line) {
         extern void dm_gfx_ashot_at(const char *path, long k);
         for (int i = 0; i < page; i++) { char p[1200]; snprintf(p, sizeof p, fmt, i); dm_gfx_ashot_at(p, 1 + (long)i); }
 #endif
-#if defined(GAME_BOTW) || defined(GAME_SPLR)
+#if defined(GAME_BOTW) || defined(GAME_BOTW2) || defined(GAME_SPLR)
     } else if (!strncmp(line, "ashot ", 6)) {   /* "ashot <path>": the next game frame, written in the background, its present time logged (botw.md) */
         line[strcspn(line, "\r\n")] = 0; if (!line[6]) runtime_fail("diagnostic ashot path");
         extern void dm_gfx_ashot(const char *path); dm_gfx_ashot(line + 6);
