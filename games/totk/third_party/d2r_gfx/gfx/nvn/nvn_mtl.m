@@ -8709,6 +8709,7 @@ static uint64_t g_warm_claim_shaders, g_warm_claim_rps, g_warm_claim_cps, g_warm
 static _Atomic uint64_t g_warm_mesh, g_warm_mesh_failed;   // mesh pipelines (M rows) built on the warm-up threads / not built
 static void mtk_warm_row(NSArray<NSString *> *c, NSMutableDictionary<NSString *, NvShader *> *dict);   // nvn_mesh_tasks.inc
 static int mtk_fill_row(NSArray<NSString *> *c, NSMutableDictionary<NSString *, NvShader *> *dict);    // nvn_mesh_tasks.inc
+static NSString *mtk_row_archive_key_fast(NSArray<NSString *> *c);                                   // nvn_mesh_tasks.inc
 static int mtk_device_compiles(void);   // same capability gate for archive preloading and mesh creation
 static _Atomic uint64_t g_mtk_archive_hits, g_mtk_archive_misses;   // mesh pipelines taken from the archive / compiled (mtk_build)
 static id<MTLFunction> bf_fn(NvShader *fs, const int *fx, uint8_t fbmask, const uint8_t *lmap);
@@ -13654,13 +13655,30 @@ static void warm_fill_archive(NSArray<NSString *> *paths, dispatch_semaphore_t d
             NSArray<NSString *> *block = [todo subarrayWithRange:NSMakeRange(at, MIN((NSUInteger)WARM_BLOCK, rows - at))];
             NSUInteger processed = block.count;
             uint64_t hits = 0;
-            block = warm_fill_pending(block, g_par_recheck, mtk_device_compiles() && !getenv("TOTK_SHADER_DEVICE_LIBS"),
-                ^BOOL(NSString *key) {
-                    pthread_mutex_lock(&g_par_mu); BOOL have = [g_par_have containsObject:key]; pthread_mutex_unlock(&g_par_mu);
-                    return have;
-                }, &hits);
+            BOOL (^par_have)(NSString *) = ^BOOL(NSString *key) {
+                pthread_mutex_lock(&g_par_mu); BOOL have = [g_par_have containsObject:key]; pthread_mutex_unlock(&g_par_mu);
+                return have;
+            };
+            block = warm_fill_pending(block, g_par_recheck, mtk_device_compiles() && !getenv("TOTK_SHADER_DEVICE_LIBS"), par_have, &hits);
+            if (!g_par_recheck && block.count) {
+                NSMutableArray<NSString *> *keep = nil;
+                for (NSUInteger i = 0; i < block.count; i++) {
+                    NSString *line = block[i];
+                    if ([line hasPrefix:@"M\t"]) {
+                        NSString *mk = mtk_row_archive_key_fast([line componentsSeparatedByString:@"\t"]);
+                        if (mk && par_have(mk)) {
+                            if (!keep) keep = [[block subarrayWithRange:NSMakeRange(0, i)] mutableCopy];
+                            hits++;
+                            continue;
+                        }
+                    }
+                    if (keep) [keep addObject:line];
+                }
+                if (keep) block = keep;
+            }
             atomic_fetch_add(&fc->nhave, hits);
-            if (workers > 1) {
+            if (!block.count) {
+            } else if (workers > 1) {
                 warm_load_rows(block, dict);
                 __block _Atomic size_t next = 0;
                 dispatch_apply(workers, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t w) { (void)w;

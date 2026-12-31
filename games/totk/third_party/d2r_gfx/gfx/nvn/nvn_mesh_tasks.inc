@@ -304,6 +304,25 @@ static void mtk_warm_row(NSArray<NSString *> *c,NSMutableDictionary<NSString *,N
     item->pso=r.key.p;item->mesh_variant=r.key.variant;item->object=ps;
     warm_enqueue(item);__atomic_fetch_add(&g_warm_rps,1,__ATOMIC_RELAXED);atomic_fetch_add(&g_warm_mesh,1);
 }
+/* Fast archive-key computation for a non-HDR, non-diagnostic M row without loading shader libraries (warm_fill_archive).
+   Matches mtk_archive_key() byte-for-byte; returns nil when shader inspection is needed (e.g. PSO_HDR depends on
+   fs->hdr_fn, or diagnostic modes), so callers fail closed and fall through to mtk_fill_row(). */
+static NSString *mtk_row_archive_key_fast(NSArray<NSString *> *c) {
+    if (c.count < 3 || ![c[0] isEqualToString:@"M"] || !c[1].length) return nil;
+    if (g_mtk_geometry || mtk_empty_export_on() || mtk_translation_mode() || oot_umul_diagnostic_on()) return nil;
+    pso_skey sk;
+    if (pso_skey_parse(c[2].UTF8String, &sk) || sk.fz || sk.merged) return nil;
+    if (sk.k.a2c & PSO_HDR) return nil;   // pack depends on fs->hdr_fn: defer to mtk_fill_row
+    if (!sk.vs[0]) return nil;
+    memset(&sk.fz_desc, 0, sizeof sk.fz_desc);
+    sk.k.vs = sk.k.fs = sk.k.fsfn = NULL;
+    NSMutableData *b = [NSMutableData dataWithBytes:&sk length:sizeof sk];
+    const char *task = c[1].UTF8String;
+    [b appendBytes:task length:strlen(task) + 1];
+    uint64_t variant = mtk_pack_on() ? 4u : 0u;
+    [b appendBytes:&variant length:sizeof variant];
+    return [@"m" stringByAppendingString:par_hash(b.bytes, b.length)];
+}
 /* An M row of a pipeline list into the archive (fill_row: the packaging tool, a first start's fill): 1 compiled and written,
    2 already in the archive, 0 failed, -1 a row the archive does not take here: the phone compiles no mesh pipeline, and the
    iOS packaging's device libraries (TOTK_SHADER_DEVICE_LIBS) carry none yet. */
@@ -311,7 +330,15 @@ static int mtk_fill_row(NSArray<NSString *> *c,NSMutableDictionary<NSString *,Nv
     if(!mtk_device_compiles()||getenv("TOTK_SHADER_DEVICE_LIBS"))return -1;
     mtk_row r={0};int parsed=mtk_row_parse(c,dict,&r);
     if(parsed<=0)return parsed;
-    NSError *error=nil;int archived=0;id<MTLRenderPipelineState> ps=mtk_row_build(&r,&error,&archived);
+    id<MTLFunction> base=nil;int pack=0;mtk_row_variant(&r,&base,&pack);
+    if(!g_par_recheck){
+        NSString *akey=mtk_archive_key(r.ts,r.ms,r.fs,&r.key);
+        if(akey){
+            pthread_mutex_lock(&g_par_mu);BOOL have=[g_par_have containsObject:akey];pthread_mutex_unlock(&g_par_mu);
+            if(have)return 2;
+        }
+    }
+    NSError *error=nil;int archived=0;id<MTLRenderPipelineState> ps=mtk_build(r.ts,r.ms,r.fs,&r.key,base,pack,&error,&archived);
     if(!ps){MLOG("【红】管线存档：网格管线没建成（mesh %s）：%s",r.ms->key,error.localizedDescription.UTF8String);return 0;}
     return archived?2:1;
 }
