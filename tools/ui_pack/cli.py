@@ -1,4 +1,4 @@
-"""python3.14 -m tools.ui_pack build (--game botw|tk2|totk-1.4.3 | --keys <tsv>) --harvest <dir> --out <pack dir>
+"""python3.14 -m tools.ui_pack build (--game botw|bw2|tk2|totk-1.4.3 | --keys <tsv>) --harvest <dir> --out <pack dir>
        [--screen-height 1080] [--only k1,k2] [--all] [--force] [--dry-run] [--jobs N]
 Exit codes: 0 done (a key that fails the gate is left out of the pack and listed in manifest.tsv and the summary; the game draws its own texture), 2 a bad key list, harvest or argument."""
 import argparse
@@ -13,6 +13,7 @@ from tools.ui_pack.keylist import read_keylist
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GAMES = {
     'botw': 'games/botw/assets/ui_pack_keys.tsv',
+    'bw2': 'games/botw2/assets/ui_pack_keys.tsv',
     'tk2': 'games/totk/assets/ui_pack_keys_v143.tsv',
     'totk-1.4.3': 'games/totk/assets/ui_pack_keys_v143.tsv',
 }

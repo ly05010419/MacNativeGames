@@ -99,14 +99,14 @@ class UploadTest(unittest.TestCase):
                   + text[start:text.index('\n}\n', start) + 3] + 'int main(void) { printf("%d %d", tp_kept(7), tp_kept(8)); return 0; }\n')
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, 'k.c').write_text(source)
-            for flags, kept in ((['-DGAME_BOTW=1'], '1 0'), (['-DGAME_TOTK=1'], '0 0'), (['-DGAME_TOTK2=1', '-DGAME_NS2=1'], '0 0')):
+            for flags, kept in ((['-DGAME_BOTW=1'], '1 0'), (['-DGAME_BOTW2=1', '-DGAME_NS2=1'], '1 0'), (['-DGAME_TOTK=1'], '0 0'), (['-DGAME_TOTK2=1', '-DGAME_NS2=1'], '0 0')):
                 with self.subTest(' '.join(flags)):
                     subprocess.run([cc, *flags, '-o', str(Path(tmp, 'k')), str(Path(tmp, 'k.c'))], check=True, capture_output=True)
                     self.assertEqual(subprocess.run([str(Path(tmp, 'k'))], check=True, capture_output=True, text=True).stdout, kept)
 
     def test_mng_ui_pack_guard_per_target(self):
-        """MNG_UI_PACK is on for Mac builds of Switch 1 games and Tears of the Kingdom NS2 (GAME_TOTK2),
-        and off for other Switch 2 games, -DMNG_UI_PACK=0 and iOS."""
+        """MNG_UI_PACK is on for Mac builds of Switch 1 games, Tears of the Kingdom NS2 (GAME_TOTK2) and Breath of the
+        Wild NS2 (GAME_BOTW2), and off for other Switch 2 games, -DMNG_UI_PACK=0 and iOS."""
         cc = shutil.which('cc')
         if not cc:
             self.skipTest('no C compiler (cc) on this machine: MNG_UI_PACK guard cannot be compiled')
@@ -120,7 +120,8 @@ class UploadTest(unittest.TestCase):
             (['-DGAME_BOTW=1', '-DGAME_BOTW190=1'], '1 BotW'),
             (['-DGAME_TOTK2=1', '-DGAME_NS2=1'], '1 TOTK2'),
             (['-DGAME_TOTK2=1', '-DGAME_NS2=1', '-DMNG_UI_PACK=0'], '0 TOTK2'),
-            (['-DGAME_BOTW2=1', '-DGAME_NS2=1'], '0 BotW2'),
+            (['-DGAME_BOTW2=1', '-DGAME_NS2=1'], '1 BotW2'),
+            (['-DGAME_BOTW2=1', '-DGAME_NS2=1', '-DMNG_UI_PACK=0'], '0 BotW2'),
             (['-DGAME_DKB=1', '-DGAME_NS2=1'], '0 Bananza'),
             (['-DGAME_POKOPIA=1', '-DGAME_NS2=1'], '0 Pokopia'),
             (['-DGAME_SPLR=1', '-DGAME_NS2=1'], '0 SplatoonRaiders'),
@@ -137,7 +138,7 @@ class UploadTest(unittest.TestCase):
             if ios_sdk and ios_sdk.returncode == 0:
                 probe = Path(tmp, 'ios.c')
                 probe.write_text(f'{guard}\n#if MNG_UI_PACK\n#error MNG_UI_PACK must be 0 on iOS\n#endif\nint ok = 1;\n')
-                for flags in ([], ['-DGAME_TOTK2=1', '-DGAME_NS2=1']):
+                for flags in ([], ['-DGAME_TOTK2=1', '-DGAME_NS2=1'], ['-DGAME_BOTW2=1', '-DGAME_NS2=1']):
                     with self.subTest('ios ' + (' '.join(flags) or 'default')):
                         subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64', '-fsyntax-only', *flags, str(probe)],
                                        check=True, capture_output=True)
@@ -161,7 +162,7 @@ class UploadTest(unittest.TestCase):
 
 
 class ShippedKeyListTest(unittest.TestCase):
-    EXPECTED = {'botw': (47, 1080), 'tk2': (81, 1944), 'totk-1.4.3': (81, 1944)}
+    EXPECTED = {'botw': (47, 1080), 'bw2': (47, 1080), 'tk2': (81, 1944), 'totk-1.4.3': (81, 1944)}
 
     def test_games_and_paths(self):
         self.assertEqual(sorted(games()), sorted(self.EXPECTED))
@@ -658,6 +659,9 @@ class CliTest(Folders):
             self.assertTrue((cli.REPO_ROOT/path).is_file())
         self.add(A, flat(self.N))
         code, out, _ = self.main('--game', 'botw')      # a harvest that holds none of the 47 listed textures
+        self.assertEqual(code, 0)
+        self.assertIn('note: 47 of the 47 listed textures are not in the harvest', out)
+        code, out, _ = self.main('--game', 'bw2')       # Breath of the Wild NS2: 47-key list (base + aoc/3 upgrades)
         self.assertEqual(code, 0)
         self.assertIn('note: 47 of the 47 listed textures are not in the harvest', out)
         code, out, _ = self.main('--game', 'tk2')       # Tears of the Kingdom NS2: the 81-key list of 1.4.3
