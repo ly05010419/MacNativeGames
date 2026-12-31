@@ -1,7 +1,8 @@
 # The patches games/totk/tools/totk_xlate/publish_native.sh builds this translator with, in this order (one file of
 # games/totk/tools/totk_xlate/patches per line). This game's own translator (build_app.py NS2 own_translator, 2026-12-16):
 # games/totk2's patches, and 0020: the compiler's guard band cull (instruction 0x80d), in 2,447 of its vertex shaders; and 0021: 64-bit
-# integer conversions and room for more deferred register writes, in 5 compute shaders of its movie upscaler.
+# integer conversions and room for more deferred register writes, in 5 compute shaders of its movie upscaler; and 0024, 0025 (2027-01-01, #2573): the network of
+# that upscaler, the same shaders as in games/totk2: loads wait for the stores of the others, and its matrices stay in registers.
 0001-keep-call-arguments-in-variables.patch
 0002-keep-live-call-sources-when-removing-dead-node.patch
 0003-keep-side-effect-assignments-in-the-ast-optimizer.patch
@@ -23,3 +24,5 @@
 0019-optional-unconsumed-raw-write-log.patch
 0020-ampere-guard-band-cull.patch
 0021-ampere-movie-upscaler-networks.patch
+0024-ampere-shared-matrix-load-waits-for-the-warps-stores.patch
+0025-ampere-matrix-parts-stay-in-registers.patch
