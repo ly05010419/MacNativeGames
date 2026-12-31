@@ -93,6 +93,22 @@ class Apply(Base):
         self.assertTrue(self.apply().ok)
         self.assertEqual((self.load / TABLE).read_bytes(), only)
 
+    def test_one_mods_table_gives_no_file_less_than_the_game_does(self):
+        """Its table took the game's place whole: with a smaller size for a file the game had no memory left to read it
+        with (main+0x21794c: AI/Lynel.action.turnjump.module.ainb, ten crash reports from five sets of mods)."""
+        smaller, gone = 0x10, 0x30
+        self.assertGreater(GAME[0][smaller], 60)
+        by_hash = {**GAME[0], smaller: 60, 0x20: 250, 0x99: 70}
+        del by_hash[gone]
+        mod_library.set_enabled(self.library, self.add('one', {TABLE: table(by_hash, GAME[1], 116)}), True)
+        result = self.apply()
+        self.assertTrue(result.ok, result)
+        _, width, merged, names = read((self.load / TABLE).read_bytes())
+        self.assertEqual(merged, {**GAME[0], 0x20: 250, 0x99: 70})        # the mod's own growth and record kept
+        self.assertEqual((width, names), (160, GAME[1]))
+        self.assertTrue(any("2 records of a mod's size table were smaller than the game's" in line for line in result.lines),
+                        result.lines)
+
 
 @unittest.skipIf(zstd is None, 'needs Python 3.14 (compression.zstd)')
 class LargerFiles(Base):

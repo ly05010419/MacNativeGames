@@ -51,8 +51,10 @@ def game_table(repo, app, version, path):
 
 
 def merge_into(repo, app, version, sources, romfs):
-    """Apply's part: each table path that two or more of the sources (romfs folders, in order) carry is written into
-    romfs (the composed folder) as their merge with the game's table. The lines that say so."""
+    """Apply's part: each table path the sources (romfs folders, in order) carry is written into romfs (the composed
+    folder) as their merge with the game's table. One mod's table alone stays as it came unless it gives a file less than
+    the game's own does: the game then runs out of memory reading that file (Tears of the Kingdom, main+0x21794c, crash
+    reports 2059-2206: a table with 3072 for a file the game's gives 3200). The lines that say so."""
     carried = {}
     for source in sources:
         folder = Path(source) / 'System/Resource'
@@ -60,12 +62,18 @@ def merge_into(repo, app, version, sources, romfs):
             carried.setdefault(f'System/Resource/{file.name}', []).append(file)
     lines = []
     for path, files in carried.items():
-        if len(files) < 2:
-            continue
         game = game_table(repo, app, version, path)
         if game is None:
             continue                                    # not this version's table: the later mod's stays, as before
-        (Path(romfs) / path).write_bytes(merge(game, [f.read_bytes() for f in files]))
+        tables = [f.read_bytes() for f in files]
+        less = smaller(game, tables[0]) if len(tables) == 1 else 0
+        if len(tables) == 1 and not less:
+            continue
+        (Path(romfs) / path).write_bytes(merge(game, tables))
+        if less:
+            lines.append(f"{path}: {less} records of a mod's size table were smaller than the game's or missing: the "
+                         f"game's kept")
+            continue
         lines.append(f'{path}: the size tables of {len(files)} mods merged (each record at its largest size)')
     return lines
 
@@ -267,6 +275,14 @@ def _largest(base, tables):
         for key, size in table.items():
             merged[key] = max(size, merged.get(key, 0))
     return merged
+
+
+def smaller(game_table, mod_table):
+    """How many of the game's records a mod's table (both compressed) lacks or gives a smaller size."""
+    _, _, by_hash, by_name = _read(game_table, "the game's table")
+    _, _, mod_hash, mod_name = _read(mod_table, "the mod's table")
+    return sum(have.get(key, 0) < size for own, have in ((by_hash, mod_hash), (by_name, mod_name))
+               for key, size in own.items())
 
 
 def merge(game_table, mod_tables):
