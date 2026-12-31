@@ -147,7 +147,7 @@ static inline unsigned start_notice_free_mb(void) {
     if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vs, &count) != KERN_SUCCESS) return UINT32_MAX;
     return (unsigned)(((uint64_t)vs.free_count + vs.inactive_count) * vm_kernel_page_size >> 20);
 }
-#if defined(GAME_OOT) || defined(GAME_BOTW190) || defined(GAME_BOTW2)   /* the games with that switch on their card, on by default (tools/builder_jobs/memory_saver.py) */
+#if defined(GAME_OOT) || defined(GAME_BOTW190) || defined(GAME_BOTW2) || defined(GAME_TOTK2)   /* the games with that switch on their card, on by default (tools/builder_jobs/memory_saver.py) */
 #define NOTICE_SAVER_ZH "· 在 MNG Launcher 里关掉过“开启省内存模式”的，把它打开。\n"
 #define NOTICE_SAVER_EN "• If you switched off “Memory saver mode” in MNG Launcher, switch it on again.\n"
 #else

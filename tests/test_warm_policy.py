@@ -66,9 +66,9 @@ class WarmPolicyTests(unittest.TestCase):
         source = (NVN / 'nvn_mtl.m').read_text()
         mode = source[source.index('static int warm_resident_mode(void)'):source.index('static int warm_shared(void)')]
         iphone, oot, other = mode.index('#if TARGET_OS_IPHONE'), mode.index('#elif defined(GAME_OOT)'), mode.index('#else')
-        # Breath of the Wild 1.9.0 and its NS2 Edition on the Mac take the same switch;
-        # 1.6.0 was not measured and keeps every list
-        self.assertIn('#elif defined(GAME_OOT) || defined(GAME_BOTW190) || defined(GAME_BOTW2)\n', mode)
+        # Breath of the Wild 1.9.0, its NS2 Edition and Tears of the Kingdom's on the Mac take the same switch;
+        # 1.6.0 and the Switch 1 game's 1.4.3 were not measured and keep every list
+        self.assertIn('#elif defined(GAME_OOT) || defined(GAME_BOTW190) || defined(GAME_BOTW2) || defined(GAME_TOTK2)\n', mode)
         self.assertIn('WARM_RESIDENT_TITLE_LOCAL', mode[iphone:oot])
         self.assertIn('#define WARM_SAVER_DEFAULT 1', (NVN / 'nvn_warm_resident.h').read_text())
         # no file: the default, on (every list kept was 12.4-13.1 GB on the user's route, the saver 10.5-11.6)

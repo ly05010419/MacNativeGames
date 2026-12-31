@@ -8748,18 +8748,23 @@ static NSMutableSet<NSNumber *> *g_pso_shipped_seen;   // !warm_shared(): the sh
    warm_fill_archive): kept, 6,813 render pipelines put an iPhone 14 in the world at 3.82-3.89 GB with p99 117-200 ms
    (2026-10-23). One drawn comes from the archive. TOTK_WARM_SHARED=1 / 0 forces either. */
 extern int runtime_setting_word(const char *name, char *word, size_t size) __attribute__((weak));   // runtime/gamepad.m
-static int warm_resident_mode(void) {   // nvn_warm_resident.h: everything on the Mac; Ocarina of Time's memory saver (on by default) keeps the title and the kinds
+static int warm_resident_mode(void) {   // nvn_warm_resident.h: everything on the Mac; the memory saver (on by default, the games below) keeps the title and the kinds
     static int v = -1;
     if (v < 0) {
 #if TARGET_OS_IPHONE
         const int fallback = WARM_RESIDENT_TITLE_LOCAL;
-#elif defined(GAME_OOT) || defined(GAME_BOTW190) || defined(GAME_BOTW2)
+#elif defined(GAME_OOT) || defined(GAME_BOTW190) || defined(GAME_BOTW2) || defined(GAME_TOTK2)
         /* user 2026-11-16: "launcher 里 增加一个 CheckBox 叫 开启省内存模式 我可以随时打开和关闭"; default on since the night
            ("目标 12g": every list kept is 12.4-13.1 GB on the user's route, the saver 10.5-11.6; nvn_warm_resident.h).
            Breath of the Wild 1.9.0 on the Mac, a recorded Kakariko route at 3840x2160, two runs each: footprint about 600 MB
            lower and peak RSS about 1.3 GB lower, frame times and the long frames around the world entry the same; the
            first start without a played list had about 370 ms more of long frames at the entry. Other regions not measured;
-           1.6.0 (not measured) keeps every list. */
+           1.6.0 (not measured) keeps every list.
+           Tears of the Kingdom NS2 on the Mac, 1.4.3 at 2560x1440, two runs each way at three places (2026-12-31): footprint
+           about 1.0-1.1 GB lower (a field 7.0 GB against 8.0 after running, a gloom patch 6.5 against 7.5, a shrine 5.1 against
+           6.1-6.2), the world 5-8 s sooner after the start, frame rates in the same range (limit 120). The first
+           start without a played list had three frames over 100 ms at the entry (longest 223) and four over 33 ms while running
+           (longest 47). The Switch 1 game was not measured and keeps every list. */
         char word[32] = "";
         int saver = runtime_setting_word && runtime_setting_word(WARM_SAVER_FILE, word, sizeof word) ? warm_saver_word(word) : WARM_SAVER_DEFAULT;
         if (saver < 0) { MLOG("【红】%s 写的是“%s”：只认 on / off，按默认（%s）", WARM_SAVER_FILE, word, WARM_SAVER_DEFAULT ? "开" : "关"); saver = WARM_SAVER_DEFAULT; }

@@ -1,7 +1,7 @@
 """MNG Launcher's "开启省内存模式" switch (user 2026-11-16: "launcher 里 增加一个 CheckBox 叫 开启省内存模式 我可以随时打开和
 关闭"; on by default since the night: "目标 12g"): the card writes memory-saver.txt in the game's data folder, next to
 controls.txt, where the runtime reads it at the next start (nvn_mtl.m warm_resident_mode); on is the default (no file),
-off is "off". Ocarina of Time and Breath of the Wild have it."""
+off is "off". Ocarina of Time, Breath of the Wild and Tears of the Kingdom's Nintendo Switch 2 Edition have it."""
 from pathlib import Path
 import plistlib
 import sys
@@ -90,6 +90,20 @@ class MemorySaverTests(unittest.TestCase):
         self.assertFalse(bw2_file.exists())
         self.assertFalse(self.call('diagnostics', **bw2)['result']['available'])
 
+    def test_tears_of_the_kingdom_ns2_has_it_in_its_own_data_folder(self):
+        tk2 = dict(bundle='org.macnativegames.totk2', version='1.4.3')
+        r = self.call('memory_saver', **tk2)
+        self.assertTrue(r['ok'] and r['result']['available'] and r['result']['on'], r)
+        r = self.call('set_memory_saver', {'on': False}, **tk2)
+        self.assertTrue(r['ok'] and not r['result']['on'], r)
+        tk2_file = self.home / 'Library/Application Support/MacNativeGames/TOTK2/memory-saver.txt'
+        self.assertEqual(tk2_file.read_text(), 'off\n')
+        self.assertFalse(self.data.exists())   # not Ocarina of Time's
+        r = self.call('set_memory_saver', {'on': True}, **tk2)
+        self.assertTrue(r['ok'] and r['result']['on'], r)
+        self.assertFalse(tk2_file.exists())
+        self.assertFalse(self.call('diagnostics', **tk2)['result']['available'])
+
     def test_breath_of_the_wild_160_has_none(self):
         # 1.6.0 was not measured and its runtime keeps every list whatever the file says: a switch there would do nothing
         for version in ('1.6.0', None):   # None: an app without the version is not offered it either
@@ -98,7 +112,7 @@ class MemorySaverTests(unittest.TestCase):
             self.assertFalse(self.call('set_memory_saver', {'on': False}, bundle='org.macnativegames.botw', version=version)['ok'])
         self.assertFalse((self.home / 'Library/Application Support/MacNativeGames/BotW/memory-saver.txt').exists())
 
-    def test_tears_of_the_kingdom_has_none(self):
+    def test_tears_of_the_kingdom_has_none(self):   # 1.4.3, the Switch 1 game: not measured, its runtime keeps every list
         r = self.call('memory_saver', bundle='org.macnativegames.totk')
         self.assertTrue(r['ok'], r)
         self.assertFalse(r['result']['available'])
