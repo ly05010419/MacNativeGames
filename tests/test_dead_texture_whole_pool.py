@@ -26,6 +26,9 @@ class WholePoolTables(unittest.TestCase):
     def test_whole_pool_tables_skip_finalised_textures_by_default(self):
         self.assertRegex(self.src, r'static _Atomic int g_dead_dummy = 1 << DEAD_SRC_POOL_WHOLE;',
                          'whole pool tables must give no texture for a finalised serial by default (see this file\'s docstring)')
+        self.assertRegex(self.src,
+                         r'#ifdef GAME_OOT\s+static _Atomic int g_dead_dummy = \(1 << DEAD_SRC_POOL_WHOLE\) \| \(1 << DEAD_SRC_POOL_PROVED\);',
+                         'OOT must also skip finalised textures in proved-demand pool tables by default (33 GB area-transition upload storm)')
         self.assertIn('enum { DEAD_SRC_BIND, DEAD_SRC_POOL_PROVED, DEAD_SRC_POOL_WHOLE,', self.src)   # bit 4 = whole tables
 
     def test_the_skip_comes_after_following_the_storage(self):
@@ -33,7 +36,10 @@ class WholePoolTables(unittest.TestCase):
         follow = self.src.index('registration followed its storage from finalised serial')
         skip = self.src.index('{ g_dead_skipped[g_dead_src]++; return NULL; }')
         self.assertLess(follow, skip)
-        self.assertRegex(self.src[skip - 200:skip], r'if \(dead && !rp->view && \(atomic_load_explicit\(&g_dead_dummy')
+        guard = self.src[skip - 260:skip]
+        self.assertRegex(guard, r'if \(dead && !rp->view && \(atomic_load_explicit\(&g_dead_dummy')
+        self.assertIn('!wb_has_pending_render(&rp->t)', guard,
+                      'proved-demand skips must still let pending GPU write-back renderings be adopted by wb_pending_render()')
 
     def test_the_old_behaviour_is_one_flag_away(self):
         self.assertIn('if (!strcmp(name, "dead_dummy")) { atomic_store(&g_dead_dummy, v);', self.src)

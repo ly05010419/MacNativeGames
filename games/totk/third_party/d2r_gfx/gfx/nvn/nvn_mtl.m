@@ -4292,10 +4292,23 @@ static uint64_t *g_dead_put; static int g_dead_put_n, g_dead_put_cap; static uin
    whole validations for overflow, 17.6 ms; screenshots before and after differ no more than two before (4-6 % against 2-5 %
    of pixels by > 48, people walking). On hardware such a descriptor reads memory now laid out for other textures: nothing
    to reproduce (2026-11-09 too: masks 4/6/7 in Ocarina of Time changed no picture). "flag dead_dummy 0" makes them again. */
+/* Ocarina of Time area transitions (2026-12-31): unloading an area finalises its paired BC7/BC6H (0x4d/0x50) lightmap
+   textures (~136-272 MB) ~100 frames before the stale texture IDs disappear from proved-demand descriptor tables. With
+   mask 4 alone, each frame uploaded all finalised lightmaps from scratch (dead_put_note) and dropped them at submission
+   end (dead_put_flush): 2,431 BC7 + 2,426 BC6H = 33.3 GB uploaded across ~150 frames entering Desert Colossus from Death
+   Mountain Trail (33 frames >=100 ms). Including DEAD_SRC_POOL_PROVED (mask 6) on OOT cuts 0x4d+0x50 uploads from
+   33.3 GB to 2.1 GB (-93.6%), >=100 ms frames from 33 to 7, and keeps wb_has_pending_render() exempt so baked GPU render
+   targets (e.g. 260x260 RG8 terrain normal tiles) still adopt pending write-backs. "flag dead_dummy 4" or "0" restores
+   the old behaviour. */
 enum { DEAD_SRC_BIND, DEAD_SRC_POOL_PROVED, DEAD_SRC_POOL_WHOLE, DEAD_SRC_DIRECT, DEAD_SRC_N };
 static _Thread_local uint8_t g_dead_src, g_dead_by_id;   // on this thread: the requester by texture ID, and whether tex_by_id_p is asking
 static uint64_t g_dead_made[DEAD_SRC_N], g_dead_bytes[DEAD_SRC_N], g_dead_skipped[DEAD_SRC_N], g_dead_unique; static totk_serial_set g_dead_seen;
-static _Atomic uint64_t g_dead_ns; static _Atomic int g_dead_dummy = 1 << DEAD_SRC_POOL_WHOLE;   // see above: whole pool tables by default
+static _Atomic uint64_t g_dead_ns;
+#ifdef GAME_OOT
+static _Atomic int g_dead_dummy = (1 << DEAD_SRC_POOL_WHOLE) | (1 << DEAD_SRC_POOL_PROVED);
+#else
+static _Atomic int g_dead_dummy = 1 << DEAD_SRC_POOL_WHOLE;   // see above: whole pool tables by default
+#endif
 static int dead_stat_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("OOT_DEAD_TEX"); on = e && *e && strcmp(e, "0"); } return on; }
 static int serial_is_dead(uint64_t k) { pthread_mutex_lock(&g_smu); int d = totk_serial_has(&g_dead_serial, k); pthread_mutex_unlock(&g_smu); return d; }
 /* 2026-10-20: a finalised serial is forgotten (dropped from g_dead_serial and g_gpu_owned) once nothing can bring it back:
@@ -4784,7 +4797,11 @@ void dm_gfx_set_flag(const char *name, int v) {
         MLOG("[flag] no effect %s", name + 3); return;
     }
     if (!strcmp(name, "dead_stats")) { dead_stat_print(atomic_load(&g_cur_frame)); return; }
+#ifdef GAME_OOT
+    if (!strcmp(name, "dead_dummy")) { atomic_store(&g_dead_dummy, v); MLOG("[flag] dead_dummy = %d (1 bindings, 2 pool tables with a proved demand set, 4 whole pool tables; 6 is the default on OOT)", v); return; }
+#else
     if (!strcmp(name, "dead_dummy")) { atomic_store(&g_dead_dummy, v); MLOG("[flag] dead_dummy = %d (1 bindings, 2 pool tables with a proved demand set, 4 whole pool tables; 4 is the default)", v); return; }
+#endif
 #ifdef GAME_OOT
     if (!strcmp(name, "net_bypass")) { extern void netbp_set_flag(int); netbp_set_flag(v); return; }
     if (!strcmp(name, "net_copy")) { extern void netbp_copy_set_flag(int); netbp_copy_set_flag(v); return; }   // OOT: the network at the canvas size replaced by a copy   // OOT: oot_net_bypass.inc
@@ -5097,6 +5114,25 @@ void mtl_wb_storage_reused(const uint8_t *mem, uint64_t n) {
    it), unless the CPU wrote the memory since (its bytes are newer: as wb_write_list decides). The record stays, so an
    invalidate still writes the rendering back. Returns a strong reference, or nil: upload from the pool bytes. */
 static uint64_t g_wb_adopted;
+/* Fast check under g_rmu -> g_smu: does a finalised texture still have an un-written-back GPU rendering at its exact
+   memory and layout? Used before dead_dummy skips a proved-demand pool lookup so baked GPU render targets (e.g. OOT
+   260x260 RG8 terrain normal tiles) still reach wb_pending_render() instead of returning NULL. */
+static int wb_has_pending_render(const tex_t *t) {
+    if (!t->mem || !t->L.size || !atomic_load_explicit(&g_wb_on, memory_order_relaxed)) return 0;
+    int found = 0;
+    pthread_mutex_lock(&g_smu);
+    for (uint32_t i = 0; g_wb.n && g_wb.vals && i < g_wb.cap; i++) {
+        wb_ent *e = g_wb.vals[i];
+        if (!e || e->t.mem != t->mem || e->t.L.size != t->L.size || e->t.d.format != t->d.format ||
+            e->t.d.width != t->d.width || e->t.d.height != t->d.height || e->t.d.depth != t->d.depth ||
+            e->t.d.levels != t->d.levels || e->t.d.target != t->d.target || e->t.d.samples != t->d.samples) continue;
+        id o = (__bridge id)e->obj;
+        id<MTLTexture> mt = [o isKindOfClass:[NvPkg class]] ? ((NvPkg *)o)->tex : o;
+        if (mt) { found = 1; break; }
+    }
+    pthread_mutex_unlock(&g_smu);
+    return found;
+}
 static id<MTLTexture> wb_pending_render(const tex_t *t, uint64_t *from_serial) {
     if (!t->mem || !t->L.size || !atomic_load(&g_wb_on) || !serial_is_dead(t->serial)) return nil;
     id<MTLTexture> mt = nil; uint64_t stamp = 0, ser = 0; uint8_t *snap = NULL; uint32_t snap_n = 0;
@@ -10305,7 +10341,8 @@ static void *tex_by_id_p(int tid) {   // 调用方持 g_rmu | Caller holds g_rmu
         }
     }
     rp->dead_pending = (uint8_t)dead;
-    if (dead && !rp->view && (atomic_load_explicit(&g_dead_dummy, memory_order_relaxed) >> g_dead_src & 1)) { g_dead_skipped[g_dead_src]++; return NULL; }   // flag dead_dummy; whole pool tables by default (see g_dead_dummy)
+    if (dead && !rp->view && (atomic_load_explicit(&g_dead_dummy, memory_order_relaxed) >> g_dead_src & 1) &&
+        (g_dead_src == DEAD_SRC_POOL_WHOLE || !wb_has_pending_render(&rp->t))) { g_dead_skipped[g_dead_src]++; return NULL; }   // flag dead_dummy; whole pool tables by default (6 on OOT; see g_dead_dummy)
     /* TOTK: the stored view is compared by pointer (cur, view_parent: no retain, no parentTexture message); a strong local
        was a retain + release each time a guest write or serial step sent a bound texture through here. */
     if (rp->view) {   // 序号表或客体内存有过变动：核基贴图是否被重传换新，换了则视图作废 | The serial table or guest memory has changed: check whether the base texture was re-uploaded and replaced; if so the view is invalidated
