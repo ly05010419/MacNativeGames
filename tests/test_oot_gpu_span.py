@@ -25,7 +25,7 @@ def probe_source(mtl, sysload):
         "/* SYSLOAD_ADD */": _block(sysload, "double sysload_busy_add(sysload_busy *b,"),
         "/* RING */": _block(mtl, "#define GRING ", "g_gpu[GRING];"),
         "/* COUNTERS */": _block(mtl, "static _Atomic uint64_t g_cbw_committed,", ";\n"),
-        "/* WATCHDOG */": _block(mtl, "static uint64_t gpu_stall_ns(uint64_t now,"),
+        "/* WATCHDOG */": _block(mtl, "static uint64_t gpu_stall_ns(uint64_t now,") + _block(mtl, "#define GPU_WATCH_GAP_NS"),
         "/* TAG_BEGIN */": _block(mtl, "static void gpu_tag_begin(uint64_t f) {"),
         "/* TAG_DONE */": _block(mtl, "static void gpu_tag_done(uint64_t f, double g0, double g1) {"),
         "/* READERS */": _block(mtl, "double mtl_gpu_ms(uint64_t f) {", "    return *t1 >= *t0 && *t1;\n}\n"),
@@ -57,7 +57,7 @@ class GpuSpan(unittest.TestCase):
             run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
             if expected_failure is None:
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                self.assertIn("7 cases passed", run.stdout)
+                self.assertIn("8 cases passed", run.stdout)
             else:
                 self.assertNotEqual(run.returncode, 0, "the old rule unexpectedly passed")
                 self.assertIn(expected_failure, run.stderr, run.stdout + run.stderr)
@@ -86,6 +86,23 @@ class GpuSpan(unittest.TestCase):
         self.assertIn("gpu_stall_ns(clock_gettime_nsec_np(CLOCK_UPTIME_RAW), since, first)", body)
         self.assertLess(body.index("since = atomic_load"), body.index("gpu_stall_ns(clock_gettime"))
         self.assertNotIn("now - ref", body)
+        self.assertIn("if (from > first) first = from;", body)
+
+    def test_time_the_process_stood_still_is_not_the_gpus(self):
+        """Reports 2253, 2258, 2361 and seven more: "nothing finished for 42 seconds" from a thread that looks each second."""
+        rule = "    return now > last_look && now - last_look > GPU_WATCH_GAP_NS ? now : from;\n"
+        self.assertEqual(self.mtl.count(rule), 1)
+        self.run_probe(self.mtl.replace(rule, "    (void)last_look; (void)now;\n    return from;\n"),
+                       "a process that stood still for 53 s is not a GPU hang")
+
+    def test_every_watchdog_is_the_same(self):
+        start, own = "#define GPU_WATCH_GAP_NS", _block(self.mtl, "static void *gpu_watchdog_main(void *arg) {")
+        for path in sorted(ROOT.glob("games/*/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m")):
+            text = path.read_text(errors="replace")
+            if "gpu_watchdog_main(void *arg)" in text:
+                with self.subTest(path=path):
+                    self.assertEqual(_block(text, start), _block(self.mtl, start))
+                    self.assertEqual(_block(text, "static void *gpu_watchdog_main(void *arg) {"), own)
 
 
 if __name__ == "__main__":

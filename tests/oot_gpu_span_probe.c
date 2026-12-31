@@ -120,6 +120,26 @@ static void watchdog_elapsed_never_wraps(void) {
     expect_eq((double)gpu_stall_ns(21000000000ull, 0, 10000000000ull), 11000000000.0, "a real hang keeps counting past the limit");
 }
 
+/* One wait, looked at every second as the watchdog does. The process stands still for `gap` seconds in the middle; the GPU
+   finishes nothing from second 5 on (a hang) or goes on finishing. Returns the second a 10 s limit fires at, 0 for never. */
+static int watched(int gap, int hang) {
+    const uint64_t s = 1000000000ull;
+    uint64_t looked = 100 * s, from = 0, first = 100 * s, done = 0;
+    for (int at = 1; at <= 60 + gap; at += at == 8 ? 1 + gap : 1) {   /* the look after the eighth comes `gap` seconds late */
+        uint64_t now = (100 + (uint64_t)at) * s;
+        if (at <= 5 || (!hang && at != 9 + gap)) done = now;           /* nothing finished yet at the first look back */
+        from = gpu_watch_from(looked, now, from); looked = now;
+        if (gpu_stall_ns(now, done, from > first ? from : first) > 10 * s) return at;
+    }
+    return 0;
+}
+static void watchdog_ignores_time_it_did_not_run(void) {
+    expect(watched(0, 0) == 0, "a GPU that finishes its work is left alone");
+    expect(watched(0, 1) == 16, "a hang is found 11 s after the last completion");
+    expect(watched(53, 0) == 0, "a process that stood still for 53 s is not a GPU hang");
+    expect(watched(53, 1) == 9 + 53 + 11, "a hang is still found once the process goes on");
+}
+
 int main(void) {
     valid_interval_counted();
     zero_start_dropped();
@@ -128,7 +148,8 @@ int main(void) {
     load_line_after_a_gap();
     slot_already_reused();
     watchdog_elapsed_never_wraps();
+    watchdog_ignores_time_it_did_not_run();
     if (failures) { fprintf(stderr, "%d checks failed\n", failures); return 1; }
-    printf("GPU span accounting: 7 cases passed\n");
+    printf("GPU span accounting: 8 cases passed\n");
     return 0;
 }

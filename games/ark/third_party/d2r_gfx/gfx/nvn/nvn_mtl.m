@@ -3549,14 +3549,29 @@ static uint64_t gpu_stall_ns(uint64_t now, uint64_t since, uint64_t first) {
     uint64_t ref = since > first ? since : first;   // the newer of: last completion, the commit the outstanding work started with
     return (ref && now > ref) ? now - ref : 0;
 }
+/* The time the wait is measured from after a look of this thread: `now` when more than GPU_WATCH_GAP_NS lies between two
+   looks, one second apart. Then the whole process stood still (macOS stopped it, or the Mac was stuck), the submit and
+   completion threads with it, and that time says nothing about the GPU: 10 of 24 reports named 18 to 108 seconds where a
+   hang is named after 11 at the latest, and in 2253 the GPU finished its pictures as before while the game was ended. A
+   GPU that did hang is still found, the limit after the process goes on. */
+#define GPU_WATCH_GAP_NS 3000000000ull
+static uint64_t gpu_watch_from(uint64_t last_look, uint64_t now, uint64_t from) {
+    return now > last_look && now - last_look > GPU_WATCH_GAP_NS ? now : from;
+}
 static void *gpu_watchdog_main(void *arg) {
     pthread_setname_np("nvn-gpu-watchdog");
     const uint64_t limit = (uint64_t)(intptr_t)arg * 1000000000ull;
+    uint64_t last_look = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), from = 0;
     for (;;) {
         sleep(1);
+        const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), back = gpu_watch_from(last_look, now, from);
+        if (back != from)
+            MLOG("GPU 看门狗：整个程序停了 %.0f 秒（被系统暂停或卡住），从现在重新计时", (now - last_look) / 1e9);
+        last_look = now; from = back;
         uint64_t committed = atomic_load(&g_cbw_committed), completed = atomic_load(&g_cbw_completed);
         if (committed == completed) continue;
         uint64_t since = atomic_load(&g_cbw_last_done_ns), first = atomic_load(&g_cbw_last_commit_ns);
+        if (from > first) first = from;   // the process stood still: not before it went on
         uint64_t stalled = gpu_stall_ns(clock_gettime_nsec_np(CLOCK_UPTIME_RAW), since, first);
         if (stalled > limit) stop_notice_gpu(0);
         if (stalled > limit)
