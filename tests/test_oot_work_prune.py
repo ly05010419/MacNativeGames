@@ -41,8 +41,8 @@ class WorkPrune(unittest.TestCase):
         make(self.tree, f'{b}compute-pipelines/oot-native-v26-raw-span-all-stages/pipelines')
         make(self.tree, f'{b}compute-pipelines/oot-native-v27-blend-zero/pipelines')
         make(self.tree, f'{b}compute-pipelines/oot-native-v27-blend-zero-title/pipelines')
-        make(self.tree, f'{b}compute-pipelines/oot-native-v28-mesh-primitive-blocks-title/pipelines')
-        newer = self.tree / f'{b}compute-pipelines/oot-native-v28-mesh-primitive-blocks-title/pipelines'
+        make(self.tree, f'{b}compute-pipelines/oot-native-v30-voteu-uniform-predicate-title/pipelines')
+        newer = self.tree / f'{b}compute-pipelines/oot-native-v30-voteu-uniform-predicate-title/pipelines'
         older = self.tree / f'{b}compute-pipelines/oot-native-v27-blend-zero-title/pipelines'
         import os
         os.utime(older, (1, 1)); os.utime(newer, (2, 2))
@@ -77,7 +77,7 @@ class WorkPrune(unittest.TestCase):
         for path in moved:
             self.assertFalse(path.exists(), path)
         for keep in (f'build/ns2-seed-cache/oot/{CURRENT}', 'build/shader-bundles/ShaderData-oot.bundle', 'build/shader-libs',
-                     'build/compute-pipelines/archive', 'build/compute-pipelines/oot-native-v28-mesh-primitive-blocks-title',
+                     'build/compute-pipelines/archive', 'build/compute-pipelines/oot-native-v30-voteu-uniform-predicate-title',
                      'extracted/oot/romfs', 'build/data-bundles/GameData-oot.bundle', 'build/pipeline-bundles/Pipelines-oot.bundle',
                      'build/pipelines', 'build/shader-seed/oot/seed-manifest.json'):
             self.assertTrue((self.tree / keep).exists(), keep)
@@ -123,7 +123,7 @@ class WorkPrune(unittest.TestCase):
 
     def test_an_archive_title_folder_supersedes_every_title_chain_folder(self):
         make(self.tree, 'build/compute-pipelines/archive-title/pipelines')
-        self.assertIn('build/compute-pipelines/oot-native-v28-mesh-primitive-blocks-title', self.names())
+        self.assertIn('build/compute-pipelines/oot-native-v30-voteu-uniform-predicate-title', self.names())
 
     def test_no_seed_manifest_keeps_every_translation_context(self):
         for m in (self.tree / 'build').glob('shader-seed*/oot/seed-manifest.json'):

@@ -91,9 +91,9 @@ class RuntimeChainCheck(unittest.TestCase):
 
     def test_other_chain_is_refused(self):
         with self.assertRaises(ValueError) as e:
-            self.build.check_runtime_chain(self.program, 'oot-native-v28-mesh-primitive-blocks')
+            self.build.check_runtime_chain(self.program, 'oot-native-v30-voteu-uniform-predicate')
         self.assertIn('v29-mesh-blocks-mulext', str(e.exception))
-        self.assertIn('v28-mesh-primitive-blocks', str(e.exception))
+        self.assertIn('v30-voteu-uniform-predicate', str(e.exception))
 
     def test_same_chain_passes(self):
         self.build.check_runtime_chain(self.program, 'oot-native-v29-mesh-blocks-mulext')

@@ -1,0 +1,12 @@
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereAlu.cs
+@@ -1244,7 +1244,8 @@
+ 
+             if (vote != null)
+             {
+-                ASetPred(context, x.Bits(81, 84), vote);
++                // VOTEU's result is a uniform predicate; in P it overwrote a live predicate and UP kept its old value (2026-12-24).
++                ASetPred(context, x.Bits(81, 84), vote, toUniform);
+             }
+ 
+             int rd = ARd(x, toUniform);
