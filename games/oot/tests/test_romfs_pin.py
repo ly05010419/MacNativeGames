@@ -98,7 +98,7 @@ class RomfsPinTests(unittest.TestCase):
         good = {**self.FILES, 'Tex/d.bntx.zs': ZSTD + b'd' * 60}
         reference = self.dir / 'reference-zs'; reference.mkdir(); image(reference, good); pin.write_pin(reference, self.pin)
         image(self.romfs, {**good, 'Tex/d.bntx.zs': bytes(4) + b'd' * 60}, files_verified_by_source=True)
-        with self.assertRaisesRegex(ValueError, r'damaged 1 \(Tex/d\.bntx\.zs\).*dump the game again'):
+        with self.assertRaisesRegex(ValueError, r'trying again .* cannot help: dump the game .*damaged 1 \(Tex/d\.bntx\.zs\)'):
             pin.check(self.romfs, self.pin)
 
     def test_zstd_files_with_their_magic_pass(self):
