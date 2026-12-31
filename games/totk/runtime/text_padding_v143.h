@@ -1,4 +1,4 @@
-/* 1.4.3 main: who owns which bytes of the runtime's 1040-byte veneer block. Every veneer the 1.4.3 patches write there
+/* 1.4.3 main: who owns which bytes of the runtime's 1056-byte veneer block. Every veneer the 1.4.3 patches write there
    takes its offset from this table, and the checks below stop the build when two of them overlap or one runs past it.
 
    Where the block is (2026-12-04, the 金手指 page): at the top of the rewritten image's patch-area tail, below the VR head
@@ -10,7 +10,7 @@
    carries it with the patch area (loader.c). Earlier history: Before 2026-11-10 each patch kept its own number in a
    comment; the button prompt cache (PR #1940) took +896, inside the Vert+ stubs (+320 to +928), so a VR run, the only
    one that writes the Vert+ stubs, stopped at start ("aspect patch: text padding for Vert+ in use"). A new veneer gets a
-   row here, and the block grows by 16 when it is full. Free: +1028 to +1040. */
+   row here, and the block grows by 16 when it is full. Free: +1028 to +1032. */
 #pragma once
 
 enum {
@@ -24,7 +24,8 @@ enum {
     PAD_V143_VERT = 320,         PAD_V143_VERT_LEN = 2 * 304,      /* Vert+: 2 cameras x ASPECT_VSTUB (VR head look) */
     PAD_V143_FADE = 928,         PAD_V143_FADE_LEN = 80,           /* LOD fade increment (patch_fade_increment) */
     PAD_V143_ANIM = 1008,        PAD_V143_ANIM_LEN = 20,           /* a model without animation slots (patch_no_anim_slots) */
-    PAD_V143_SIZE = 1040,                                          /* the block */
+    PAD_V143_SHAPE = 1032,       PAD_V143_SHAPE_LEN = 24,          /* a shape without a shader program (patch_incomplete_model) */
+    PAD_V143_SIZE = 1056,                                          /* the block */
     PAD_V143_VR_TOP = 64,                                          /* the VR head look's veneers above it (game_patches_v143.c) */
     PAD_V143_TAIL_USED = 544,                                      /* main's stubs from the tail's bottom: camera, LOD, far, FOV, shadow, DOF, sun */
 };
@@ -42,6 +43,7 @@ _Static_assert(PAD_V143_PROMPT + PAD_V143_PROMPT_LEN <= PAD_V143_STEPS, "1.4.3 p
 _Static_assert(PAD_V143_STEPS + PAD_V143_STEPS_LEN <= PAD_V143_VERT, "1.4.3 padding: physics steps overlap");
 _Static_assert(PAD_V143_VERT + PAD_V143_VERT_LEN <= PAD_V143_FADE, "1.4.3 padding: Vert+ overlaps");
 _Static_assert(PAD_V143_FADE + PAD_V143_FADE_LEN <= PAD_V143_ANIM, "1.4.3 padding: fade overlaps");
-_Static_assert(PAD_V143_ANIM + PAD_V143_ANIM_LEN <= PAD_V143_SIZE, "1.4.3 padding: animation slots run past the padding");
+_Static_assert(PAD_V143_ANIM + PAD_V143_ANIM_LEN <= PAD_V143_SHAPE, "1.4.3 padding: animation slots overlap");
+_Static_assert(PAD_V143_SHAPE + PAD_V143_SHAPE_LEN <= PAD_V143_SIZE, "1.4.3 padding: shapes run past the padding");
 _Static_assert(PAD_V143_SIZE % 16 == 0 && PAD_V143_VR_TOP % 16 == 0, "1.4.3 padding: the block stays 16-byte aligned");
 _Static_assert(PAD_V143_PROMPT % 8 == 0, "1.4.3 padding: the prompt veneer's address literal must be 8-byte aligned");

@@ -373,6 +373,47 @@ static void patch_no_anim_slots(Module *m){
 #endif
     fprintf(stderr,"[totk] 1.4.3: a model without materials has no animation to start, veneer +%#llx\n",(unsigned long long)stub);
 }
+/* A model whose materials ask for what is not there (a mod's model made with other tools): 16 crash reports to
+   2026-12-31, 9 of them with a mod's right hand of Link (Link_RaulSkin_RightHand):
+   - No shader in the game's archives has the material's options. The search (main+0x2d1240) then finds a program for none of
+     the 23 passes, and the shape's setup (main+0x1f3100) keeps a count of 0 and no table; the draw (main+0xbb120) read the
+     table that is not there (main+0xbb15c). The setup now also sets the shape's own "not drawn" bit (+0x48, bit 1), which the
+     setup and the draw both already ask for. w8 is free: the next word writes it.
+   - The shader samples a texture the material does not name. The search noted it as number -1 (main+0x2d2bcc) and listed it
+     all the same, and the draw took entry 255 of the material's few textures (main+0xbb6cc, +0xbb6d4). It is now left out of the
+     list, as the same loop does (main+0x2d25c4) with a sampler the material leaves unassigned. */
+static void patch_incomplete_model(Module *m){
+    const uint64_t site=0x1f3188,texture=0x2d2bcc,next=0x2d24e0,stub=PAD_V143_BASE(m)+PAD_V143_SHAPE;
+    if(!PAD_V143_TAIL_FITS(m)||stub+PAD_V143_SHAPE_LEN>PAD_V143_BASE(m)+PAD_V143_SIZE)runtime_fail("1.4.3 incomplete-model veneer layout");
+    const uint32_t veneer[]={
+        0x39013268,                 /* strb w8, [x19, #0x4c]: the programs (the site's own word) */
+        0x35000088,                 /* cbnz w8, +16: it can be drawn */
+        0x39412268,                 /* ldrb w8, [x19, #0x48] */
+        0x321f0108,                 /* orr w8, w8, #2 */
+        0x39012268,                 /* strb w8, [x19, #0x48] */
+        branch(stub+20,site+4),
+    };
+    _Static_assert(sizeof veneer==PAD_V143_SHAPE_LEN,"1.4.3 padding: the incomplete-model veneer's size");
+    const Patch words[]={
+        {site,0x39013268,branch(site,stub)},
+        {0x1f318c,0xb9401ba8,0xb9401ba8},       /* ldr w8, [x29, #0x18]: the setup goes on */
+        {0x1f315c,0x3708140a,0x3708140a},       /* tbnz w10, #1, main+0x1f33dc: the setup's own question */
+        {0xbb148,0x37086868,0x37086868},        /* tbnz w8, #1, main+0xbbe54: the draw's */
+        {texture,0x12800014,branch(texture,next)},   /* mov w20, #-1 */
+        {next,0x9100075a,0x9100075a},           /* add x26, x26, #1: the next sampler */
+    };
+    YIELD_TO_PLUGIN(words,"incomplete_model");
+#if TARGET_OS_IPHONE
+    for(unsigned i=0;i<sizeof words/sizeof *words;i++){uint32_t got;memcpy(&got,m->base+words[i].off,4);if(got!=words[i].replacement)runtime_fail("1.4.3 embedded incomplete-model patch mismatch");}
+    if(memcmp(m->base+stub,veneer,sizeof veneer))runtime_fail("1.4.3 embedded incomplete-model veneer mismatch");
+#else
+    for(unsigned i=0;i<sizeof words/sizeof *words;i++){uint32_t w;memcpy(&w,m->base+words[i].off,4);if(w!=words[i].original)runtime_fail("1.4.3 incomplete model: original instruction mismatch");}
+    for(unsigned i=0;i<sizeof veneer;i++)if(m->base[stub+i])runtime_fail("1.4.3 incomplete-model veneer padding not empty");
+    memcpy(m->base+stub,veneer,sizeof veneer);
+    for(unsigned i=0;i<sizeof words/sizeof *words;i++)memcpy(m->base+words[i].off,&words[i].replacement,4);
+#endif
+    fprintf(stderr,"[totk] 1.4.3: a shape without a shader is not drawn, a texture its material lacks is left out, veneer +%#llx\n",(unsigned long long)stub);
+}
 /* Benchmark camera (survey sessions only, 2026-10-20). The look-at camera update stores the frame's eye (doubles +0x60,
    floats +0x38), target (doubles +0x78, floats +0x44) and normalised up (+0x50) into the camera in x20 at
    main+0x6287b4..0x628824, then builds the view matrix from d1,d2,d0 / d3,d4,d5 / s7,s16,s17. The adrp at main+0x628828
@@ -1150,6 +1191,7 @@ void runtime_game_patches(Module *m) {
     patch_fade_increment(m);
     patch_physics_steps(m);
     patch_no_anim_slots(m);
+    patch_incomplete_model(m);
 #if !TARGET_OS_IPHONE
     diag_main=m;   /* frmwatch / xpoke */
     totk_vr_bind(m,&V143_VR);   /* the VR camera's helpers and probes (totk_vr_headlook.h) */

@@ -177,4 +177,4 @@ class Service(unittest.TestCase):
         groups=patch_sites.optional_plugin_sites(runtime.aot.V143)
         self.assertEqual(groups[0x562a64],'slowmo_bounce')
         self.assertNotIn(0x3e5658,groups)
-        self.assertEqual(set(groups.values()),{'secondary_animation','slowmo_bounce','fade_increment','physics_steps','no_anim_slots'})
+        self.assertEqual(set(groups.values()),{'secondary_animation','slowmo_bounce','fade_increment','physics_steps','no_anim_slots','incomplete_model'})
