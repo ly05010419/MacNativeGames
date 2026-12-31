@@ -59,6 +59,7 @@ typedef struct Mixer {
     AudioComponentInstance unit; int unit_ok, rate, channels;   /* channels: the mix and ring width (6 whenever spatial is on) */
     int out_ch; _Atomic int consumer; _Atomic unsigned push_inflight;
     _Atomic int transition;                        /* 1 while a newly opened or rebuilt consumer is spinning up */
+    _Atomic int transition_dropped;                /* 1 if output_push silently dropped frames while ring was full during transition */
     _Atomic float fold[3];
     float tap_scratch[MAX_SLICE * 2];
 #if AUDIO_HAS_SPATIAL
@@ -301,21 +302,24 @@ static void pace_wake(Mixer *m) {
 #endif
 }
 /* Serializes consumer startup/teardown against output_push()'s !consumer rd tracking: consumer_activate() publishes
-   consumer=1 and drains any in-flight output_push() before resetting rd=wr and starting the new AudioUnit or spatial
-   feeder thread, so an older output_push() that observed consumer==0 can never clobber rd afterwards. */
+   transition=1 before consumer=1 and drains any in-flight output_push() before resetting rd=wr and starting the new
+   AudioUnit or spatial feeder thread, so an older output_push() that observed consumer==0 can never clobber rd
+   afterwards, and any slow synchronous start_renderer() (>341 ms) never counts spurious ring overruns. */
 static void consumer_activate(Mixer *m) {
+    atomic_store_explicit(&m->transition, 1, memory_order_seq_cst);
+    atomic_store_explicit(&m->transition_dropped, 0, memory_order_seq_cst);
     atomic_store_explicit(&m->consumer, 1, memory_order_seq_cst);
     while (atomic_load_explicit(&m->push_inflight, memory_order_seq_cst) != 0)
         sched_yield();
     m->ready = 0;
-    atomic_store_explicit(&m->transition, 1, memory_order_seq_cst);
     atomic_store_explicit(&m->rd, atomic_load_explicit(&m->wr, memory_order_acquire), memory_order_seq_cst);
     pace_wake(m);
 }
 static void consumer_deactivate(Mixer *m) {
     m->ready = 0;
-    atomic_store_explicit(&m->transition, 0, memory_order_seq_cst);
     atomic_store_explicit(&m->consumer, 0, memory_order_seq_cst);
+    atomic_store_explicit(&m->transition, 0, memory_order_seq_cst);
+    atomic_store_explicit(&m->transition_dropped, 0, memory_order_seq_cst);
 }
 static void mixer_fold_coefs(Mixer *m, float coef[3]) {
     coef[0] = atomic_load_explicit(&m->fold[0], memory_order_relaxed);
@@ -357,6 +361,15 @@ static void ring_read(Mixer *m, float *out, UInt32 frames, int out_ch) {
     uint64_t prefill=(uint64_t)m->frame*(uint64_t)prefill_blocks();if(prefill<frames)prefill=frames;if(prefill>RING_FRAMES)prefill=RING_FRAMES;
 #endif
     if(!m->ready){
+        /* If output_push silently dropped frames while the ring sat full during a slow transition (e.g. start_renderer
+           blocking >341 ms), flush the stale pre-drop frames completely so playback waits cleanly for fresh prefill. */
+        if(atomic_load_explicit(&m->transition,memory_order_acquire) &&
+           atomic_exchange_explicit(&m->transition_dropped,0,memory_order_acq_rel)){
+            if(rd!=wr)atomic_store_explicit(&m->rd,wr,memory_order_seq_cst);
+            memset(out,0,(size_t)frames*(size_t)out_ch*sizeof(float));
+            pace_wake(m);
+            return;
+        }
         /* prefill_blocks() 5-ms blocks (default four, 20 ms) of scheduling headroom for the producer.
            A real underrun still counts and requires a fresh prefill. */
         if(have<prefill){memset(out,0,(size_t)frames*(size_t)out_ch*sizeof(float));return;}
@@ -641,6 +654,19 @@ static int env_int(const char *name, int fallback, int lo, int hi) {
     if (*end || v < lo || v > hi) { fprintf(stderr, "[totk-audio] 【红】%s=%s is not %d..%d: using %d\n", name, e, lo, hi, fallback); return fallback; }
     return (int)v;
 }
+/* Explicit TOTK_SPATIAL_LEAD_MS in [60, 500], or 0 when unset/invalid so audio_spatial.m computes dynamic HAL lead. */
+static int spatial_lead_env(void) {
+    const char *e = getenv("TOTK_SPATIAL_LEAD_MS");
+    if (!e || !*e) return 0;
+    char *end = NULL;
+    long v = strtol(e, &end, 10);
+    if (end == e || *end || v < AUDIO_SPATIAL_LEAD_MIN_MS || v > AUDIO_SPATIAL_LEAD_MAX_MS) {
+        fprintf(stderr, "[totk-audio] 【红】TOTK_SPATIAL_LEAD_MS=%s is not %d..%d: using auto\n",
+                e, AUDIO_SPATIAL_LEAD_MIN_MS, AUDIO_SPATIAL_LEAD_MAX_MS);
+        return 0;
+    }
+    return (int)v;
+}
 /* Stereo or 5.1 float, interleaved, straight to the default output (the stereo and surround routes). */
 static int open_direct(Mixer *m, int out_ch) {
 #ifdef AUDIO_MIXER_TEST_HOOKS
@@ -760,6 +786,12 @@ static void ring_drain_transition(Mixer *m) {
     atomic_store_explicit(&m->transition, 1, memory_order_seq_cst);
     m->ready = 0;
     if (!atomic_load_explicit(&m->playing, memory_order_acquire) || atomic_load_explicit(&g_audio_hold, memory_order_acquire)) {
+        atomic_store_explicit(&m->transition_dropped, 0, memory_order_relaxed);
+        if (rd != wr) atomic_store_explicit(&m->rd, wr, memory_order_seq_cst);
+        pace_wake(m);
+        return;
+    }
+    if (atomic_exchange_explicit(&m->transition_dropped, 0, memory_order_acq_rel)) {
         if (rd != wr) atomic_store_explicit(&m->rd, wr, memory_order_seq_cst);
         pace_wake(m);
         return;
@@ -787,7 +819,7 @@ static void system_spatial_failed(void *ctx) {
 }
 /* Headphones: the system renderer (audio_spatial.m). Its feeder takes one renderer frame per CMSampleBuffer. */
 static int open_system_spatial(Mixer *m) {
-    int lead = env_int("TOTK_SPATIAL_LEAD_MS", 150, 60, 500), gain_db = env_int("TOTK_SPATIAL_GAIN_DB", 0, -12, 12);
+    int lead = spatial_lead_env(), gain_db = env_int("TOTK_SPATIAL_GAIN_DB", 0, -12, 12);
     m->out_ch = 6;
     atomic_store_explicit(&m->spatial_dead, 0, memory_order_relaxed);
     atomic_store(&m->period, (uint32_t)m->frame);
@@ -855,6 +887,7 @@ static void output_route_changed(void *unused) {
         if (!dead && want == m->route && id == m->device) continue;
         if (!dead && want == m->route && want == AUDIO_ROUTE_SYSTEM_SPATIAL && m->system_spatial) {
             m->device = id;
+            audio_system_spatial_device_changed(m->system_spatial);
             fprintf(stderr, "[audio] route system-spatial kept for \"%s\" (default output changed; the renderer follows it)\n", name);
             continue;
         }
@@ -914,9 +947,15 @@ static void output_push(Mixer *m, const float *src, int frames) {
     int consumer = atomic_load_explicit(&m->consumer, memory_order_seq_cst);
     uint64_t wr = atomic_load(&m->wr), rd = atomic_load_explicit(&m->rd, memory_order_acquire);
     if (consumer && wr + (uint64_t)frames - rd > RING_FRAMES) {
+        if (atomic_load_explicit(&m->transition, memory_order_acquire)) {
+            /* Consumer is spinning up or rebuilding (e.g. synchronous start_renderer() >341 ms): drop without writing
+               m->rd (preserving single-writer ownership) and without counting a steady-state stall overrun. */
+            atomic_store_explicit(&m->transition_dropped, 1, memory_order_release);
+        } else {
+            atomic_fetch_add(&m->overruns, 1);
+        }
         atomic_fetch_sub_explicit(&m->push_inflight, 1u, memory_order_seq_cst);
-        atomic_fetch_add(&m->overruns, 1);
-        return;   /* device stalled: drop this frame */
+        return;   /* device stalled (or transitioning): drop this frame */
     }
     for (int i = 0; i < frames; i++) {
         uint64_t k = (wr + (uint64_t)i) % RING_FRAMES;

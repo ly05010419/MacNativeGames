@@ -25,7 +25,7 @@ typedef struct {
 } FakeSystemSpatial;
 static int g_fake_spatial_avail;
 static int g_fake_spatial_threaded;
-static int g_fake_spatial_opens, g_fake_spatial_closes;
+static int g_fake_spatial_opens, g_fake_spatial_closes, g_fake_spatial_device_changes;
 static int g_fake_close_consumer_violation;
 static FakeSystemSpatial *g_last_fake_spatial;
 static void *fake_spatial_feeder(void *p) {
@@ -67,6 +67,9 @@ void *audio_system_spatial_open(int rate, int channels, unsigned block, int lead
         }
     }
     return fs;
+}
+void audio_system_spatial_device_changed(void *handle) {
+    if (handle) g_fake_spatial_device_changes++;
 }
 void audio_system_spatial_close(void *handle) {
     FakeSystemSpatial *fs = handle;

@@ -153,8 +153,9 @@ Switches:
   `audio-spatial.txt` only when changed. `TOTK_SPATIAL_AUDIO=auto|0` decides over it. Off (or `0`) is the output as it
   was: the game is told the device's channel count, stereo for a stereo device, wall-clock pacing.
   Breath of the Wild, the Switch 2 titles and iOS keep it off.
-- `TOTK_SPATIAL_LEAD_MS` (60..500, default 150): how far the headphone route runs ahead of its clock. Lower is less
-  latency; too low stutters.
+- `TOTK_SPATIAL_LEAD_MS` (60..500, default auto: `max(150, ceil(device_latency_ms) + 70)` clamped to 150..500, e.g.
+  150 ms for wired headphones and ~230 ms for AirPods): how far the headphone route runs ahead of its clock. Lower is
+  less latency; too low stutters or drops audio on high-latency Bluetooth headsets.
 - `TOTK_SPATIAL_GAIN_DB` (-12..12, default 0): gain on the headphone and speaker routes.
 - `TOTK_AUDIO_PACING=clock`: wall-clock mixing with spatial audio on, for an A/B.
 - `TOTK_AUDIO_CHANNELS=2`: tell the game 2 channels even with spatial audio on.
@@ -179,7 +180,7 @@ spatial output case: the fold through the ring, the 5.1 copy, pacing with a real
 内置耳机孔）经 `AVSampleBufferAudioRenderer` 送带声道布局的 5.1，于是“声音”菜单里可以选空间音频（关 / 固定 / 头部追踪）；内置扬声器
 用 `AUSpatialMixer`；其他设备（USB 解码器、AirPlay）用游戏自己的缩混系数折成立体声。混音改为跟着设备的时钟走，设备卡住时退回
 原来的计时器。设置面板“画面”页的“空间音频（下次启动生效）”可选关（默认）/ 自动，只在改动时写入 `audio-spatial.txt`；`TOTK_SPATIAL_AUDIO=auto|0`
-优先。关就是原来的输出。旷野之息、Switch 2 游戏和 iOS 保持关。调节：`TOTK_SPATIAL_LEAD_MS`（默认 150）、`TOTK_SPATIAL_GAIN_DB`（默认 0）、
+优先。关就是原来的输出。旷野之息、Switch 2 游戏和 iOS 保持关。调节：`TOTK_SPATIAL_LEAD_MS`（60..500，默认按输出设备延迟自动计算，下限 150 ms、AirPods 约 230 ms）、`TOTK_SPATIAL_GAIN_DB`（默认 0）、
 `TOTK_AUDIO_PACING=clock`。用 `TOTK_AUDIO_CHANNELS=6 TOTK_AUDIO_CAPTURE=<新文件>` 录 30 秒混音（1.4.3，野外）：前左右和后左右都有声音
 （四声道），中置和低音声道无声，后置平均比前置低 12.8 / 18.1 dB。
 

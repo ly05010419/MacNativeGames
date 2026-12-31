@@ -157,3 +157,37 @@ static inline uint32_t audio_buffer_frames(uint32_t frame, double range_min, dou
     if (f < range_min) f = range_min;
     return (uint32_t)f;
 }
+
+/* System Spatial Audio lead (ms) for AVSampleBufferAudioRenderer:
+   - explicit_lead_ms > 0 (user explicitly set TOTK_SPATIAL_LEAD_MS): respected and clamped to [60, 500];
+   - explicit_lead_ms <= 0 (auto): clamp(max(150, ceil(dev_lat_ms) + 70), 150, 500), where dev_lat_ms comes from
+     CoreAudio HAL (kAudioDevicePropertyLatency + kAudioDevicePropertySafetyOffset) / NominalSampleRate.
+   AirPods (~160 ms HAL latency) -> 230 ms; wired headphones (~5 ms) -> 150 ms (zero regression). */
+#define AUDIO_SPATIAL_LEAD_MIN_MS      60
+#define AUDIO_SPATIAL_LEAD_MAX_MS      500
+#define AUDIO_SPATIAL_LEAD_AUTO_MIN_MS 150
+#define AUDIO_SPATIAL_LEAD_HEADROOM_MS 70
+
+static inline double audio_spatial_device_latency_ms(uint32_t latency_frames, uint32_t safety_offset_frames, double sample_rate) {
+    if (!(sample_rate > 0.0)) return 0.0;
+    return ((double)latency_frames + (double)safety_offset_frames) * 1000.0 / sample_rate;
+}
+
+static inline int audio_spatial_effective_lead_ms(int explicit_lead_ms, double dev_lat_ms) {
+    if (explicit_lead_ms > 0) {
+        if (explicit_lead_ms < AUDIO_SPATIAL_LEAD_MIN_MS) return AUDIO_SPATIAL_LEAD_MIN_MS;
+        if (explicit_lead_ms > AUDIO_SPATIAL_LEAD_MAX_MS) return AUDIO_SPATIAL_LEAD_MAX_MS;
+        return explicit_lead_ms;
+    }
+    int auto_ms = AUDIO_SPATIAL_LEAD_AUTO_MIN_MS;
+    if (dev_lat_ms > 0.0) {
+        if (dev_lat_ms >= (double)(AUDIO_SPATIAL_LEAD_MAX_MS - AUDIO_SPATIAL_LEAD_HEADROOM_MS))
+            return AUDIO_SPATIAL_LEAD_MAX_MS;
+        int whole = (int)dev_lat_ms;
+        int ceil_ms = whole + ((double)whole < dev_lat_ms ? 1 : 0);
+        int want = ceil_ms + AUDIO_SPATIAL_LEAD_HEADROOM_MS;
+        if (want > auto_ms) auto_ms = want;
+    }
+    if (auto_ms > AUDIO_SPATIAL_LEAD_MAX_MS) auto_ms = AUDIO_SPATIAL_LEAD_MAX_MS;
+    return auto_ms;
+}

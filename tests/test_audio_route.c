@@ -170,8 +170,47 @@ static void pacing(void) {
            "buffer frames within the device's range");
 }
 
+static void spatial_lead(void) {
+    /* CoreAudio HAL device latency calculation: (latency + safety_offset) / nominal_sample_rate. */
+    EXPECT(fabs(audio_spatial_device_latency_ms(7680, 0, 48000.0) - 160.0) < 1e-9, "AirPods 7680f @ 48kHz = 160ms");
+    EXPECT(fabs(audio_spatial_device_latency_ms(7680, 240, 48000.0) - 165.0) < 1e-9, "latency + safety offset");
+    EXPECT(fabs(audio_spatial_device_latency_ms(240, 0, 48000.0) - 5.0) < 1e-9, "wired 240f @ 48kHz = 5ms");
+    EXPECT(audio_spatial_device_latency_ms(7680, 0, 0.0) == 0.0, "zero sample rate -> 0ms");
+    EXPECT(audio_spatial_device_latency_ms(7680, 0, -48000.0) == 0.0, "negative sample rate -> 0ms");
+    EXPECT(audio_spatial_device_latency_ms(7680, 0, NAN) == 0.0, "NaN sample rate -> 0ms");
+    EXPECT(audio_spatial_device_latency_ms(0x80000000u, 0x80000000u, 48000.0) > 1000.0, "no uint32 overflow");
+
+    /* Auto mode (explicit_lead_ms <= 0): clamp(max(150, ceil(dev_lat_ms) + 70), 150, 500). */
+    EXPECT(audio_spatial_effective_lead_ms(0, 160.0) == 230, "AirPods 160ms -> 230ms");
+    EXPECT(audio_spatial_effective_lead_ms(-1, 160.0) == 230, "negative explicit means auto");
+    EXPECT(audio_spatial_effective_lead_ms(0, 5.0) == 150, "wired 5ms -> 150ms zero regression");
+    EXPECT(audio_spatial_effective_lead_ms(0, 0.0) == 150, "0ms -> 150ms floor");
+    EXPECT(audio_spatial_effective_lead_ms(0, -10.0) == 150, "negative devLat -> 150ms floor");
+    EXPECT(audio_spatial_effective_lead_ms(0, NAN) == 150, "NaN devLat -> 150ms floor");
+    EXPECT(audio_spatial_effective_lead_ms(0, -INFINITY) == 150, "-Inf devLat -> 150ms floor");
+    EXPECT(audio_spatial_effective_lead_ms(0, 79.9) == 150, "79.9ms -> ceil 80 + 70 = 150ms");
+    EXPECT(audio_spatial_effective_lead_ms(0, 80.0) == 150, "80.0ms -> 150ms");
+    EXPECT(audio_spatial_effective_lead_ms(0, 80.01) == 151, "80.01ms -> ceil 81 + 70 = 151ms");
+    EXPECT(audio_spatial_effective_lead_ms(0, 160.01) == 231, "160.01ms -> ceil 161 + 70 = 231ms");
+    EXPECT(audio_spatial_effective_lead_ms(0, 429.0) == 499, "429.0ms -> 499ms");
+    EXPECT(audio_spatial_effective_lead_ms(0, 429.1) == 500, "429.1ms -> 500ms cap");
+    EXPECT(audio_spatial_effective_lead_ms(0, 430.0) == 500, "430.0ms -> 500ms cap");
+    EXPECT(audio_spatial_effective_lead_ms(0, 600.0) == 500, "600.0ms -> 500ms cap");
+    EXPECT(audio_spatial_effective_lead_ms(0, INFINITY) == 500, "+Inf devLat -> 500ms cap");
+
+    /* Explicit mode (explicit_lead_ms > 0): respected and clamped to [60, 500], ignoring devLat. */
+    EXPECT(audio_spatial_effective_lead_ms(60, 160.0) == 60, "explicit 60ms min");
+    EXPECT(audio_spatial_effective_lead_ms(120, 160.0) == 120, "explicit 120ms overrides AirPods auto");
+    EXPECT(audio_spatial_effective_lead_ms(200, 5.0) == 200, "explicit 200ms overrides wired auto");
+    EXPECT(audio_spatial_effective_lead_ms(500, 5.0) == 500, "explicit 500ms max");
+    EXPECT(audio_spatial_effective_lead_ms(1, 160.0) == 60, "explicit below 60 clamps to 60");
+    EXPECT(audio_spatial_effective_lead_ms(59, 160.0) == 60, "explicit 59 clamps to 60");
+    EXPECT(audio_spatial_effective_lead_ms(501, 5.0) == 500, "explicit 501 clamps to 500");
+    EXPECT(audio_spatial_effective_lead_ms(999, 5.0) == 500, "explicit 999 clamps to 500");
+}
+
 int main(void) {
-    routes(); setting(); fold(); pacing();
+    routes(); setting(); fold(); pacing(); spatial_lead();
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     puts("audio route ok");
     return 0;

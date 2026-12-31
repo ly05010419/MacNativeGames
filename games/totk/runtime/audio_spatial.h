@@ -9,8 +9,12 @@ typedef unsigned (*AudioSpatialRead)(void *ctx, float *dst, unsigned frames);
    the caller); must not call audio_system_spatial_close synchronously from the feeder thread. */
 typedef void (*AudioSpatialFailed)(void *ctx);
 /* NULL when the renderer is unavailable or could not start. channels must be 6 (MPEG 5.1 A layout); block is the frames
-   per CMSampleBuffer, lead_ms how far ahead of the clock the feeder keeps it, gain a linear make-up gain (clipped). */
+   per CMSampleBuffer, lead_ms is an explicit lead in ms (60..500) or <= 0 for automatic dynamic lead computed from the
+   default CoreAudio output device latency (audio_spatial_effective_lead_ms), gain a linear make-up gain (clipped). */
 void *audio_system_spatial_open(int rate, int channels, unsigned block, int lead_ms, float gain,
                                 AudioSpatialRead read, AudioSpatialFailed on_fail, void *ctx);
+/* Signals the feeder thread that the default output device changed while staying on the system-spatial route, so it
+   re-queries HAL latency and refreshes leadFrames (rebuilding cleanly when a larger lead is needed). */
+void audio_system_spatial_device_changed(void *handle);
 void audio_system_spatial_close(void *handle);   /* stops the feeder; read and on_fail are not called after it returns */
 int audio_system_spatial_available(void);

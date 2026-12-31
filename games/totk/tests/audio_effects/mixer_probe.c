@@ -15,6 +15,7 @@ uint32_t runtime_event_new(void){return 1;}
 uint32_t runtime_event_readable(uint32_t h){return h;}
 /* Spatial audio (audio_spatial.m, the settings file): not linked into the probe; TOTK_AUDIO_OFF keeps the output as before. */
 void *audio_system_spatial_open(int rate,int channels,unsigned block,int lead_ms,float gain,AudioSpatialRead read,AudioSpatialFailed on_fail,void *ctx){(void)rate;(void)channels;(void)block;(void)lead_ms;(void)gain;(void)read;(void)on_fail;(void)ctx;return NULL;}
+void audio_system_spatial_device_changed(void *handle){(void)handle;}
 void audio_system_spatial_close(void *handle){(void)handle;}
 int audio_system_spatial_available(void){return 0;}
 int runtime_setting_word(const char *name,char *word,size_t size){(void)name;(void)word;(void)size;return 0;}
