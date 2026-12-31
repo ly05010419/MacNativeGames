@@ -250305,13 +250305,13 @@ static int sh_has_src(NvShader *s) { return s && (s->src || s->src_path); }
 #if defined(GAME_ODYSSEY)
     int missing, miss_has[2]; uint64_t miss_sig[2], miss_seen, fit_seen; int exp_skip; int keeps; int unsupported_graphics_stage; } @end   // keeps (async shaders): a stage stores to memory or streams out (sph_keeps_memory), its draws are never skipped. TOTK (iOS): missing = stages whose variant is not translated yet; miss_sig: signature whose variant is missing (prog_fit); exp_skip: TOTK_EXP_SKIP_FS decision (0 unknown, 1 keep, 2 skip)
 #elif defined(GAME_MK8DX)
-    int missing, miss_has[2]; uint64_t miss_sig[2], miss_seen, fit_seen; int exp_skip; int keeps; } @end   // keeps (async shaders): a stage stores to memory or streams out (sph_keeps_memory), its draws are never skipped. TOTK (iOS): missing = stages whose variant is not translated yet; miss_sig: signature whose variant is missing (prog_fit); exp_skip: TOTK_EXP_SKIP_FS decision (0 unknown, 1 keep, 2 skip)
+    int missing, unsupported, miss_has[2]; uint64_t miss_sig[2], miss_seen, fit_seen; int exp_skip; int keeps; } @end   // keeps (async shaders): a stage stores to memory or streams out (sph_keeps_memory), its draws are never skipped. TOTK (iOS): missing = stages whose variant is not translated yet; miss_sig: signature whose variant is missing (prog_fit); exp_skip: TOTK_EXP_SKIP_FS decision (0 unknown, 1 keep, 2 skip)
 #else
 #if defined(GAME_W3)
     int tess; NSMutableDictionary *tess_cache; id<MTLBuffer> tess_stat; NvProg *tess_ras; void *tess_ras_fs;   // tessellation stages run as compute (nvn_tess_rt.inc)
     int missing, unsupported, miss_has[2]; uint64_t miss_sig[2], miss_seen, fit_seen; int exp_skip; int keeps; } @end   // keeps (async shaders): a stage stores to memory or streams out (sph_keeps_memory), its draws are never skipped. TOTK (iOS): missing = stages whose variant is not translated yet; miss_sig: signature whose variant is missing (prog_fit); exp_skip: TOTK_EXP_SKIP_FS decision (0 unknown, 1 keep, 2 skip)
 #else
-    int missing, miss_has[2]; uint64_t miss_sig[2], miss_seen, fit_seen; int exp_skip; int keeps; } @end   // keeps (async shaders): a stage stores to memory or streams out (sph_keeps_memory), its draws are never skipped. TOTK (iOS): missing = stages whose variant is not translated yet; miss_sig: signature whose variant is missing (prog_fit); exp_skip: TOTK_EXP_SKIP_FS decision (0 unknown, 1 keep, 2 skip)
+    int missing, unsupported, miss_has[2]; uint64_t miss_sig[2], miss_seen, fit_seen; int exp_skip; int keeps; } @end   // keeps (async shaders): a stage stores to memory or streams out (sph_keeps_memory), its draws are never skipped. TOTK (iOS): missing = stages whose variant is not translated yet; miss_sig: signature whose variant is missing (prog_fit); exp_skip: TOTK_EXP_SKIP_FS decision (0 unknown, 1 keep, 2 skip)
 #endif
 #endif
 #endif
@@ -251001,13 +251001,13 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // 只在提�
 #endif
         char key[65];for(unsigned j=0;j<32;j++)snprintf(key+2*j,3,"%02x",md[j]);
         // TOTK: stage from control+0x714 (0 vertex, 1 fragment, 5 compute); translation answered from the bound state.
-#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#if !defined(GAME_ODYSSEY) && !defined(GAME_W3)
         int st=(int)nvn_stage;
         /* Animal Crossing (reported in play, PR #1305): the Chinese input's candidate list in the name entry keyboard draws with a
            geometry shader (NVN stage 2), and Metal has none; the game ended here (MDIE). Such a stage (2 geometry, 3 and 4
            tessellation) has no translation chain: the program is marked missing for good (unsupported), so its draws are
            skipped as an untranslated program's are, and the game goes on without that one element. Kirby and the Forgotten Land ended the same way (crashes
-           1647-1650, 2026-12-24). */
+           1647-1650, 2026-12-24), and Mario Party after 85 minutes of play (crash 2220, 2026-12-30): every game on this code skips them. */
         if(st!=0&&st!=1&&st!=5){
             if(nvn_stage>5)MDIE("TOTK shader %s: invalid NVN stage %u",key,nvn_stage);
             static NSMutableSet<NSString *> *told; if(!told)told=[NSMutableSet set];
@@ -251016,7 +251016,7 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // 只在提�
             o->missing|=1<<st;o->unsupported|=1<<st;o->ctl[st]=control;o->code[st]=(const uint8_t *)(uintptr_t)p->sd[i].data;o->key[st]=@(key);continue;
         }
 #else
-#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#if defined(GAME_ODYSSEY)
         int st=(int)nvn_stage;if(st!=0&&st!=1&&st!=5)MDIE("TOTK shader %s: unsupported NVN stage %u",key,nvn_stage);
 #else
 #if defined(GAME_W3)
@@ -251044,8 +251044,6 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // 只在提�
             if(st==3||st==4){o->tess=1;o->ctl[st]=control;o->code[st]=(const uint8_t *)(uintptr_t)p->sd[i].data;o->key[st]=@(key);continue;}   // run as compute at the draw (nvn_tess_rt.inc)
             o->missing|=1<<st;o->unsupported|=1<<st;o->ctl[st]=control;o->code[st]=(const uint8_t *)(uintptr_t)p->sd[i].data;o->key[st]=@(key);continue;
         }
-#else
-        int st=(int)nvn_stage;if(st!=0&&st!=1&&st!=5)MDIE("TOTK shader %s: unsupported NVN stage %u",key,nvn_stage);
 #endif
 #endif
 #endif
@@ -251094,18 +251092,10 @@ static int prog_resolve(NvProg *o, int may_skip) {
     o->miss_seen = done;
     int filled = 0;
     for (int st = 0; st < 6; st++) {
-#if defined(GAME_ACNH) || defined(GAME_KIRBY)
-        if (!(o->missing & 1 << st) || (o->unsupported & 1 << st)) continue;   // a geometry / tessellation stage stays missing
-#else
-#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#if defined(GAME_ODYSSEY)
         if (!(o->missing & 1 << st)) continue;
 #else
-#if defined(GAME_W3)
         if (!(o->missing & 1 << st) || (o->unsupported & 1 << st)) continue;   // a geometry / tessellation stage stays missing
-#else
-        if (!(o->missing & 1 << st)) continue;
-#endif
-#endif
 #endif
         NSString *variant = totk_rt_variant(o->key[st], st, o->ctl[st], o->code[st], rt_answers(st), rt_local(o->ctl[st], st), may_skip);
         if (!variant) continue;
@@ -271675,7 +271665,7 @@ static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
 #elif defined(GAME_MK8DX)
     if (!S.prog) { RED_ONCE(18, "绘制前没有绑定程序"); g_draw_skip[0]++; return; }
     g_prog_for_draw = 1; __unsafe_unretained NvProg *pr = prog_get(S.prog); g_prog_for_draw = 0;
-    if (pr && pr->missing && async_shaders() && prog_resolve(pr, draw_may_skip(pr))) g_pso_dirty = 1;
+    if (pr && pr->missing && !pr->unsupported && async_shaders() && prog_resolve(pr, draw_may_skip(pr))) g_pso_dirty = 1;
 #else
 #if defined(GAME_W3)
     if (!S.prog && !g_tess_ras.active) { RED_ONCE(18, "绘制前没有绑定程序"); g_draw_skip[0]++; return; }
@@ -271686,11 +271676,7 @@ static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
 #endif
     if (pr) gpu_ring_note(pr->sh[0] ? pr->sh[0]->key : NULL, pr->sh[1] ? pr->sh[1]->key : NULL, (uint32_t)(dw ? dw->count : di ? di->count : 0),
                           (uint32_t)(dw ? dw->instances : di ? di->instances : 0), 0, 0);
-#if defined(GAME_W3)
     if (pr && pr->missing && !pr->unsupported && async_shaders() && prog_resolve(pr, draw_may_skip(pr))) g_pso_dirty = 1;
-#else
-    if (pr && pr->missing && async_shaders() && prog_resolve(pr, draw_may_skip(pr))) g_pso_dirty = 1;
-#endif
 #endif
     if (pr && pr->missing) { async_skip_targets(); g_draw_skip[15]++; return; }   // TOTK (iOS): not translated yet; Mac (async shaders): still in the background
 #if defined(GAME_JAMBOREE)

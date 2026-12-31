@@ -1,6 +1,6 @@
-"""A shader stage Metal has no equivalent for (NVN stage 2 geometry, 3 and 4 tessellation) does not end Animal Crossing or
-Kirby and the Forgotten Land: the program's draws are skipped, the game goes on. Kirby ended there, the same player at the
-same place four times (crash reports 1647-1650, 2026-12-24). The shared graphics layer has one text for both games."""
+"""A shader stage Metal has no equivalent for (NVN stage 2 geometry, 3 and 4 tessellation) does not end a game on
+Animal Crossing's code: the program's draws are skipped, the game goes on. Kirby ended there, the same player at the same
+place four times (crash reports 1647-1650, 2026-12-24), Mario Party after 85 minutes (2220, 2026-12-30)."""
 import sys, unittest
 from pathlib import Path
 
@@ -9,9 +9,12 @@ sys.path.insert(0, str(ROOT / 'tests'))
 from game_build import game_view
 
 
+SKIPS = ('acnh', 'kirby', 'jamboree', 'aocx', 'hwdex', 'p5r', 'mk8dx')   # the games on that code
+
+
 class UnsupportedStages(unittest.TestCase):
     def test_the_draws_are_skipped_and_the_game_goes_on(self):
-        for game in ('acnh', 'kirby'):
+        for game in SKIPS:
             with self.subTest(game=game):
                 src = game_view(game, ROOT / 'games' / game / 'third_party/d2r_gfx/gfx/nvn/nvn_mtl.m')
                 self.assertNotIn('unsupported NVN stage', src)   # the fatal line
