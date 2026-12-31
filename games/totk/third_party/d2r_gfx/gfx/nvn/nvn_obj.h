@@ -392,7 +392,7 @@ int splr_wb_from_stage(void *entry);
 #define BOTW_WB_FROM_STAGE(e, ok, layers) { int s_ = splr_wb_from_stage(e); if (s_ != -1) { (ok) = s_; (layers) = 0; } }
 #endif
 #define UNCAPPED_INTERVAL_FROM_ENV(e) e && atoi(e)
-#if defined(GAME_OOT) || defined(GAME_SPLR)
+#if defined(GAME_OOT) || defined(GAME_BOTW2) || defined(GAME_SPLR)
 void botw_ashot_poll(const void *t, long cur);   /* OOT (2026-11-09): "ashot" / "ashotn" background screenshots at the real frame rate (flicker measurements) */
 #define BOTW_ASHOT_POLL(t, cur) botw_ashot_poll((t), (cur));
 #else

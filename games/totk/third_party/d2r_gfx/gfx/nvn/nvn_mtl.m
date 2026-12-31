@@ -28319,7 +28319,7 @@ int mtl_probe_arg_epoch(void) {
 #include "nvn_stor_alias_probe.h"
 #include "nvn_arena_trim_probe.h"
 #include "nvn_cube_group_probe.h"
-#if defined(GAME_BOTW) || defined(GAME_OOT) || defined(GAME_SPLR)
+#if defined(GAME_BOTW) || defined(GAME_BOTW2) || defined(GAME_OOT) || defined(GAME_SPLR)
 /* "ashot <path>" (botw.md, game-speed checks; at the end of the file so TOTK's line numbers stay as they were): the next
    game frame like "shot", but only the read-back runs on the game's present thread (wait for the GPU, one blit: a few
    ms); the picture is scaled to 480 wide and written as PNG on a background queue, so a sequence of them barely moves the
@@ -28336,7 +28336,7 @@ void dm_gfx_ashot_at(const char *path, long k) {
     pthread_mutex_unlock(&g_shotq_mu);
 }
 void dm_gfx_ashot(const char *path) { dm_gfx_ashot_at(path, 1); }
-static size_t ashot_width(void) { static size_t w; if (!w) { const char *e = getenv("TOTK_ASHOT_WIDTH"); long v = e ? atol(e) : 0; w = v >= 64 && v <= 4096 ? (size_t)v : 480; } return w; }   // TOTK_ASHOT_WIDTH: output width (default 480, botw.md)
+static size_t ashot_width(void) { static size_t w; static dispatch_once_t once; dispatch_once(&once, ^{ const char *e = getenv("TOTK_ASHOT_WIDTH"); long v = e ? atol(e) : 0; w = v >= 64 && v <= 4096 ? (size_t)v : 480; }); return w; }   // TOTK_ASHOT_WIDTH: output width (default 480, botw.md)
 static void ashot_take(id<MTLTexture> src, const char *path, long frame) { @autoreleasepool {
     uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     MTLPixelFormat pf = src.pixelFormat;

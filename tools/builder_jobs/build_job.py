@@ -519,7 +519,7 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
 def mods_note(game, app, ok, error):
     """The Mods page's line after a build of this app (tab_mods.after_build): a code patch for another build stopped it,
     or the applied mods no longer fit the new app; '' for other games or when there is nothing to say."""
-    if game not in ('totk', 'botw') or not Path(app).is_dir():
+    if game not in ('totk', 'botw', 'bw2') or not Path(app).is_dir():
         return ''
     from tools.builder_jobs.tabs import call
     answer = call('mods', 'after_build', app, {'ok': ok, 'error': error}, os.environ.get('MNG_HOME'))
