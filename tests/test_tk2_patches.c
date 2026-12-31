@@ -5,7 +5,8 @@
    TOTK_HIGHFPS_FIX=0), realtime-only (TOTK_HIGHFPS_FIX=0), no-fade (TOTK_FADE_FIX=0), overlay (the caller names a
    3840x2160 tk2 heap overlay in TOTK_ROMFS_PATCHES_OUT), no-canvas (TOTK_OUTPUT_RES=0), aspect-start (the caller sets
    TOTK_ASPECT=21:9), or a refusal: mismatch-step, mismatch-bounce, mismatch-fade, mismatch-canvas, mismatch-setter,
-   mismatch-aspect, mismatch-effects, mismatch-lod, tail-in-use, canvas-tail-in-use, aspect-tail-in-use,
+   mismatch-aspect, mismatch-effects, mismatch-lod, mismatch-sale, mismatch-sale-count,
+   tail-in-use, canvas-tail-in-use, aspect-tail-in-use,
    effects-tail-in-use, mismatch-prompt, prompt-tail-in-use, mismatch-physics, physics-tail-in-use, mismatch-swapchain (and
    TOTK_ASPECT=wide in any mode);
    overlay5k (a 5120x2880 overlay as well), or sites: every text offset whose word a patch checks (it is non-zero in the
@@ -73,6 +74,9 @@ static const struct { uint64_t off; uint32_t original; } SITES[] = {
     {0x6b71ec, 0x1e200820}, {0x6b71f0, 0xbd4e1261}, {0x6b71f8, 0x1e211800}, {0x6b71fc, 0xbd0e1e60},
     /* resource memory (patch_resource_memory): mov w4, #0x43400000; bl 0xca7218; callee's mov x19, x4 */
     {0xca7140, 0x52a86804}, {0xca714c, 0x94000033}, {0xca724c, 0xaa0403f3},
+    /* the for-sale list (patch_sale_list): the count's call, cmp w0, #1 and b.lt, then the words they rely on */
+    {0x21d8374, 0x9428361b}, {0x21d8378, 0x7100041f}, {0x21d837c, 0x54000c4b},
+    {0x21d8334, 0x97ffff92}, {0x21d8338, 0xaa0003f5}, {0x21d8364, 0xaa1503e1}, {0x21d8504, 0xd10083a0}, {0x2be5be0, 0xaa0003e8}, {0x2be5be4, 0xb940f42b},
 };
 enum { STEP_SITES = 12, BOUNCE_SITES = 3, FADE_SITES = 8, CANVAS_SITES = 11, CANVAS_BRANCHES = 3, ASPECT_SITES = 8,
        ASPECT_BRANCHES = 4, FADE_VENEER = BLOCK + 32, CANVAS_OWN = BLOCK + 112, CANVAS_CHECK = BLOCK + 144,
@@ -83,6 +87,7 @@ enum { CANVAS_FROM = STEP_SITES + BOUNCE_SITES + FADE_SITES, ASPECT_FROM = CANVA
        FIXED_RES_FROM = PHYSICS_FROM + PHYSICS_SITES, FIXED_RES_SITES = 3,
        RENDER_RES_FROM = FIXED_RES_FROM + FIXED_RES_SITES, RENDER_RES_SITES = 15,
        RESOURCE_FROM = RENDER_RES_FROM + RENDER_RES_SITES, RESOURCE_SITES = 3,
+       SALE_FROM = RESOURCE_FROM + RESOURCE_SITES, SALE_BRANCHES = 3, SALE_SITES = 9,
        PHYSICS_VENEER = BLOCK + 1424, RENDER_RES_VENEER = BLOCK + 1440, MOUSE_VENEER = BLOCK + 1504,
        VENEERS_END = BLOCK + 1760,
        BENCH_CAM_SITE = 0x6e04e8, BENCH_CAM_WORD = 0xb0019eaau, BENCH_CAM_STUB = BLOCK + 2048, BENCH_CAM_WORDS = 27 };
@@ -855,6 +860,15 @@ static void check_bench_cam(void) {
     for (unsigned i = 0; i < 112; i++) if (runtime_bench_cam[i]) { CHECK(0, "bench cam block not zeroed at +%u", i); break; }
 }
 
+/* The for-sale list: x21 (the link, null without one) is looked at before the call, and w0 = 0 leaves the same way. */
+static void check_sale_list(void) {
+    int bit;
+    CHECK((word_at(0x21d8374) & 0xff00001fu) == (0xb4000000u | 21) && cond_target(0x21d8374, &bit) == 0x21d8504, "no link: cbz x21, main+0x21d8504: %#x", word_at(0x21d8374));
+    CHECK(bl_target(0x21d8378) == 0x2be5be0, "the count's call: %#x", word_at(0x21d8378));
+    CHECK((word_at(0x21d837c) & 0xff00001fu) == 0x34000000u && cond_target(0x21d837c, &bit) == 0x21d8504, "no items: cbz w0, main+0x21d8504: %#x", word_at(0x21d837c));
+    check_unchanged(SALE_FROM + SALE_BRANCHES, SALE_FROM + SALE_SITES, "for-sale list");
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "patch";
     m.name = "main";
@@ -897,6 +911,8 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "mouse-tail-in-use")) m.base[MOUSE_VENEER + 12] = 1;
     if (!strcmp(mode, "mismatch-headlook")) memcpy(m.base + CAM_SITE, &odd, 4);
     if (!strcmp(mode, "headlook-tail-in-use")) m.base[HEADLOOK_V2 + 4] = 1;
+    if (!strcmp(mode, "mismatch-sale")) memcpy(m.base + 0x21d837c, &odd, 4);
+    if (!strcmp(mode, "mismatch-sale-count")) memcpy(m.base + 0x2be5be4, &odd, 4);
     if (!strcmp(mode, "mismatch-resource")) memcpy(m.base + 0xca7140, &odd, 4);
     if (!strcmp(mode, "mismatch-resource-callee")) memcpy(m.base + 0xca724c, &odd, 4);
     if (!strcmp(mode, "mismatch-bench-cam")) memcpy(m.base + BENCH_CAM_SITE, &odd, 4);
@@ -1051,6 +1067,7 @@ int main(int argc, char **argv) {
         check_fade();
         check_physics_steps();
         check_unchanged(RESOURCE_FROM, RESOURCE_FROM + RESOURCE_SITES, "resource memory without mods");
+        check_sale_list();
         check_canvas();
         check_fixed_res();
         check_no_render_res(mode);
