@@ -156,6 +156,20 @@ class MacPipelinesStamp(unittest.TestCase):
         (self.build / 'shader-libs' / ('b' * 64 + '.metallib')).write_bytes(b'lib')
         self.assertNotEqual(self.stamp()[0], mod)
 
+    def test_pipelines_that_could_not_be_made_do_not_drop_the_others(self):
+        """Report 2334: the tool exits 1 when a listed pipeline could not be made, and 30,614 good ones went with it."""
+        import contextlib
+        from unittest import mock
+        for render, kept in ((30614, True), (0, False)):
+            report = {'render': render, 'compute': 0, 'mesh': 0, 'kept': 0, 'failed': 2976, 'write_failed': 0, 'arch': 'g17g'}
+            with mock.patch.object(build_app, 'run_outside_bundle', return_value=contextlib.nullcontext('tool')), \
+                    mock.patch.object(build_app, 'run', side_effect=build_app.BuildError('exit 1')), \
+                    mock.patch.object(build_app, 'last_json', return_value=report), mock.patch.object(build_app, 'say'), \
+                    mock.patch.object(build_app, 'mac_pipeline_files', return_value=0) as filed:
+                build_app.mac_pipelines(self.tree, self.res, 'v143', self.logs)
+            self.assertEqual(filed.called, kept, render)
+        self.assertIn('partial', (self.tree / 'build/mac-pipelines/v143/inputs.txt').read_text())   # tried again next time
+
     def test_bw2_archive_mode_toggle_and_variant_bytes_invalidate_fingerprint(self):
         lib = self.build / 'shader-libs' / ('c' * 64 + '.metallib')
         lib.write_bytes(b'variant-v1')

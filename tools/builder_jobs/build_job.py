@@ -3,7 +3,8 @@
 Contract: command() makes build_app.py's arguments from a request and refuses a plan that blocks. run() starts
 build_app.py in a process group of its own, reports each stage (its 'i/4' lines), each step (each log it starts in
 the work folder's logs/) and the progress once a second, and ends with exactly one 'done' or 'error' event. A cancel
-(SIGINT or SIGTERM to this process) sends the build's group SIGINT, then SIGKILL 10 seconds later. Every line the build
+(SIGINT or SIGTERM to this process) sends the build's group SIGINT, then SIGKILL 10 seconds later; so does the end of this
+process, however it ends (stop_with_job). Every line the build
 prints is also kept in ~/Library/Logs/MacNativeGames/builder-app-<game>-<date>-<time>.log."""
 import json
 import os
@@ -231,6 +232,23 @@ def stay_awake(pid):
         return None
 
 
+_GUARD = '''read -r _
+kill -INT -- -"$1" 2>/dev/null
+i=0
+while [ $i -lt 40 ] && kill -0 -- -"$1" 2>/dev/null; do sleep 0.25; i=$((i+1)); done
+kill -KILL -- -"$1" 2>/dev/null'''
+
+
+def stop_with_job(group, lock=None):
+    """A guard that stops the build's process group when this job ends without having done so: killed, or its window gone
+    and the next event with it. The build is in a session of its own and went on alone, while the job's lock was free: the
+    next build then wrote into the same work folder (report 2334: two pipeline tools in one log, the seed's files gone under
+    the first). The guard waits on a pipe that closes with this process, and holds the lock until the build has stopped."""
+    return subprocess.Popen(['/bin/sh', '-c', _GUARD, 'build-guard', str(group)], stdin=subprocess.PIPE,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                            pass_fds=(lock.fileno(),) if lock else ())
+
+
 QUICK_GAMES = {'oot'}   # games whose build can carry only the title's shaders (games/oot/build.py shader_mode 'title')
 
 
@@ -336,7 +354,7 @@ def renew_open_fonts(work):
         raise Refused(t(f'the open-source fonts could not be made: {e}', f'开源字体没做成：{e}')) from None
 
 
-def run(request, emit, history_dir, python=sys.executable, script=None, record=None):
+def run(request, emit, history_dir, python=sys.executable, script=None, record=None, lock=None):
     chosen, argv, work, out, kind, game = command(request, python)
     if script is None and kind in FOLDER_KINDS:   # a real build (tests pass a script of their own)
         check_folders(work, out)
@@ -382,6 +400,7 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
          command=[str(script), *argv], kind=kind, steps_last=len(estimator.last) if estimator.last else None)
     proc = subprocess.Popen([python, '-u', str(script), *argv], cwd=repo.REPO, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, errors='replace', start_new_session=True, env=env)
+    guard = stop_with_job(proc.pid, lock)
     awake = stay_awake(proc.pid)
     cancelled = threading.Event()
 
@@ -454,6 +473,10 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
         code = proc.wait()
     finally:
         state['done'] = True
+        if proc.poll() is not None:   # else the guard stops it, now that its pipe closes
+            guard.kill()
+        guard.stdin.close()
+        guard.wait()
         if awake:   # it has left with the build, or leaves now
             awake.terminate()
             awake.wait()
@@ -510,7 +533,7 @@ def start(request, stream, history_dir, source=None):
     try:
         with shared.claim(stream, source) as (tee, record):
             try:
-                return run(request, Emitter(tee), history_dir, record=record)
+                return run(request, Emitter(tee), history_dir, record=record, lock=tee.lock)
             except (Refused, OSError, ValueError, KeyError) as e:
                 Emitter(tee)('done', ok=False, cancelled=False, message=str(e), detail='', step_log=None, log=None, elapsed=0)
                 return 2

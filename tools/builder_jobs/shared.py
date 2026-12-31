@@ -75,6 +75,7 @@ def claim(stream, source, home=None):
     record = {'pid': os.getpid(), 'source': source, 'started': round(time.time()), 'events': str(events)}
     (jobs / 'current.json').write_text(json.dumps(record))
     tee = Tee(stream, events)
+    tee.lock = lock   # for the build's guard (build_job.stop_with_job), which holds it until the build has stopped
     try:
         yield tee, record
     finally:

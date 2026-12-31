@@ -137,13 +137,14 @@ def mac_archive(program, rewritten, build, seed, work, bundle_id, logs, *, cwd):
         run_logged([program, rewritten, 'pipeline-archive', *lists], log, cwd=cwd, env=env)
     except (subprocess.CalledProcessError, OSError) as error:
         report = last_json(log) or {}
-        if not report.get('write_failed') or not report.get('render'):
+        if not any(report.get(k) for k in ('render', 'compute', 'mesh', 'kept')):
             why = f'the tool stopped (exit {error.returncode})' if isinstance(error, subprocess.CalledProcessError) else str(error)
             say(f'   not made, the first start fills it instead: {why} (see {log})')
             return None
-        # Some files could not be written: the rest go in, the first start makes the missing ones, the next packaging
-        # retries them (the stamp says partial).
-        say(f"   {report['write_failed']} archive files not written, the first start makes those pipelines")
+        # Some files could not be written, or some pipelines not made (report 2334: 30,614 good ones were dropped): the
+        # rest go in, the first start makes the missing ones, the next packaging retries them (the stamp says partial).
+        say(f"   {report.get('write_failed', 0)} archive files not written and {report.get('failed', 0)} pipelines not made: "
+            'the first start makes those')
         stamp.write_text(want + ' partial\n')
     else:
         stamp.write_text(want + '\n')

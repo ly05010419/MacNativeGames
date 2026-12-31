@@ -20,7 +20,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from tools.builder_jobs import build_job, checks, classify, history, installed, old_sources, repo  # noqa: E402
+from tools.builder_jobs import build_job, checks, classify, history, installed, old_sources, repo, shared  # noqa: E402
 from tools.builder_jobs.events import Emitter  # noqa: E402
 sys.path.insert(0, str(ROOT / 'tests'))
 import switch_packages as sp  # noqa: E402
@@ -637,6 +637,66 @@ class Run(unittest.TestCase):
         self.assertIn('cancelling', [e['event'] for e in lines])
         self.assertFalse(lines[-1]['ok'])
         self.assertTrue(lines[-1]['cancelled'])
+
+    def test_a_killed_job_takes_its_build_along_and_keeps_the_lock_until_then(self):
+        """Report 2334: the job ended without its cancel, its build went on alone and the next one wrote into the same
+        work folder. The build here ignores SIGINT for a second, so the lock is seen held after the job is gone."""
+        (self.dir / 'work/dkb').mkdir(parents=True)
+        request, pid_file, home = self.dir / 'request.json', self.dir / 'build.pid', self.dir / 'home'
+        request.write_text(json.dumps(self.request))
+        script = self.dir / 'stubborn.py'
+        script.write_text(textwrap.dedent(f'''
+            import os, signal, sys, time
+            from pathlib import Path
+            def late(*_):
+                time.sleep(1); sys.exit(1)
+            signal.signal(signal.SIGINT, late)
+            Path({str(pid_file)!r}).write_text(str(os.getpid()))
+            print("1/4 working", flush=True)
+            time.sleep(60)
+        '''))
+        runner = textwrap.dedent(f'''
+            import json, sys; sys.path.insert(0, {str(ROOT)!r})
+            from pathlib import Path
+            from tools.builder_jobs import build_job, shared
+            from tools.builder_jobs.events import Emitter
+            build_job.LOGS = Path({str(self.dir / 'logs')!r})
+            with shared.claim(sys.stdout, "test", {str(home)!r}) as (tee, record):
+                build_job.run(json.loads(Path({str(request)!r}).read_text()), Emitter(tee), Path({str(self.dir / 'history')!r}),
+                              script=Path({str(script)!r}), record=record, lock=tee.lock)
+        ''')
+        p = subprocess.Popen([sys.executable, '-c', runner], stdout=subprocess.DEVNULL)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        until = time.time() + 20
+        while time.time() < until and not (pid_file.exists() and pid_file.read_text()):
+            time.sleep(0.05)
+        build = int(pid_file.read_text())
+        time.sleep(0.3)
+        p.kill()
+        p.wait()
+
+        def running():
+            try:
+                os.kill(build, 0)
+                return True
+            except ProcessLookupError:
+                return False
+        with self.assertRaises(shared.Busy):
+            with shared.claim(io.StringIO(), 'the next one', home):
+                pass
+        self.assertTrue(running())   # the lock was held because its build still ran
+        until = time.time() + 15
+        while time.time() < until and running():
+            time.sleep(0.05)
+        self.assertFalse(running(), 'the build went on without its job')
+        while time.time() < until:
+            try:
+                with shared.claim(io.StringIO(), 'the next one', home):
+                    return
+            except shared.Busy:
+                time.sleep(0.1)
+        self.fail('the lock was not given back')
 
 
 if __name__ == '__main__':

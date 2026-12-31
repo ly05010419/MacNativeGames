@@ -211,6 +211,15 @@ class MacArchive(Temp):
         self.assertEqual(link.resolve(), (target / 'Contents/Resources/pipelines').resolve())
         self.assertTrue((link / f'pipelines-{ARCH}.json').is_file())
 
+    def test_pipelines_that_could_not_be_made_do_not_drop_the_others(self):
+        """Report 2334: the tool exits 1 when a listed pipeline could not be made, and 30,614 good ones went with it."""
+        self.program.write_text(FAKE_TOOL.format(python=sys.executable, arch=ARCH).replace(' failed=0', ' failed=3') + 'sys.exit(1)\n')
+        helper = self.archive()
+        self.assertTrue((helper / 'Contents/Resources/pipelines' / f'pipelines-{ARCH}-p1.metalarchive').is_file())
+        self.assertIn('partial', (self.work / 'build/mac-pipelines/inputs.txt').read_text())   # tried again next time
+        self.program.write_text(self.program.read_text().replace('render=2', 'render=0'))
+        self.assertIsNone(self.archive())   # it made none: the first start does
+
     def test_no_lists_no_archive(self):
         for name in ('pso_title.tsv', 'pso_manifest.tsv'):
             (self.build / name).unlink()

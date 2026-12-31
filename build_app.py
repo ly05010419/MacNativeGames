@@ -3260,12 +3260,14 @@ def mac_pipelines(tree, res, version, logs, installed=None):
                          TOTK_PIPELINE_ARCHIVE_HOST='1', TOTK_DEBUG_LOG='1', TOTK_PAR_RECHECK='1' if recheck else '0'))
     except (BuildError, OSError) as e:
         report = last_json(logs / 'mac-pipelines.log') or {}
-        if not report.get('write_failed') or not report.get('render'):
+        if not any(report.get(k) for k in ('render', 'compute', 'mesh', 'kept')):
             say(f'   not done, the first start fills it instead: {str(e).splitlines()[0]}')
             return
         # Some files could not be written (another program removed Metal's work folder, 2026-10-29: 21 of 3,400): the
-        # rest go in, the first start makes the missing ones, the next build retries them (the stamp says partial).
-        say(f"   {report['write_failed']} archive files not written, the first start makes those pipelines")
+        # rest go in, the first start makes the missing ones, the next build retries them (the stamp says partial). The
+        # same for listed pipelines that could not be made: they threw 30,614 finished ones away (report 2334).
+        say(f"   {report.get('write_failed', 0)} archive files not written and {report.get('failed', 0)} pipelines not made: "
+            'the first start makes those')
         stamp.write_text(want + ' partial\n')
     else:
         stamp.write_text(want + '\n')
