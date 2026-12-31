@@ -783,6 +783,14 @@ class TheNintendoSwitch2EditionsCheats(unittest.TestCase):
             'MNG: Invincible (Including Ice Water)',
             'MNG: Infinite Stamina',
             'MNG: Infinite Arrows',
+            'MNG: Master Sword Never Loses Energy',
+            'MNG: Instant Champion Abilities',
+            'MNG: Items & Materials Never Decrease',
+            'MNG: Rupees Never Decrease',
+            'MNG: One-Hit Kill',
+            'MNG: Move Speed 1.5x',
+            'MNG: Moon Jump',
+            'MNG: Freeze Time of Day',
         ])
         want = {
             'MNG: Invincible (Including Ice Water)': [
