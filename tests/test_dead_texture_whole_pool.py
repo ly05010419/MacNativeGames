@@ -24,22 +24,37 @@ class WholePoolTables(unittest.TestCase):
         self.src = NVN.read_text()
 
     def test_whole_pool_tables_skip_finalised_textures_by_default(self):
-        self.assertRegex(self.src, r'static _Atomic int g_dead_dummy = 1 << DEAD_SRC_POOL_WHOLE;',
-                         'whole pool tables must give no texture for a finalised serial by default (see this file\'s docstring)')
-        self.assertRegex(self.src,
-                         r'#ifdef GAME_OOT\s+static _Atomic int g_dead_dummy = \(1 << DEAD_SRC_POOL_WHOLE\) \| \(1 << DEAD_SRC_POOL_PROVED\);',
-                         'OOT must also skip finalised textures in proved-demand pool tables by default (33 GB area-transition upload storm)')
+        self.assertRegex(
+            self.src,
+            r'#ifdef GAME_OOT\s+static _Atomic int g_dead_dummy = \(1 << DEAD_SRC_POOL_WHOLE\) \| \(1 << DEAD_SRC_POOL_PROVED\);\s+#else\s+static _Atomic int g_dead_dummy = 1 << DEAD_SRC_POOL_WHOLE;',
+            'OOT must default to whole+proved skip while other games keep whole-only skip')
         self.assertIn('enum { DEAD_SRC_BIND, DEAD_SRC_POOL_PROVED, DEAD_SRC_POOL_WHOLE,', self.src)   # bit 4 = whole tables
 
     def test_the_skip_comes_after_following_the_storage(self):
         # an ID whose storage holds a live texture of the same layout is still followed (per-frame render targets)
         follow = self.src.index('registration followed its storage from finalised serial')
-        skip = self.src.index('{ g_dead_skipped[g_dead_src]++; return NULL; }')
-        self.assertLess(follow, skip)
-        guard = self.src[skip - 260:skip]
-        self.assertRegex(guard, r'if \(dead && !rp->view && \(atomic_load_explicit\(&g_dead_dummy')
-        self.assertIn('!wb_has_pending_render(&rp->t)', guard,
-                      'proved-demand skips must still let pending GPU write-back renderings be adopted by wb_pending_render()')
+        block_start = self.src.index('rp->dead_pending = (uint8_t)dead;', follow)
+        block = self.src[block_start:block_start + 700]
+        self.assertRegex(
+            block,
+            r'#ifdef GAME_OOT\s+if \(dead && !rp->view && \(atomic_load_explicit\(&g_dead_dummy, memory_order_relaxed\) >> g_dead_src & 1\) &&\s+!\(g_dead_src == DEAD_SRC_POOL_PROVED && oot_dead_proved_keep\(&rp->t\)\)\) \{ g_dead_skipped\[g_dead_src\]\+\+; return NULL; \}',
+            'OOT skip must exempt only DEAD_SRC_POOL_PROVED via oot_dead_proved_keep(&rp->t)')
+        self.assertRegex(
+            block,
+            r'#else\s+if \(dead && !rp->view && \(atomic_load_explicit\(&g_dead_dummy, memory_order_relaxed\) >> g_dead_src & 1\)\) \{ g_dead_skipped\[g_dead_src\]\+\+; return NULL; \}',
+            'non-OOT games must preserve exact dead_dummy bit semantics without write-back exemption')
+
+    def test_oot_writeback_exemption_covers_pending_and_written_back_tiles(self):
+        helper_start = self.src.index('static int oot_dead_proved_keep(const tex_t *t) {')
+        helper = self.src[helper_start:helper_start + 450]
+        self.assertIn('if (wb_has_pending_render(t)) return 1;', helper)
+        self.assertIn('t->L.size <= WB_SNAP_MAX && tex_mirrored(t)', helper)
+        self.assertIn('nvn_fmt_bpb(t->d.format, &bw, &bh);', helper)
+        self.assertIn('if (bw == 1 && bh == 1) return 1;', helper)
+        has_fn_start = self.src.index('static int wb_has_pending_render(const tex_t *t) {')
+        has_fn = self.src[has_fn_start:has_fn_start + 160]
+        self.assertIn('return wb_pending_render_ex(t, NULL, 0) != nil;', has_fn,
+                      'wb_has_pending_render must reuse wb_pending_render_ex newest-stamp + freshness logic')
 
     def test_the_old_behaviour_is_one_flag_away(self):
         self.assertIn('if (!strcmp(name, "dead_dummy")) { atomic_store(&g_dead_dummy, v);', self.src)

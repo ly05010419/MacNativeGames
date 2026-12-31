@@ -5114,26 +5114,7 @@ void mtl_wb_storage_reused(const uint8_t *mem, uint64_t n) {
    it), unless the CPU wrote the memory since (its bytes are newer: as wb_write_list decides). The record stays, so an
    invalidate still writes the rendering back. Returns a strong reference, or nil: upload from the pool bytes. */
 static uint64_t g_wb_adopted;
-/* Fast check under g_rmu -> g_smu: does a finalised texture still have an un-written-back GPU rendering at its exact
-   memory and layout? Used before dead_dummy skips a proved-demand pool lookup so baked GPU render targets (e.g. OOT
-   260x260 RG8 terrain normal tiles) still reach wb_pending_render() instead of returning NULL. */
-static int wb_has_pending_render(const tex_t *t) {
-    if (!t->mem || !t->L.size || !atomic_load_explicit(&g_wb_on, memory_order_relaxed)) return 0;
-    int found = 0;
-    pthread_mutex_lock(&g_smu);
-    for (uint32_t i = 0; g_wb.n && g_wb.vals && i < g_wb.cap; i++) {
-        wb_ent *e = g_wb.vals[i];
-        if (!e || e->t.mem != t->mem || e->t.L.size != t->L.size || e->t.d.format != t->d.format ||
-            e->t.d.width != t->d.width || e->t.d.height != t->d.height || e->t.d.depth != t->d.depth ||
-            e->t.d.levels != t->d.levels || e->t.d.target != t->d.target || e->t.d.samples != t->d.samples) continue;
-        id o = (__bridge id)e->obj;
-        id<MTLTexture> mt = [o isKindOfClass:[NvPkg class]] ? ((NvPkg *)o)->tex : o;
-        if (mt) { found = 1; break; }
-    }
-    pthread_mutex_unlock(&g_smu);
-    return found;
-}
-static id<MTLTexture> wb_pending_render(const tex_t *t, uint64_t *from_serial) {
+static id<MTLTexture> wb_pending_render_ex(const tex_t *t, uint64_t *from_serial, int log_adopt) {
     if (!t->mem || !t->L.size || !atomic_load(&g_wb_on) || !serial_is_dead(t->serial)) return nil;
     id<MTLTexture> mt = nil; uint64_t stamp = 0, ser = 0; uint8_t *snap = NULL; uint32_t snap_n = 0;
     pthread_mutex_lock(&g_smu);
@@ -5157,15 +5138,26 @@ static id<MTLTexture> wb_pending_render(const tex_t *t, uint64_t *from_serial) {
     int fresh = same && (!nvn_dirty_since(t->mem, t->L.size, stamp) || (snap && !memcmp(snap, t->mem, snap_n)));   // the CPU's bytes are not newer
     free(snap);
     if (!fresh) {
-        if (same) { static _Atomic unsigned skipped; if (atomic_fetch_add(&skipped, 1) < 8) MLOG("[writeback] finalized ser=%llu made again from the pool bytes: the CPU wrote them after the GPU rendering of ser=%llu", (unsigned long long)t->serial, (unsigned long long)ser); }
+        if (same && log_adopt) { static _Atomic unsigned skipped; if (atomic_fetch_add(&skipped, 1) < 8) MLOG("[writeback] finalized ser=%llu made again from the pool bytes: the CPU wrote them after the GPU rendering of ser=%llu", (unsigned long long)t->serial, (unsigned long long)ser); }
         return nil;
     }
-    *from_serial = ser;
-    uint64_t k = ++g_wb_adopted;
-    if (k <= 8 || k % 100 == 0) MLOG("[writeback] finalized ser=%llu %ux%u nvnfmt=%#x lv%u made again: took the GPU rendering of ser=%llu not yet written back, not the pool bytes (%llu so far)",
-                                     (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, t->d.levels, (unsigned long long)ser, (unsigned long long)k);
+    if (from_serial) *from_serial = ser;
+    if (log_adopt) {
+        uint64_t k = ++g_wb_adopted;
+        if (k <= 8 || k % 100 == 0) MLOG("[writeback] finalized ser=%llu %ux%u nvnfmt=%#x lv%u made again: took the GPU rendering of ser=%llu not yet written back, not the pool bytes (%llu so far)",
+                                         (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, t->d.levels, (unsigned long long)ser, (unsigned long long)k);
+    }
     return mt;
 }
+static id<MTLTexture> wb_pending_render(const tex_t *t, uint64_t *from_serial) {
+    return wb_pending_render_ex(t, from_serial, 1);
+}
+#ifdef GAME_OOT
+/* Fast check under g_rmu -> g_smu reusing wb_pending_render_ex's newest-stamp + freshness predicate. */
+static int wb_has_pending_render(const tex_t *t) {
+    return wb_pending_render_ex(t, NULL, 0) != nil;
+}
+#endif
 /* Write-back turned off: renderings noted so far are forgotten (turned on again, an old one must not land in memory the
    game has rewritten in the meantime). */
 static void wb_drop_all(void) {
@@ -10294,6 +10286,23 @@ static void *oot_sample_texture(const tex_t *t) {
 #else
 #define sampled_texture(t) tex_mtl(t)
 #endif
+#ifdef GAME_OOT
+/* OOT baked GPU write-back tiles (e.g. 260x260 RG8 9-level terrain normal maps, 214,528 B <= WB_SNAP_MAX) leave g_wb
+   once mtl_wb_fence_done writes them back to guest pool memory after WB_FENCE_QUIET_FRAMES quiet frames. Keep
+   DEAD_SRC_POOL_PROVED lookups exempt when either a fresh pending GPU render is still in g_wb or the finalised texture
+   lies within the uncompressed CPU-mirrored write-back envelope (size <= WB_SNAP_MAX), so pool-byte fallback remains
+   intact while multi-MB compressed lightmaps (0x4d/0x50) and transient framebuffers (> WB_SNAP_MAX) are skipped. */
+static int oot_dead_proved_keep(const tex_t *t) {
+    if (!t || !t->mem || !t->L.size) return 0;
+    if (wb_has_pending_render(t)) return 1;
+    if (t->L.size <= WB_SNAP_MAX && tex_mirrored(t)) {
+        int bw = 1, bh = 1;
+        nvn_fmt_bpb(t->d.format, &bw, &bh);
+        if (bw == 1 && bh == 1) return 1;
+    }
+    return 0;
+}
+#endif
 static void *tex_by_id_p(int tid) {   // 调用方持 g_rmu | Caller holds g_rmu
     g_up_tid = tid;   // the [uptime] line's ID (DM_NVN_UPTIME)
     { int pn = bound_tex_pool_n(); if (pn && tid >= pn) { if (!g_stat_tex_oob++) MLOG("池外贴图号 %d（绑定的池容量 %d）按空槽处理：读出 0", tid, pn); return NULL; } }
@@ -10341,8 +10350,12 @@ static void *tex_by_id_p(int tid) {   // 调用方持 g_rmu | Caller holds g_rmu
         }
     }
     rp->dead_pending = (uint8_t)dead;
+#ifdef GAME_OOT
     if (dead && !rp->view && (atomic_load_explicit(&g_dead_dummy, memory_order_relaxed) >> g_dead_src & 1) &&
-        (g_dead_src == DEAD_SRC_POOL_WHOLE || !wb_has_pending_render(&rp->t))) { g_dead_skipped[g_dead_src]++; return NULL; }   // flag dead_dummy; whole pool tables by default (6 on OOT; see g_dead_dummy)
+        !(g_dead_src == DEAD_SRC_POOL_PROVED && oot_dead_proved_keep(&rp->t))) { g_dead_skipped[g_dead_src]++; return NULL; }   // flag dead_dummy; whole + proved pool tables by default on OOT (see g_dead_dummy)
+#else
+    if (dead && !rp->view && (atomic_load_explicit(&g_dead_dummy, memory_order_relaxed) >> g_dead_src & 1)) { g_dead_skipped[g_dead_src]++; return NULL; }   // flag dead_dummy; whole pool tables by default (see g_dead_dummy)
+#endif
     /* TOTK: the stored view is compared by pointer (cur, view_parent: no retain, no parentTexture message); a strong local
        was a retain + release each time a guest write or serial step sent a bound texture through here. */
     if (rp->view) {   // 序号表或客体内存有过变动：核基贴图是否被重传换新，换了则视图作废 | The serial table or guest memory has changed: check whether the base texture was re-uploaded and replaced; if so the view is invalidated
