@@ -53,8 +53,8 @@ class WholePoolTables(unittest.TestCase):
         self.assertIn('if (bw == 1 && bh == 1) return 1;', helper)
         has_fn_start = self.src.index('static int wb_has_pending_render(const tex_t *t) {')
         has_fn = self.src[has_fn_start:has_fn_start + 160]
-        self.assertIn('return wb_pending_render_ex(t, NULL, 0) != nil;', has_fn,
-                      'wb_has_pending_render must reuse wb_pending_render_ex newest-stamp + freshness logic')
+        self.assertIn('return wb_pending_render(t, NULL) != nil;', has_fn,
+                      'wb_has_pending_render must reuse wb_pending_render newest-stamp + freshness logic')
 
     def test_the_old_behaviour_is_one_flag_away(self):
         self.assertIn('if (!strcmp(name, "dead_dummy")) { atomic_store(&g_dead_dummy, v);', self.src)

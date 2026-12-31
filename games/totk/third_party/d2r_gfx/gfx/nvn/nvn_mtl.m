@@ -5114,7 +5114,7 @@ void mtl_wb_storage_reused(const uint8_t *mem, uint64_t n) {
    it), unless the CPU wrote the memory since (its bytes are newer: as wb_write_list decides). The record stays, so an
    invalidate still writes the rendering back. Returns a strong reference, or nil: upload from the pool bytes. */
 static uint64_t g_wb_adopted;
-static id<MTLTexture> wb_pending_render_ex(const tex_t *t, uint64_t *from_serial, int log_adopt) {
+static id<MTLTexture> wb_pending_render(const tex_t *t, uint64_t *from_serial) {
     if (!t->mem || !t->L.size || !atomic_load(&g_wb_on) || !serial_is_dead(t->serial)) return nil;
     id<MTLTexture> mt = nil; uint64_t stamp = 0, ser = 0; uint8_t *snap = NULL; uint32_t snap_n = 0;
     pthread_mutex_lock(&g_smu);
@@ -5138,26 +5138,17 @@ static id<MTLTexture> wb_pending_render_ex(const tex_t *t, uint64_t *from_serial
     int fresh = same && (!nvn_dirty_since(t->mem, t->L.size, stamp) || (snap && !memcmp(snap, t->mem, snap_n)));   // the CPU's bytes are not newer
     free(snap);
     if (!fresh) {
-        if (same && log_adopt) { static _Atomic unsigned skipped; if (atomic_fetch_add(&skipped, 1) < 8) MLOG("[writeback] finalized ser=%llu made again from the pool bytes: the CPU wrote them after the GPU rendering of ser=%llu", (unsigned long long)t->serial, (unsigned long long)ser); }
+        if (same && from_serial) { static _Atomic unsigned skipped; if (atomic_fetch_add(&skipped, 1) < 8) MLOG("[writeback] finalized ser=%llu made again from the pool bytes: the CPU wrote them after the GPU rendering of ser=%llu", (unsigned long long)t->serial, (unsigned long long)ser); }
         return nil;
     }
-    if (from_serial) *from_serial = ser;
-    if (log_adopt) {
+    if (from_serial) {
+        *from_serial = ser;
         uint64_t k = ++g_wb_adopted;
         if (k <= 8 || k % 100 == 0) MLOG("[writeback] finalized ser=%llu %ux%u nvnfmt=%#x lv%u made again: took the GPU rendering of ser=%llu not yet written back, not the pool bytes (%llu so far)",
                                          (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, t->d.levels, (unsigned long long)ser, (unsigned long long)k);
     }
     return mt;
 }
-static id<MTLTexture> wb_pending_render(const tex_t *t, uint64_t *from_serial) {
-    return wb_pending_render_ex(t, from_serial, 1);
-}
-#ifdef GAME_OOT
-/* Fast check under g_rmu -> g_smu reusing wb_pending_render_ex's newest-stamp + freshness predicate. */
-static int wb_has_pending_render(const tex_t *t) {
-    return wb_pending_render_ex(t, NULL, 0) != nil;
-}
-#endif
 /* Write-back turned off: renderings noted so far are forgotten (turned on again, an old one must not land in memory the
    game has rewritten in the meantime). */
 static void wb_drop_all(void) {
@@ -10287,6 +10278,10 @@ static void *oot_sample_texture(const tex_t *t) {
 #define sampled_texture(t) tex_mtl(t)
 #endif
 #ifdef GAME_OOT
+/* Fast check under g_rmu -> g_smu reusing wb_pending_render()'s newest-stamp + freshness predicate (NULL = probe only). */
+static int wb_has_pending_render(const tex_t *t) {
+    return wb_pending_render(t, NULL) != nil;
+}
 /* OOT baked GPU write-back tiles (e.g. 260x260 RG8 9-level terrain normal maps, 214,528 B <= WB_SNAP_MAX) leave g_wb
    once mtl_wb_fence_done writes them back to guest pool memory after WB_FENCE_QUIET_FRAMES quiet frames. Keep
    DEAD_SRC_POOL_PROVED lookups exempt when either a fresh pending GPU render is still in g_wb or the finalised texture
