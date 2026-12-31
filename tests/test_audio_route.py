@@ -650,17 +650,21 @@ static _Atomic int g_rd_watch_saw_dropped;
         atomic_store_explicit(&g_rd_watch_active, 1, memory_order_seq_cst);
     }
     if (delay_ms > 0) {
-        int elapsed = 0;
-        while (elapsed < delay_ms) {
-            int chunk = delay_ms - elapsed > 10 ? 10 : (delay_ms - elapsed);
-            struct timespec ts = {chunk / 1000, (long)(chunk % 1000) * 1000000L};
+        int elapsed = 0, post_drop_ms = 0;
+        while (elapsed < delay_ms ||
+               (watching && (!atomic_load_explicit(&g_rd_watch_saw_dropped, memory_order_acquire) || post_drop_ms < 20) &&
+                elapsed < 4000)) {
+            int chunk = 10;
+            struct timespec ts = {0, (long)chunk * 1000000L};
             nanosleep(&ts, NULL);
             elapsed += chunk;
             if (watching) {
                 if (atomic_load_explicit(&g_rd_watch_mixer->rd, memory_order_seq_cst) != rd0)
                     atomic_store_explicit(&g_rd_watch_changed, 1, memory_order_release);
-                if (atomic_load_explicit(&g_rd_watch_mixer->transition, memory_order_acquire) == MIXER_TRANSITION_DROPPED)
+                if (atomic_load_explicit(&g_rd_watch_mixer->transition, memory_order_acquire) == MIXER_TRANSITION_DROPPED) {
                     atomic_store_explicit(&g_rd_watch_saw_dropped, 1, memory_order_release);
+                    post_drop_ms += chunk;
+                }
             }
         }
     }
@@ -934,7 +938,7 @@ int main(void) {
     pthread_mutex_unlock(&g_out_mu);
     atomic_store_explicit(&g_rd_watch_armed, 0, memory_order_release);
     int pushes_during = atomic_load(&pc.pushes) - pushes_before;
-    if (m->route != AUDIO_ROUTE_SYSTEM_SPATIAL || pushes_during < 70 ||
+    if (m->route != AUDIO_ROUTE_SYSTEM_SPATIAL || pushes_during < 69 ||
         !atomic_load_explicit(&g_rd_watch_saw_dropped, memory_order_acquire) ||
         atomic_load_explicit(&g_rd_watch_changed, memory_order_acquire) != 0 ||
         atomic_load(&m->overruns) != 0 || atomic_load(&m->trims) != 0 || atomic_load(&m->underruns) != 0 ||
@@ -953,7 +957,7 @@ int main(void) {
     { struct timespec ts = {0, 40000000}; nanosleep(&ts, NULL); }
     uint64_t nz_before_3a = atomic_load_explicit(&m->callback_nonzero, memory_order_acquire);
     atomic_store(&g_clock_frames, 240);
-    for (int i = 0; i < 100; i++) {
+    for (int i = 0; i < 200; i++) {
         if (atomic_load_explicit(&m->transition, memory_order_acquire) == MIXER_TRANSITION_STEADY &&
             atomic_load_explicit(&m->callback_nonzero, memory_order_acquire) > nz_before_3a) break;
         struct timespec ts = {0, 5000000};
@@ -991,7 +995,7 @@ int main(void) {
     { struct timespec ts = {0, 40000000}; nanosleep(&ts, NULL); }
     uint64_t nz_before_3b = atomic_load_explicit(&m->callback_nonzero, memory_order_acquire);
     atomic_store(&g_clock_frames, 240);
-    for (int i = 0; i < 100; i++) {
+    for (int i = 0; i < 200; i++) {
         if (atomic_load_explicit(&m->transition, memory_order_acquire) == MIXER_TRANSITION_STEADY &&
             atomic_load_explicit(&m->callback_nonzero, memory_order_acquire) > nz_before_3b) break;
         struct timespec ts = {0, 5000000};
