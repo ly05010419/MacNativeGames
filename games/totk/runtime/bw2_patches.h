@@ -46,7 +46,9 @@ enum {   /* the veneer block, in bytes from its start */
     BW2_PHYS_BODY_CONSTR = 516,                           /* bw2_patch_phys_tick: constrained bodies (516..624) */
     BW2_VENEERS = 624,
     BW2_MOUSE = 640, BW2_MOUSE_WORDS = 84,        /* bw2_patch_mouse_camera (640..976) */
-    BW2_VENEERS_ALL = BW2_MOUSE + BW2_MOUSE_WORDS * 4,
+    BW2_FONT_TYPING = 976, BW2_FONT_TYPING_WORDS = 23,   /* bw2_patch_font_size: typewriter speed (976..1068) */
+    BW2_CAPTURE = 1088, BW2_CAPTURE_WORDS = 33,          /* bw2_patch_capture_res: UI capture A+B (1088..1220) */
+    BW2_VENEERS_ALL = BW2_CAPTURE + BW2_CAPTURE_WORDS * 4,
 };
 _Static_assert(BW2_BLEND + BW2_BLEND_WORDS * 4 <= BW2_SOUND && BW2_SOUND + BW2_SOUND_WORDS * 4 <= BW2_ARROW &&
                BW2_ARROW + BW2_ARROW_WORDS * 4 <= BW2_ANGLE && BW2_ANGLE + BW2_ANGLE_WORDS * 4 <= BW2_EMIT &&
@@ -56,8 +58,13 @@ _Static_assert(BW2_BLEND + BW2_BLEND_WORDS * 4 <= BW2_SOUND && BW2_SOUND + BW2_S
                BW2_PHYS_WORLD_MT + BW2_PHYS_WORLD_WORDS * 4 <= BW2_PHYS_BODY_FREE &&
                BW2_PHYS_BODY_FREE + BW2_PHYS_BODY_WORDS * 4 <= BW2_PHYS_BODY_CONSTR &&
                BW2_PHYS_BODY_CONSTR + BW2_PHYS_BODY_WORDS * 4 <= BW2_VENEERS, "bw2 veneers overlap");
-_Static_assert(BW2_MOUSE >= BW2_VENEERS && (BW2_MOUSE & 15) == 0 && BW2_VENEERS_ALL <= 1872,
-               "bw2 mouse camera veneers must follow the others and fit in the 1,872-byte patch-area tail");
+_Static_assert(BW2_MOUSE >= BW2_VENEERS && (BW2_MOUSE & 15) == 0 &&
+               BW2_MOUSE + BW2_MOUSE_WORDS * 4 <= BW2_FONT_TYPING &&
+               (BW2_FONT_TYPING & 15) == 0 &&
+               BW2_FONT_TYPING + BW2_FONT_TYPING_WORDS * 4 <= BW2_CAPTURE &&
+               (BW2_CAPTURE & 15) == 0 &&
+               BW2_VENEERS_ALL <= 1264,
+               "bw2 font/capture veneers must follow mouse camera and stay <= 1264 (Track 5 reserves 1280..1535)");
 #define BW2_COUNT(a) ((unsigned)(sizeof(a) / sizeof *(a)))
 #define BW2_NOP 0xd503201fu
 
@@ -658,6 +665,7 @@ static void bw2_patch_phys_tick(Module *m, uint64_t page, uint64_t block) {
 }
 #include "botw_mouse_camera.h"
 _Static_assert(BW2_MOUSE_WORDS == BW2_MOUSE_CAMERA_VENEER_WORDS, "bw2 mouse camera veneer word count mismatch");
+#include "bw2_font_capture.h"
 
 /* Pre-rendered movies (the memories, the intro; 30 WebM files in Movie/, all 1920x1080 at 30.000 fps): as in 1.9.0
    (game_patches_botw.c:2585), the movie player advances one movie frame per game frame, and MoviePlayer::start
@@ -694,9 +702,11 @@ static void bw2_patches(Module *m) {
     if (page + 0x4000 != m->size) runtime_fail(EDITION_NAME ": data page layout");
     if (BW2_MOVIE_WORD + 8 <= m->size) atomic_store_explicit(&g_bw2_main, m->base, memory_order_release);
     bw2_patch_canvas(m, page);
+    const uint64_t block = edition_veneer_block(m, BW2_VENEERS_ALL);
+    bw2_patch_font_size(m, page, block + BW2_FONT_TYPING);
+    bw2_patch_capture_res(m, block + BW2_CAPTURE);
     bw2_patch_shadow_res(m);
     botw_aspect_install(m);
-    const uint64_t block = edition_veneer_block(m, BW2_VENEERS_ALL);
     bw2_patch_pouch(m, page, block + BW2_POUCH);
     bw2_patch_fov(m, page, block + BW2_FOV);
     bw2_patch_mouse_camera(m, page, block + BW2_MOUSE);
