@@ -1570,9 +1570,10 @@ static vis_list *vis_snapshot(void) {
 }
 // 本次提交里已编码、尚未在 GPU 上执行的缓冲写（拷贝 / uniform 内联更新）的目标区间：编码期在 CPU 侧读这些地址读到的是旧值（uv_proof 读 uniform 时避开）
 // Target ranges of buffer writes (copies / inline uniform updates) already encoded in this submission but not yet executed on the GPU: reading these addresses on the CPU side at encode time yields old values (uv_proof avoids them when reading uniforms)
+@class NvPoolHint;
 typedef struct {
     uint64_t lo,size,gpu,stamp,epoch,hostwrite;const uint32_t *cpu;   // epoch: the table's dirty-range registration (pool_input_epoch)
-    __strong NSMutableData *ids;int n;
+    __strong NSMutableData *ids;__strong NvPoolHint *ids_hint;int n;
 } pool_input;
 static pool_input g_pool_inputs[64];static unsigned g_pool_input_next;
 static uint64_t g_pool_input_hits,g_pool_input_misses;
@@ -4250,7 +4251,8 @@ static inline void *hm_get_ptr(const nvn_hmap *m, const void *k) { return nvn_hm
 static void *serial_ptr(uint64_t k) { pthread_mutex_lock(&g_smu); void *o = nvn_hm_get(&g_by_serial, &k); pthread_mutex_unlock(&g_smu); return o; }
 static __unsafe_unretained id serial_get(uint64_t k) { pthread_mutex_lock(&g_smu); __unsafe_unretained id o = hm_get_id(&g_by_serial, &k); pthread_mutex_unlock(&g_smu); return o; }
 static void serial_put(uint64_t k, id o) { pthread_mutex_lock(&g_smu); id old = hm_get_id(&g_by_serial, &k); if (old) { serial_resource_ref(old,-1); if (stor_unref_locked(old, k)) defer_obj_unref(old); else defer_obj_release(old); } hm_put_id(&g_by_serial, &k, o); serial_resource_ref(o,1); stor_ref_locked(o, k); ser_bump_locked(k); pthread_mutex_unlock(&g_smu); }
-static void serial_del(uint64_t k) { pthread_mutex_lock(&g_smu); id old = hm_get_id(&g_by_serial, &k); if (old) { serial_resource_ref(old,-1); if (stor_unref_locked(old, k)) defer_obj_unref(old); else defer_obj_release(old); } hm_del_id(&g_by_serial, &k); ser_bump_locked(k); pthread_mutex_unlock(&g_smu); BOTW_SERIAL_NOTE(k, "serial_del") }
+static void serial_del_locked(uint64_t k) { id old = hm_get_id(&g_by_serial, &k); if (old) { serial_resource_ref(old,-1); if (stor_unref_locked(old, k)) defer_obj_unref(old); else defer_obj_release(old); } hm_del_id(&g_by_serial, &k); }
+static void serial_del(uint64_t k) { pthread_mutex_lock(&g_smu); serial_del_locked(k); ser_bump_locked(k); pthread_mutex_unlock(&g_smu); BOTW_SERIAL_NOTE(k, "serial_del") }
 static void ser_bump(uint64_t serial) { pthread_mutex_lock(&g_smu); ser_bump_locked(serial); pthread_mutex_unlock(&g_smu); }
 /* Dead serials (TOTK): the game finalizes temporary NVNtexture objects after recording and before the submission runs,
    so a replay may meet a serial that was already finalized. Previously the replay created a Metal texture for it and
@@ -7080,8 +7082,15 @@ uint64_t mtl_pkg_miss(void) { return g_pkg_miss; }
 void mtl_tex_release(tex_t *t) {
     if (!t->serial) return;
     totk_texture_lifetime("host_release", NULL, t);
-    BOTW_SERIAL_NOTE(t->serial, "nvnTextureFinalize") BOTW_TEX_RELEASE_KEEP(t->serial) serial_del(t->serial);
-    pthread_mutex_lock(&g_smu); totk_serial_add(&g_dead_serial, t->serial); ser_bump_locked(t->serial); pthread_mutex_unlock(&g_smu);   // view caches of this serial look again (dead-serial follow)
+    BOTW_SERIAL_NOTE(t->serial, "nvnTextureFinalize")
+    int del = 0;
+    BOTW_TEX_RELEASE_KEEP(t->serial) del = 1;
+    pthread_mutex_lock(&g_smu);
+    if (del) serial_del_locked(t->serial);
+    totk_serial_add(&g_dead_serial, t->serial);
+    ser_bump_locked(t->serial);
+    pthread_mutex_unlock(&g_smu);   // view caches of this serial look again (dead-serial follow)
+    if (del) { BOTW_SERIAL_NOTE(t->serial, "serial_del") }
     treg_drop_serial(t->serial);
     serial_forget_if_unreferenced(t->serial);   // nothing names it any more: no need to remember it
 }
@@ -8510,6 +8519,9 @@ typedef struct { uint32_t src, idx, val; } pool_memo_word;   // an input word an
    word is checked) and the table slot plus mask epoch under which it was last found covered (a repeat skips the check). */
 enum { POOL_HINT_W = 24 };
 typedef struct { int nnz; uint16_t w[POOL_HINT_W]; const void *cover_slot; uint64_t cover_epoch; } pool_need_hint;
+@interface NvPoolHint : NSObject { @public pool_need_hint hint; } @end
+@implementation NvPoolHint @end
+static NvPoolHint *pool_hint_whole_new(void) { NvPoolHint *h = [NvPoolHint new]; h->hint = (pool_need_hint){.nnz = -1}; return h; }
 static inline void pool_hint_add(pool_need_hint *h, uint32_t w) {
     if (h->nnz < 0) return;
     for (int k = 0; k < h->nnz; k++) if (h->w[k] == w) return;
@@ -8556,7 +8568,8 @@ static uint64_t g_pmemo_hit, g_pmemo_none, g_pmemo_uread, g_pmemo_udiff, g_pmemo
        (pool_input: address, size, capture, dirty stamp, pool and host-write generations), so the same captures give the same
        bitmap without evaluating the index programs again. Uniform loads are revalidated and rebound on every hit; submission identity prevents arena-address reuse (eval_index was 15% of the submit thread, 2026-11-07). */
     NvPoolMemo *pool_memo[NVN_REFL_MAXB];
-    pool_need_hint *pool_hint[NVN_REFL_MAXB];   /* per binding aid: the hint of the bitmap pool_demand holds (a memo entry's, or the scratch below), or NULL */
+    NvPoolHint *pool_hint_hold[NVN_REFL_MAXB];   /* retains shared whole-table cover hints while pool_hint points into them */
+    pool_need_hint *pool_hint[NVN_REFL_MAXB];   /* per binding aid: the hint of the bitmap pool_demand holds (a memo entry's, a shared whole-table hint, or the scratch below), or NULL */
     pool_need_hint *pool_hint_scratch;   /* NVN_REFL_MAXB of them, made at the shader's first proof: most shaders read no pool, and
        the array in every NvShader made each object 16 KB (Ocarina of Time 2026-11-16: 24,846 shaders, 407 MB of heap) */
     NSDictionary *pool_reads;
@@ -15150,7 +15163,11 @@ static uint64_t g_descriptor_pool_reasons[5]; // replacement, journal overflow, 
    keeps its per-write validation. OOT_POOL_VALIDATE_ONCE=0 is the A/B control. */
 static int descriptor_pool_once(void) {
     int v=atomic_load_explicit(&g_pool_validate_once,memory_order_relaxed);
+#ifdef GAME_OOT
+    if(v<0){const char *e=getenv("OOT_POOL_VALIDATE_ONCE");v=e?atoi(e)!=0:1;atomic_store(&g_pool_validate_once,v);}
+#else
     if(v<0){const char *e=getenv("OOT_POOL_VALIDATE_ONCE");v=e?atoi(e)!=0:0;atomic_store(&g_pool_validate_once,v);}
+#endif
     return v&&tex_check_once();
 }
 static int descriptor_pool_matches(const oot_pool_snapshot *p,const nvn_rbind *b) {
@@ -15202,11 +15219,13 @@ static uint64_t descriptor_pool_gpu_need_c(const nvn_rbind *binding,const uint64
     int replace=slot==NULL;if(replace)slot=&g_descriptor_pools[g_descriptor_pool_next++%16];
     uint64_t reg=g_reg_gen,ser=g_ser_gen,dirty=nvn_dirty_now(),revision=g_descriptor_revision,memory=atomic_load_explicit(&g_pool_gen,memory_order_acquire);
     uint64_t storage_revision=atomic_load_explicit(&g_storage_revision,memory_order_acquire);
+    int once=descriptor_pool_once();
+    int same=!replace&&slot->reg==reg&&slot->ser==ser&&(once||slot->dirty==dirty)&&slot->sub==g_sub_serial&&slot->revision==revision&&slot->memory==memory;
     size_t words=((size_t)n+63)/64;
     uint64_t *dead_mask=replace?calloc(words,sizeof *dead_mask):slot->dead_mask;
     uint64_t *trans_mask=replace?calloc(words,sizeof *trans_mask):slot->trans_mask;
-    uint64_t *changed=calloc(words,sizeof *changed),*cpu_mask=replace?calloc(words,sizeof *cpu_mask):slot->cpu_mask;
-    if(!changed||!cpu_mask||!dead_mask||!trans_mask)MDIE("descriptor pool validation mask");
+    uint64_t *changed=need?NULL:calloc(words,sizeof *changed),*cpu_mask=replace?calloc(words,sizeof *cpu_mask):slot->cpu_mask;
+    if((!need&&!changed)||!cpu_mask||!dead_mask||!trans_mask)MDIE("descriptor pool validation mask");
     int full=replace||(!need&&slot->partial)||revision-slot->revision>=DESCRIPTOR_CHANGE_N||(!samp&&(ser-slot->ser>=SER_CHG_N||(!pool_incremental()&&slot->memory!=memory)));
     dp_pool_event dp={0};
     if(descriptor_profile_on()){
@@ -15215,16 +15234,17 @@ static uint64_t descriptor_pool_gpu_need_c(const nvn_rbind *binding,const uint64
             .dirty_old=slot->dirty,.dirty_start=dirty,.sub_old=slot->sub,.memory_old=slot->memory,.memory_now=memory,
             .reasons=(replace?1:0)|(!replace&&revision-slot->revision>=DESCRIPTOR_CHANGE_N?2:0)|
                 (!replace&&!samp&&ser-slot->ser>=SER_CHG_N?4:0)|(!replace&&!samp&&slot->memory!=memory?8:0),
-            .cpu_refresh=!samp&&(slot->sub!=g_sub_serial||(!descriptor_pool_once()&&slot->dirty!=dirty))};
+            .cpu_refresh=!samp&&(slot->sub!=g_sub_serial||(!once&&slot->dirty!=dirty))};
     }
     g_descriptor_pool_reasons[0]+=replace;
     g_descriptor_pool_reasons[1]+=!replace&&(revision-slot->revision>=DESCRIPTOR_CHANGE_N||(!samp&&ser-slot->ser>=SER_CHG_N));
     g_descriptor_pool_reasons[2]+=!replace&&!samp&&slot->memory!=memory;
     g_descriptor_pool_reasons[3]+=!replace&&!samp&&slot->sub!=g_sub_serial;
-    g_descriptor_pool_reasons[4]+=!replace&&!samp&&slot->dirty!=dirty;
-    /* With a proved demand set (need) the entries to check are exactly need (memcpy below): the change rings and masks
-       only decide entries outside it, and the masks are not modified here. Skipping them for need (2026-11-08) leaves
-       the table identical; they were 12 % of the replay thread, run for every draw. */
+    g_descriptor_pool_reasons[4]+=!replace&&!samp&&!once&&slot->dirty!=dirty;
+    /* With a proved demand set (need) the entries to check are exactly need (excluding bits already validated under the
+       same generation tuple): the change rings and masks only decide entries outside it, and the masks are not modified
+       here. Skipping them for need (2026-11-08) leaves the table identical; they were 12 % of the replay thread, run for
+       every draw. Reading need directly avoids a per-miss allocation and copy of the bitmap. */
     if(!full&&!need){
         for(uint64_t v=slot->revision+1;v<=revision;v++){
             int change=g_descriptor_changes[v%DESCRIPTOR_CHANGE_N];
@@ -15246,14 +15266,12 @@ static uint64_t descriptor_pool_gpu_need_c(const nvn_rbind *binding,const uint64
         for(size_t w=0;!samp&&w<words;w++){
             if(g_upstream_negative!=3&&(slot->memory!=memory||slot->ser!=ser))changed[w]|=dead_mask[w];
             if(slot->sub!=g_sub_serial)changed[w]|=trans_mask[w];
-            if(slot->sub!=g_sub_serial||(!descriptor_pool_once()&&slot->dirty!=dirty))changed[w]|=cpu_mask[w];
+            if(slot->sub!=g_sub_serial||(!once&&slot->dirty!=dirty))changed[w]|=cpu_mask[w];
         }
     }
     if(full&&!need){for(size_t w=0;w<words;w++)changed[w]=UINT64_MAX;if(n%64)changed[words-1]=(UINT64_C(1)<<(n%64))-1;}
-    // A proved demand set is revalidated at every draw. Unselected entries may
-    // keep old IDs, but cannot be read by this draw. Unknown consumers force a
-    // complete refresh before using the same table. Snapshots stay immutable.
-    if(need)memcpy(changed,need,words*sizeof *changed);
+    int use_hint=need&&h&&h->nnz>=0;
+    for(int k=0;use_hint&&k<h->nnz;k++)if((size_t)h->w[k]>=words)use_hint=0;
     uint64_t dummy;
     if(samp)dummy=dummy_samp_rid();else{ id<MTLTexture> t=dummy_tex(binding->dtt,binding->dpf);dummy=t.gpuResourceID._impl; }
     size_t table_bytes=8+8*(size_t)(n+1);
@@ -15263,7 +15281,11 @@ static uint64_t descriptor_pool_gpu_need_c(const nvn_rbind *binding,const uint64
     uint64_t *ids=buffer?(uint64_t *)((uint8_t *)buffer.contents+8):NULL;
     if(buffer){memset(buffer.contents,0,buffer.length);*(uint32_t *)buffer.contents=(uint32_t)n;for(int i=0;i<=n;i++)ids[i]=dummy;}
     uint64_t checked=0;
-    for(size_t w=0;w<words;w++)for(uint64_t bits=changed[w];bits;bits&=bits-1){
+    size_t niter=use_hint?(size_t)h->nnz:words;
+    for(size_t iter=0;iter<niter;iter++){
+        size_t w=use_hint?(size_t)h->w[iter]:iter;
+        uint64_t bits=need?(same&&slot->valid_mask?(need[w]&~slot->valid_mask[w]):need[w]):changed[w];
+        for(;bits;bits&=bits-1){
         int i=(int)(w*64+__builtin_ctzll(bits)),id_=base+i;uint64_t value=0;checked++;
         uint64_t bit=UINT64_C(1)<<(i%64);cpu_mask[w]&=~bit;dead_mask[w]&=~bit;trans_mask[w]&=~bit;
         if(samp){if(id_>0&&id_<g_nsreg&&g_sreg_ok[id_]&&samp_fast(id_))value=g_srid[id_];}
@@ -15290,6 +15312,7 @@ static uint64_t descriptor_pool_gpu_need_c(const nvn_rbind *binding,const uint64
             ids=(uint64_t *)((uint8_t *)buffer.contents+8);
         }
         if(buffer)ids[i]=value;
+        }
     }
     g_descriptor_pool_scanned+=checked;
     /* Creating an alias/usage view can replace the shared backing of earlier
@@ -15309,15 +15332,14 @@ static uint64_t descriptor_pool_gpu_need_c(const nvn_rbind *binding,const uint64
     descriptor_profile_pool(&dp,full,checked,buffer!=nil,0,atomic_load(&g_ser_gen),g_descriptor_revision,g_sub_serial);
     /* The validated mask: entries checked under the generation tuple stored below. A tuple change (or a new slot) starts
        it over; a complete or incremental pass (no demand set) leaves the whole table current. */
-    { int same=!replace&&slot->reg==reg&&slot->ser==ser&&slot->dirty==dirty&&slot->sub==g_sub_serial&&slot->revision==revision&&slot->memory==memory;
-      if(replace){free(slot->valid_mask);slot->valid_mask=calloc(words,sizeof *slot->valid_mask);if(!slot->valid_mask)MDIE("descriptor pool validated mask");slot->cover_epoch++;}
+    { if(replace){free(slot->valid_mask);slot->valid_mask=calloc(words,sizeof *slot->valid_mask);if(!slot->valid_mask)MDIE("descriptor pool validated mask");slot->cover_epoch++;}
       else if(!same){memset(slot->valid_mask,0,words*sizeof *slot->valid_mask);slot->cover_epoch++;}
-      if(need)for(size_t w=0;w<words;w++)slot->valid_mask[w]|=changed[w];
+      if(need){if(use_hint)for(int k=0;k<h->nnz;k++)slot->valid_mask[h->w[k]]|=need[h->w[k]];else for(size_t w=0;w<words;w++)slot->valid_mask[w]|=need[w];}
       else{for(size_t w=0;w<words;w++)slot->valid_mask[w]=UINT64_MAX;if(n%64)slot->valid_mask[words-1]=(UINT64_C(1)<<(n%64))-1;} }
     free(changed);
-    if(h&&need){h->cover_slot=slot;h->cover_epoch=slot->cover_epoch;}   // the mask now holds this bitmap (changed ⊇ need)
-    slot->reg=reg;slot->ser=ser;slot->dirty=dirty;slot->sub=g_sub_serial;
-    slot->partial=need!=NULL;slot->revision=revision;slot->memory=memory;slot->cpu_mask=cpu_mask;slot->dead_mask=dead_mask;slot->trans_mask=trans_mask;slot->base=base;slot->n=n;slot->kind=binding->kind;slot->tt=binding->dtt;slot->pf=binding->dpf;
+    if(h&&need){h->cover_slot=slot;h->cover_epoch=slot->cover_epoch;}   // the mask now holds this bitmap (valid_mask ⊇ need)
+    slot->reg=reg;slot->ser=ser;if(!same||!once)slot->dirty=dirty;slot->sub=g_sub_serial;
+    slot->partial=need!=NULL&&!(same&&!slot->partial);slot->revision=revision;slot->memory=memory;slot->cpu_mask=cpu_mask;slot->dead_mask=dead_mask;slot->trans_mask=trans_mask;slot->base=base;slot->n=n;slot->kind=binding->kind;slot->tt=binding->dtt;slot->pf=binding->dpf;
     return slot->buffer.gpuAddress;
 }
 static uint64_t descriptor_pool_gpu(const nvn_rbind *b) { return descriptor_pool_gpu_need(b,NULL); }
@@ -15389,7 +15411,7 @@ static pool_input *pool_input_find(const p_bind_buf *u) {
    held, and an ID leaves the set with the last word that names it. A capture keeps the set it was given: a set that
    changes becomes a new object. OOT_POOL_IDS_EXACT=0: the union as before (A/B).
    OOT_POOL_IDS_INCREMENTAL=0: full scan of every capture. */
-typedef struct { uint64_t lo,size,epoch,hostwrite,stamp,used; int n; NSMutableData *ids,*shadow,*counts; } pool_ids_memo;
+typedef struct { uint64_t lo,size,epoch,hostwrite,stamp,used; int n; NSMutableData *ids,*shadow,*counts; NvPoolHint *ids_hint; } pool_ids_memo;
 static pool_ids_memo g_pool_ids_memo[16]; static uint64_t g_pool_ids_use,g_pool_ids_words_inc,g_pool_ids_full;
 static int pool_ids_incremental_on(void){static int on=-1;if(on<0){const char *e=getenv("OOT_POOL_IDS_INCREMENTAL");on=!(e&&!atoi(e));}return on;}
 static void pool_ids_scan(const uint32_t *w,size_t nw,uint64_t *ids,uint32_t n){for(size_t i=0;i<nw;i++){uint32_t id_=w[i]&1048575u;if(id_<n)ids[id_/64]|=UINT64_C(1)<<(id_%64);}g_pool_demand_words+=nw;}
@@ -15410,7 +15432,7 @@ static void pool_input_ids(pool_input *p,const p_bind_buf *u,int n) {
     if(pool_ids_incremental_on())for(int i=0;i<16;i++){pool_ids_memo *e=&g_pool_ids_memo[i];if(e->ids&&e->lo==u->addr&&e->size==u->size&&e->n==n){m=e;break;}if(e->used<victim->used)victim=e;}
     if(m&&m->epoch==p->epoch&&m->hostwrite==p->hostwrite&&m->stamp<=p->stamp&&!exact){
         pool_ids_ctx c={p,m->ids.mutableBytes,(uint32_t)n};
-        if(nvn_dirty_runs_since((const void *)(uintptr_t)u->addr,(size_t)u->size,m->stamp,pool_ids_run,&c)){m->stamp=p->stamp;m->used=++g_pool_ids_use;p->ids=m->ids;p->n=n;return;}
+        if(nvn_dirty_runs_since((const void *)(uintptr_t)u->addr,(size_t)u->size,m->stamp,pool_ids_run,&c)){m->stamp=p->stamp;m->used=++g_pool_ids_use;m->ids_hint=pool_hint_whole_new();p->ids=m->ids;p->ids_hint=m->ids_hint;p->n=n;return;}
     }
     if(m&&m->epoch==p->epoch&&m->hostwrite==p->hostwrite&&m->stamp<=p->stamp&&exact&&m->shadow&&m->counts){
         pool_ids_runs r={.p=p};
@@ -15428,28 +15450,29 @@ static void pool_input_ids(pool_input *p,const p_bind_buf *u,int n) {
                 g_pool_ids_words_inc+=r.b[k]-r.a[k];g_pool_demand_words+=r.b[k]-r.a[k];
             }
             if(changed)m->ids=changed;   // the captures before keep theirs
+            if(changed)m->ids_hint=pool_hint_whole_new();
             if(pool_verify_on()){
                 NSMutableData *full=[NSMutableData dataWithLength:words*8];uint64_t *fb=full.mutableBytes;
                 for(size_t i=0;i<nw;i++){uint32_t id_=p->cpu[i]&1048575u;if(id_<(uint32_t)n)fb[id_/64]|=UINT64_C(1)<<(id_%64);}
                 g_pool_verify_sets++;
                 if(memcmp(fb,m->ids.bytes,words*8)){g_pool_verify_sets_bad++;RED_ONCE(203,"OOT_POOL_VERIFY: the exact ID set differs from a full scan of its capture (table %#llx, %llu bytes, %d IDs)",(unsigned long long)u->addr,(unsigned long long)u->size,n);}
             }
-            m->stamp=p->stamp;m->used=++g_pool_ids_use;p->ids=m->ids;p->n=n;return;
+            m->stamp=p->stamp;m->used=++g_pool_ids_use;p->ids=m->ids;p->ids_hint=m->ids_hint;p->n=n;return;
         }
     }
     NSMutableData *d=[NSMutableData dataWithLength:words*8];g_pool_ids_full++;
     if(!exact||!pool_ids_incremental_on()){
         pool_ids_scan(p->cpu,nw,d.mutableBytes,(uint32_t)n);
-        p->ids=d;p->n=n;
-        if(pool_ids_incremental_on()){if(!m)m=victim;*m=(pool_ids_memo){u->addr,u->size,p->epoch,p->hostwrite,p->stamp,++g_pool_ids_use,n,[d mutableCopy],nil,nil};p->ids=m->ids;}
+        p->ids=d;p->ids_hint=pool_hint_whole_new();p->n=n;
+        if(pool_ids_incremental_on()){if(!m)m=victim;*m=(pool_ids_memo){u->addr,u->size,p->epoch,p->hostwrite,p->stamp,++g_pool_ids_use,n,[d mutableCopy],nil,nil,pool_hint_whole_new()};p->ids=m->ids;p->ids_hint=m->ids_hint;}
         return;
     }
     NSMutableData *shadow=[NSMutableData dataWithBytes:p->cpu length:nw*4],*counts=[NSMutableData dataWithLength:(size_t)n*4];
     uint32_t *count=counts.mutableBytes;uint64_t *bits=d.mutableBytes;
     for(size_t i=0;i<nw;i++){uint32_t id_=p->cpu[i]&1048575u;if(id_<(uint32_t)n&&!count[id_]++)bits[id_/64]|=UINT64_C(1)<<(id_%64);}
     g_pool_demand_words+=nw;
-    if(!m)m=victim;*m=(pool_ids_memo){u->addr,u->size,p->epoch,p->hostwrite,p->stamp,++g_pool_ids_use,n,d,shadow,counts};
-    p->ids=m->ids;p->n=n;
+    if(!m)m=victim;*m=(pool_ids_memo){u->addr,u->size,p->epoch,p->hostwrite,p->stamp,++g_pool_ids_use,n,d,shadow,counts,pool_hint_whole_new()};
+    p->ids=m->ids;p->ids_hint=m->ids_hint;p->n=n;
     {static unsigned reports;if(reports++<8){size_t kept=0;int live=0;for(int i=0;i<16;i++)if(g_pool_ids_memo[i].shadow){live++;kept+=g_pool_ids_memo[i].shadow.length+g_pool_ids_memo[i].counts.length;}
         MLOG("[descriptor-ids] exact ID set for the table at %#llx (%llu bytes, %d IDs); %d sets keep %.1f MB of table words and counts",(unsigned long long)u->addr,(unsigned long long)u->size,n,live,(double)kept/1048576);}}
 }
@@ -15510,7 +15533,7 @@ static pool_input *pool_input_get(const p_bind_buf *u,int n) {
         else{memcpy(cpu,(const void *)(uintptr_t)u->addr,(size_t)u->size);g_pool_cap_full_bytes+=u->size;if(b)g_pool_cap_full++;else g_pool_cap_arena++;}
         pthread_mutex_unlock(&g_mu);
         if(b){b->valid=1;b->lo=u->addr;b->size=u->size;b->stamp=stamp;b->epoch=epoch;b->hostwrite=hostwrite;b->last_use=g_fence+1;}
-        p->lo=u->addr;p->size=u->size;p->gpu=gpu;p->cpu=(const uint32_t *)cpu;p->stamp=stamp;p->epoch=epoch;p->hostwrite=hostwrite;p->ids=nil;p->n=0;g_pool_input_misses++;
+        p->lo=u->addr;p->size=u->size;p->gpu=gpu;p->cpu=(const uint32_t *)cpu;p->stamp=stamp;p->epoch=epoch;p->hostwrite=hostwrite;p->ids=nil;p->ids_hint=nil;p->n=0;g_pool_input_misses++;
     }
     if(n&&(p->n!=n||!p->ids))pool_input_ids(p,u,n);
     return p;
@@ -15629,13 +15652,14 @@ static int pool_uniform_read(void *context,int binding,uint32_t offset,uint32_t 
     return 1;
 }
 typedef struct { int binding; uint32_t offset, value; } pool_memo_uniform;
-typedef struct { __unsafe_unretained NvShader *shader; __unsafe_unretained NSMutableData *reads; int valid; } pool_memo_reader;
+typedef struct { __unsafe_unretained NvShader *shader; pool_memo_uniform buf[64]; int n, want, valid; } pool_memo_reader;
 static int pool_memo_read(void *context,int binding,uint32_t offset,uint32_t *value) {
     pool_memo_reader *r=context;
     int ok=pool_uniform_read((__bridge void *)r->shader,binding,offset,value);
     if(!ok){r->valid=0;return 0;}
-    if(r->reads.length>=64*sizeof(pool_memo_uniform)){r->valid=0;return 1;}
-    pool_memo_uniform u={binding,offset,*value};[r->reads appendBytes:&u length:sizeof u];return 1;
+    if(!r->want)return 1;
+    if(r->n>=64){r->valid=0;return 1;}
+    r->buf[r->n++]=(pool_memo_uniform){binding,offset,*value};return 1;
 }
 static int pool_memo_uniforms_match(NvShader *sh,NSData *data) {
     const pool_memo_uniform *u=data.bytes;
@@ -15663,7 +15687,7 @@ static int pool_memo_lookup(NvShader *sh,NvPoolMemo *m,uint64_t n,const int *src
     uint64_t uhash=pool_memo_hash(cur,nu*sizeof *cur);
     for(unsigned s=(unsigned)(uhash%POOL_MEMO_SLOTS);m->slot[s];s=(s+1)%POOL_MEMO_SLOTS){
         int w=m->slot[s]-1;const pool_memo_ent *e=&m->ent[w];
-        if(e->uhash!=uhash||!e->valid||e->n!=n||e->nid!=nsrc||m->reads[w]!=sh->pool_reads||m->uniforms[w].length!=nu*sizeof *cur||memcmp(m->uniforms[w].bytes,cur,nu*sizeof *cur))continue;
+        if(e->uhash!=uhash||!e->valid||e->n!=n||e->nid!=nsrc||m->reads[w]!=sh->pool_reads||m->uniforms[w].length!=nu*sizeof *cur||(nu&&memcmp(m->uniforms[w].bytes,cur,nu*sizeof *cur)))continue;
         pool_input *in[8];int ok=1;
         for(int t=0;ok&&t<nsrc;t++){
             int i=srcidx[t];in[t]=pool_input_get(&S.ssbo[sh->stage][sh->rf.b[i].reg],0);
@@ -15681,7 +15705,7 @@ static int pool_memo_lookup(NvShader *sh,NvPoolMemo *m,uint64_t n,const int *src
 }
 static void pool_demand_prepare(NvShader *sh) {
     if(atomic_exchange(&g_pool_wait_dump,0))MLOG("[pool-wait-stats] precise=%d prior=%llu current=%llu wait-ms=%.3f capture-new=%llu",pool_wait_precise_on(),(unsigned long long)g_pool_wait_prior,(unsigned long long)g_pool_wait_current,(double)g_pool_wait_ns/1e6,(unsigned long long)g_pool_input_misses);
-    for(uint64_t bits=sh->pool_demand_set;bits;bits&=bits-1){int a=__builtin_ctzll(bits);sh->pool_demand[a]=nil;sh->pool_demand_bytes[a]=NULL;}
+    for(uint64_t bits=sh->pool_demand_set;bits;bits&=bits-1){int a=__builtin_ctzll(bits);sh->pool_demand[a]=nil;sh->pool_hint_hold[a]=nil;sh->pool_demand_bytes[a]=NULL;}
     sh->pool_demand_set=0;sh->pool_capture_mask=0;memset(sh->pool_hint,0,sizeof sh->pool_hint);
     /* reason 3 (any virtual alias anywhere) is gone (2026-12-05): a source in an aliased range falls back alone
        (reason 6 below). Ocarina of Time maps its 686 MB physical pool whole into a virtual pool once its storage is
@@ -15714,30 +15738,43 @@ static void pool_demand_prepare(NvShader *sh) {
         // The memo: a proof made earlier for these uniform values whose input words (or whole inputs) are still the same.
         int memo_ok=pool_memo_on()&&__builtin_popcountll(sources)<=8;
         NvPoolMemo *memo=sh->pool_memo[k];
-        if(memo_ok&&!memo)sh->pool_memo[k]=memo=[NvPoolMemo new];
         uint64_t submission=g_sub_serial;int srcidx[8],nsrc=0;
         for(uint64_t bits=memo_ok?sources:0;bits;bits&=bits-1)srcidx[nsrc++]=__builtin_ctzll(bits);
-        int hitw=memo_ok?pool_memo_lookup(sh,memo,(uint64_t)n,srcidx,nsrc):-1;
+        int hitw=(memo_ok&&memo&&memo->clock)?pool_memo_lookup(sh,memo,(uint64_t)n,srcidx,nsrc):-1;
         if(hitw>=0&&g_sub_serial!=submission){hitw=-1;g_pmemo_split++;}   // a uniform read split the submission: captures may have moved, prove again
         int check=hitw>=0&&pool_memo_check_on();
         if(hitw>=0){
             memo->ent[hitw].use=memo->lru[hitw]=++memo->clock;memo->mru=hitw;
             if(!check){sh->pool_demand[b->aid]=memo->need[hitw];sh->pool_demand_bytes[b->aid]=memo->need[hitw].bytes;sh->pool_demand_set|=UINT64_C(1)<<b->aid;sh->pool_hint[b->aid]=&memo->ent[hitw].hint;g_pool_demand_proved++;g_pool_demand_memo++;continue;}
         }
-        NSMutableData *uniforms=memo_ok?[NSMutableData data]:nil;pool_memo_reader reader={sh,uniforms,1};
-        NSMutableData *data=[NSMutableData dataWithLength:words*8];uint64_t *need=data.mutableBytes;need[0]|=1; // proved constant-zero branch
+        pool_memo_reader reader={.shader=sh,.n=0,.want=memo_ok,.valid=1};
+        NSMutableData *data=nil;uint64_t *need=NULL;
+        NSMutableData *shared_ids=nil;NvPoolHint *shared_hint=nil;
         pool_memo_word wbuf[8*64];int nw=0,nid=0;uint64_t whole=0;struct pool_memo_src ident[8];
-        pool_need_hint hint={.nnz=1,.w={0}};   // word 0: the constant-zero branch bit set above
+        pool_need_hint hint={.nnz=1,.w={0}};   // word 0: the constant-zero branch bit set below
+        int single_src=(sources&(sources-1))==0;
         for(uint64_t bits=sources;bits;bits&=bits-1){
             int i=__builtin_ctzll(bits);const p_bind_buf *u=&S.ssbo[sh->stage][sh->rf.b[i].reg];
             NSArray *programs=sh->pool_reads[@(b->aid)][@(i)];uint32_t indices[64];int count=nvn_pool_index_values(programs,pool_memo_read,&reader,indices,64);
-            for(int k=0;k<count;k++)if(indices[k]>=u->size/4){count=-1;break;}
+            for(int j=0;j<count;j++)if(indices[j]>=u->size/4){count=-1;break;}
             if(count<0){static unsigned reports;if(reports++<4)MLOG("[descriptor-index-whole] shader=%s source=%d programs=%lu bytes=%llu",sh->key,i,(unsigned long)programs.count,u->size);}
             pool_input *input=pool_input_get(u,count>=0?0:n);
             sh->pool_capture_gpu[i]=input->gpu;sh->pool_capture_mask|=UINT64_C(1)<<i;
-            if(count>=0){for(int k=0;k<count;k++){uint32_t v=input->cpu[indices[k]],id_=v&1048575u;if(id_<(uint32_t)n){need[id_/64]|=UINT64_C(1)<<(id_%64);pool_hint_add(&hint,id_/64);}if(nw<(int)(sizeof wbuf/sizeof *wbuf))wbuf[nw++]=(pool_memo_word){(uint32_t)i,indices[k],v};}g_pool_demand_exact++;}
+            if(count<0&&single_src&&!check&&input->ids&&input->ids_hint&&input->ids.length>=words*8&&(((const uint64_t *)input->ids.bytes)[0]&1)){
+                shared_ids=input->ids;shared_hint=input->ids_hint;whole|=UINT64_C(1)<<i;g_pool_demand_whole++;
+                if(nid<8)ident[nid++]=(struct pool_memo_src){input->lo,input->size,input->gpu,input->stamp,input->epoch,input->hostwrite};
+                break;
+            }
+            if(!data){data=[NSMutableData dataWithLength:words*8];need=data.mutableBytes;need[0]|=1;} // proved constant-zero branch
+            if(count>=0){for(int j=0;j<count;j++){uint32_t v=input->cpu[indices[j]],id_=v&1048575u;if(id_<(uint32_t)n){need[id_/64]|=UINT64_C(1)<<(id_%64);pool_hint_add(&hint,id_/64);}if(nw<(int)(sizeof wbuf/sizeof *wbuf))wbuf[nw++]=(pool_memo_word){(uint32_t)i,indices[j],v};}g_pool_demand_exact++;}
             else {const uint64_t *ids=input->ids.bytes;for(size_t w=0;w<words;w++)need[w]|=ids[w];whole|=UINT64_C(1)<<i;hint.nnz=-1;g_pool_demand_whole++;}
             if(nid<8)ident[nid++]=(struct pool_memo_src){input->lo,input->size,input->gpu,input->stamp,input->epoch,input->hostwrite};
+        }
+        if(shared_ids){
+            sh->pool_demand[b->aid]=shared_ids;sh->pool_hint_hold[b->aid]=shared_hint;
+            sh->pool_demand_bytes[b->aid]=(const uint64_t *)shared_ids.bytes;
+            sh->pool_demand_set|=UINT64_C(1)<<b->aid;sh->pool_hint[b->aid]=&shared_hint->hint;g_pool_demand_proved++;
+            continue;
         }
         if(check){   // OOT_POOL_MEMO_CHECK=1: the memo's answer against the proof just made
             if([data isEqualToData:memo->need[hitw]])g_pool_memo_check_ok++;
@@ -15751,9 +15788,12 @@ static void pool_demand_prepare(NvShader *sh) {
         // A whole proof is not kept: its answer depends on the input copy's identity, which changes every frame, so it could
         // only evict useful entries (mm2: 3.4 M identity mismatches, evictions = fills).
         if(!(memo_ok&&reader.valid&&submission==g_sub_serial&&nid==nsrc&&!whole))continue;
+        if(!memo)sh->pool_memo[k]=memo=[NvPoolMemo new];
+        size_t ubytes=(size_t)reader.n*sizeof(pool_memo_uniform);
+        NSData *uniforms=[NSData dataWithBytes:reader.buf length:ubytes];
         int w=0;for(int c=1;c<POOL_MEMO_WAYS;c++)if(memo->lru[c]<memo->lru[w])w=c;   // the first way that is not valid (lru 0), else the least recently used
         pool_memo_ent *e=&memo->ent[w];int evict=e->valid;free(e->words);
-        *e=(pool_memo_ent){.valid=1,.nid=nid,.nwords=nw,.n=(uint64_t)n,.use=++memo->clock,.whole=whole,.uhash=pool_memo_hash(uniforms.bytes,uniforms.length),.words=nw?malloc((size_t)nw*sizeof *wbuf):NULL};
+        *e=(pool_memo_ent){.valid=1,.nid=nid,.nwords=nw,.n=(uint64_t)n,.use=++memo->clock,.whole=whole,.uhash=pool_memo_hash(reader.buf,ubytes),.words=nw?malloc((size_t)nw*sizeof *wbuf):NULL};
         memo->lru[w]=e->use;memo->uh[w]=e->uhash;
         if(nw&&!e->words){e->valid=0;memo->lru[w]=memo->uh[w]=0;pool_memo_index(memo);continue;}
         if(nw)memcpy(e->words,wbuf,(size_t)nw*sizeof *wbuf);memcpy(e->src,ident,(size_t)nid*sizeof ident[0]);
