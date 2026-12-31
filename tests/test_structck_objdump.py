@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 COPIES = [ROOT / 'games/oot/third_party/d2r/structck.py', ROOT / 'games/totk/third_party/d2r/structck.py']
@@ -63,6 +64,30 @@ class StructckObjdump(unittest.TestCase):
                 self.assertNotIn(0x1000 + offset, lines)
             else:
                 self.assertIn(needle, lines[0x1000 + offset])
+
+    def test_the_builds_find_it_when_the_selected_folder_has_none(self):
+        """Reports 2170-2173: xcode-select pointed at a folder without it, and an Xcode that has it was on the Mac."""
+        import sys
+        sys.path.insert(0, str(ROOT))
+        import build_app
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp) / 'llvm-objdump'; tool.write_text(''); tool.chmod(0o755)
+
+            def xcrun(command, env, **kwargs):
+                has = env['DEVELOPER_DIR'] == '/Xcode'
+                return subprocess.CompletedProcess(command, 0 if has else 1, f'{tool}\n' if has else '', '')
+            env = {k: v for k, v in os.environ.items() if k != 'LLVM_OBJDUMP'}
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(build_app.subprocess, 'run', side_effect=xcrun):
+                with mock.patch.object(build_app, 'developer_dirs', return_value=['/selected', '/Xcode']):
+                    self.assertEqual(build_app.with_objdump(['python', 'structck.py']),
+                                     ['/usr/bin/env', f'LLVM_OBJDUMP={tool}', 'python', 'structck.py'])
+                with mock.patch.object(build_app, 'developer_dirs', return_value=['/selected']), \
+                     self.assertRaisesRegex(build_app.BuildError, 'xcode-select --install'):
+                    build_app.with_objdump(['python'])
+        for game in ('oot', 'fefw', 'cp77'):   # the builds that run the check
+            for line in (ROOT / f'games/{game}/build.py').read_text().splitlines():
+                if 'd2r/structck.py\'' in line and 'run(' in line:
+                    self.assertIn('with_objdump(', line)
 
     def test_elf_layout(self):
         elf = functions(COPIES[0], {'code_elf'})['code_elf'](b'\x1f\x20\x03\xd5' * 3)

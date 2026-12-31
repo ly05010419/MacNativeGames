@@ -515,6 +515,10 @@ def compute_pipeline_archive(work, tree, lists, mode='full'):
         tool = subprocess.run([work / 'build/fefw-native', tree / 'rewritten/fefw', 'pipeline-archive', plan, *lists],
                               cwd=tree, env=env, stdout=f, stderr=subprocess.STDOUT)
     reports = [json.loads(line) for line in log.read_text().splitlines() if line.startswith('{"render":')]
+    if not reports and tool.returncode < 0:   # ended by macOS or somebody (games/oot/build.py, report 2202): packaged without
+        print(f"[RED] the pipeline archive tool was ended by signal {-tool.returncode}: the game's first start makes the pipelines "
+              f'instead; see {log}', flush=True)
+        return None
     if not reports:
         raise ValueError(f'pipeline archive exit {tool.returncode} without a completion report; see {log}')
     report = reports[-1]
@@ -1034,7 +1038,7 @@ def build(args, source):
         want = expected['rewritten_sha256'][target.name]
         if not target.exists() or sha(target) != want:
             run([py, 'third_party/d2r/patch_nso.py', exefs / name, rewritten, name], 'rewrite-' + name)
-        run([py, 'third_party/d2r/structck.py', rewritten, name, exefs / name], 'verify-rewrite-' + name)
+        run(build_helpers().with_objdump([py, 'third_party/d2r/structck.py', rewritten, name, exefs / name]), 'verify-rewrite-' + name)
         if sha(target) != want:
             raise ValueError('rewrite differs from verified rules: ' + name)
 

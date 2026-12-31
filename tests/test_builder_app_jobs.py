@@ -112,6 +112,19 @@ class Classify(unittest.TestCase):
         self.assertTrue(p.open_fonts)   # its card holds no fonts: the open ones, no block (user 2026-11-20)
         self.assertFalse(any('system fonts' in b or '系统字体' in b for b in p.blocks))
 
+    def test_breath_of_the_wild_without_its_update_is_said_before_the_build(self):
+        """17 reports in two days (2154 to 2308): the build started and stopped at "pass it with --update"."""
+        base = sp.nsp(self.dir / 'base.nsp', [('01007EF00011E000', 'base', 0)])
+        update = sp.nsp(self.dir / 'u.nsp', [('01007EF00011E800', 'update', 1114112)])
+        card = sp.xci(self.dir / 'card.xci', [('01007EF00011E000', 'base', 0)])
+        with mock.patch.dict(os.environ, {'MNG_LANG': 'en'}):
+            def asked(*files):
+                return [b for b in classify.plan(classify.classify([*files, self.keys()])).blocks if '1.9.0 update' in b]
+            self.assertEqual(len(asked(base)), 1)
+            self.assertNotIn('--update', asked(base)[0])
+            self.assertEqual(asked(base, update), [])
+            self.assertEqual(asked(card), [])   # its build reads what the card holds (identify_botw_card)
+
     def test_plan_refuses_two_games(self):
         a = sp.nsp(self.dir / 'a.nsp', [('0100F2C0115B6000', 'base', 0)])
         b = sp.nsp(self.dir / 'b.nsp', [('01007EF00011E000', 'base', 0)])

@@ -289,7 +289,8 @@ class InstallApp(unittest.TestCase):
             if source == self.new/'Contents' or source.name == 'Contents' and '.replaced-' in source.parent.name:
                 raise OSError('injected persistent I/O failure')
             return rename(source, target)
-        with mock.patch.object(Path, 'rename', fail), self.assertRaisesRegex(build_app.BuildError, 'recover.*before rebuilding'):
+        with mock.patch.object(Path, 'rename', fail), self.assertRaisesRegex(build_app.BuildError,
+                                                                                      'recover.*before rebuilding.*had stopped at: injected'):
             self.install()
         self.assertEqual(identity(self.new/'Contents/Helpers/GameData-v143.bundle'/IMAGE), old_id)
         self.assertTrue(list(self.root.glob('*.fresh')))

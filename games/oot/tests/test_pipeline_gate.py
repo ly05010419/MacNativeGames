@@ -37,7 +37,7 @@ class ShortArchiveTests(unittest.TestCase):
     """compute_pipeline_archive of the three games that have it with a tool that reports what a player's Mac did."""
     ROWS = MissingComputeTests.ROWS
 
-    def archive(self, game, report, indexed):
+    def archive(self, game, report, indexed, killed=False):
         import json, tempfile
         spec = importlib.util.spec_from_file_location(f'{game}_short_archive', GAME.parent / game / 'build.py')
         port = importlib.util.module_from_spec(spec); spec.loader.exec_module(port)
@@ -55,6 +55,8 @@ class ShortArchiveTests(unittest.TestCase):
             title = work / 'pso_title.tsv'; title.write_text('R\tx\n')
 
             def tool(command, stdout, **kwargs):
+                if killed:   # the tool's log ends in the middle, without its report
+                    return mock.Mock(returncode=-9)
                 stdout.write(json.dumps({'render': 0, 'compute': 0, 'mesh': 0, 'kept': 0, 'failed': 0, 'write_failed': 0,
                                          'arch': 'applegpu_g17g', 'libs': str(libraries), **report}) + '\n')
                 return mock.Mock(returncode=1)
@@ -70,7 +72,7 @@ class ShortArchiveTests(unittest.TestCase):
                  mock.patch.object(game_slot, 'GameSlot'), mock.patch.object(port.subprocess, 'run', side_effect=tool), \
                  mock.patch('builtins.print', side_effect=lambda *a, **k: said.append(' '.join(map(str, a)))):
                 target = port.compute_pipeline_archive(work, tree, [title])
-                return json.loads((target / 'compute-manifest.json').read_text()), '\n'.join(said)
+                return target and json.loads((target / 'compute-manifest.json').read_text()), '\n'.join(said)
 
     RENDER = 'd' * 40
 
@@ -86,6 +88,14 @@ class ShortArchiveTests(unittest.TestCase):
             with self.subTest(game=game):
                 _, said = self.archive(game, {'render': 1, 'compute': 2, 'write_failed': 1}, [self.RENDER, *map(index_id, self.ROWS)])
                 self.assertIn('[RED] 1 archive files were not written', said)
+
+    def test_a_tool_that_was_killed_does_not_stop_the_package(self):
+        """Report 2202 (SIGKILL): Tears of the Kingdom was packaged without the archive then, these three were not at all."""
+        for game in ('oot', 'fefw', 'cp77'):
+            with self.subTest(game=game):
+                made, said = self.archive(game, {}, [], killed=True)
+                self.assertIsNone(made)   # package_app: an app without an archive
+                self.assertIn('ended by signal 9', said)
 
     def test_an_archive_with_nothing_in_it_does(self):
         for game in ('oot', 'fefw', 'cp77'):

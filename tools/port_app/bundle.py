@@ -222,7 +222,7 @@ def install_app(stage, output, *, check=False, verify=None, remove=None):
             moves.restore()
         except OSError as stuck:
             raise RuntimeError(f'{output} could not be put back as it was ({stuck}); the files it had are in {replaced}: '
-                               'move them back before packaging again') from error
+                               f'move them back before packaging again. The packaging had stopped at: {error}') from error
         shutil.rmtree(replaced, ignore_errors=True)   # its folders only: every file in it went back
         raise
     if kept[0]:

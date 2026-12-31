@@ -356,12 +356,24 @@ class CheckInstalled(unittest.TestCase):
         os.utime(old, (1, 1))
         (reports / f'{name}-a-half.ips').write_text('{"app_name"')
         with mock.patch('builtins.print'), mock.patch.object(first_start, 'REPORTS', reports), \
+                mock.patch.object(first_start, 'macos_log', return_value=''), \
                 mock.patch.object(first_start, 'REPORT_WAIT_S', 0.3):
             self.assertRegex(first_start.ask_launcher(app), 'ended by SIGKILL, twice$')
             os.utime(reports / f'{name}-a-half.ips', (time.time() + 60,) * 2)
             (reports / f'{name}-new.ips').write_text(body)
             os.utime(reports / f'{name}-new.ips', (time.time() + 60,) * 2)   # written after the check began
             self.assertRegex(first_start.ask_launcher(app), 'SIGKILL, twice, macOS: CODESIGNING, Invalid Page$')
+
+    def test_without_a_report_macos_log_is_asked(self):
+        """Report 2215: SIGKILL twice, and macOS had made no report of it."""
+        lines = ('Timestamp  Ty Process\n2026-12-30 19:25:01 Df syspolicyd: reading Refused\n'
+                 '2026-12-30 19:25:02 Df kernel: AMFI: Refused rejected\n')
+        with mock.patch.object(first_start, 'REPORTS', self.root), mock.patch.object(first_start, 'REPORT_WAIT_S', 0), \
+                mock.patch.object(first_start.subprocess, 'run', return_value=mock.Mock(stdout=lines)) as run:
+            self.assertEqual(first_start.macos_reason('Refused', 0), ', macOS log: 2026-12-30 19:25:02 Df kernel: AMFI: Refused rejected')
+            self.assertEqual(run.call_args.args[0][:2], ['/usr/bin/log', 'show'])
+            run.side_effect = first_start.subprocess.TimeoutExpired('log', 60)
+            self.assertEqual(first_start.macos_reason('Refused', 0), '')
 
     def test_an_app_whose_check_is_ended_twice_stops_the_build(self):
         app = answering(self.root / 'ended.app', 'kill -KILL $$')

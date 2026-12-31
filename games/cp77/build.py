@@ -458,6 +458,10 @@ def compute_pipeline_archive(work, tree, lists, mode='full'):
         tool=subprocess.run([work/'build/cp77-native',tree/'rewritten/cp77','pipeline-archive',plan,*lists],
                        cwd=tree,env=env,stdout=f,stderr=subprocess.STDOUT)   # exit 1 when any row failed: judged from its report below
     reports=[json.loads(line) for line in log.read_text().splitlines() if line.startswith('{"render":')]
+    if not reports and tool.returncode<0:   # macOS or somebody ended the tool (report 2202: SIGKILL): the game is packaged, as Tears
+        # of the Kingdom's is (build_app.py mac_pipelines); what the tool had written stays for the next packaging
+        print(f"[RED] the pipeline archive tool was ended by signal {-tool.returncode}: the game's first start makes the pipelines instead; see {log}",flush=True)
+        return None
     if not reports:raise ValueError(f'pipeline archive exit {tool.returncode} without a completion report; see {log}')
     report=reports[-1]
     check_archive_libraries(report,libraries)
@@ -1071,7 +1075,7 @@ def code_steps(tree,mod,run,py):
         checked=structck_inputs(tree,name,source)
         if structck_passed(tree,name)==checked:print('verify-rewrite-'+name+': these bytes passed it before',flush=True)
         else:
-            run([py,'third_party/d2r/structck.py',rewritten,name,source],'verify-rewrite-'+name)
+            run(build_helpers().with_objdump([py,'third_party/d2r/structck.py',rewritten,name,source]),'verify-rewrite-'+name)
             (rewritten/(name+STRUCTCK_RECORD)).write_text(json.dumps(checked,indent=2,sort_keys=True)+'\n')
         if modded:merged['rewritten_main_sha256']=sha(target);(tree/MOD_REPORT).write_text(json.dumps(merged,indent=2)+'\n')   # the mod's bytes are bound by this hash
         elif sha(target)!=want:raise ValueError('rewrite differs from verified rules: '+name)

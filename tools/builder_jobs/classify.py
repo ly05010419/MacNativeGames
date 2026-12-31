@@ -679,6 +679,12 @@ def _plan(items, work=None, open_fonts=False):
         p.blocks.append(t('Super Mario Odyssey does not accept add-on packages', '超级马力欧 奥德赛不接收附加内容包'))
     if p.game == 'eow' and p.dlc:
         p.blocks.append(t('Echoes of Wisdom does not accept add-on packages', '智慧的再现不接收附加内容包'))
+    # build_app.py main: a base NSP alone has no 1.6.0 or 1.9.0 code, and the build stopped at that a minute later in words
+    # for the command line (17 reports in two days; one player tried six times). A card image brings its own update.
+    if (p.game == 'botw' and not p.update and GAME_SUFFIXES.get(Path(p.base).suffix.lower()) != 'xci'
+            and not base.problem):
+        p.blocks.append(t('Breath of the Wild needs its 1.9.0 update (or 1.6.0): drop the update file (NSP) next to the base game',
+                          '旷野之息需要 1.9.0 更新（或 1.6.0）：请把更新文件（NSP）和本体一起放进来'))
     if p.game == 'acnh' and not p.update:
         p.blocks.append(t('Animal Crossing needs its 3.0.3 update (or 3.0.1 / 1.2.1) next to the base game',
                           '动物森友会需要和本体一起放入 3.0.3 更新（或 3.0.1 / 1.2.1）'))

@@ -1635,6 +1635,30 @@ def metal_compiler():
     return None
 
 
+def llvm_objdump():
+    """The disassembler of the rewrite check (third_party/d2r/structck.py LLVM_OBJDUMP), or None. Xcode and the command line
+    tools both have it. The folder xcode-select points at may not (the site's reports 2170-2173: Ocarina of Time stopped at
+    the check although an Xcode with the Metal compiler was there), so every developer folder of this Mac is asked."""
+    if os.environ.get('LLVM_OBJDUMP'):
+        return os.environ['LLVM_OBJDUMP']
+    for developer in [*developer_dirs(), '/Library/Developer/CommandLineTools']:
+        found = subprocess.run(['xcrun', '--find', 'llvm-objdump'], capture_output=True, text=True,
+                               env=dict(os.environ, DEVELOPER_DIR=developer))
+        tool = found.stdout.strip()
+        if not found.returncode and tool and os.access(tool, os.X_OK):
+            return tool
+    return None
+
+
+def with_objdump(command):
+    """The command of a rewrite check, told which disassembler to use (LLVM_OBJDUMP)."""
+    tool = llvm_objdump()
+    if not tool:
+        raise BuildError('no llvm-objdump was found, which the check of the rewritten code needs: it comes with Xcode and with '
+                         'the command line tools (xcode-select --install)')
+    return ['/usr/bin/env', f'LLVM_OBJDUMP={tool}', *command]
+
+
 # The options of totk_precise_opts() in nvn_mtl.m: the translated shaders need exactly rounded float arithmetic.
 METAL_FLAGS = ['-fmetal-math-mode=safe']
 # Adapted from stan69b/nxnative oot-clean 56b73f21 (seedds, MIT); see THIRD_PARTY_NOTICES.md.
@@ -2252,7 +2276,7 @@ class _AppMoves:
         source.rename(target)
         self.done.append((source, target))
 
-    def restore(self, checkpoint=0):
+    def restore(self, checkpoint=0, cause=None):   # cause: the error that ends the update, said with one of this
         while len(self.done) > checkpoint:
             source, target = self.done[-1]
             try:
@@ -2262,7 +2286,8 @@ class _AppMoves:
             except OSError as error:
                 self.recovery_failed = True
                 raise BuildError(f'App update rollback could not restore {target} to {source}: {error}. '
-                                 'Files have been retained; recover them before rebuilding.') from error
+                                 'Files have been retained; recover them before rebuilding.'
+                                 + (f' The update had stopped at: {cause}' if cause else '')) from error
             self.done.pop()
 
     def __enter__(self):
@@ -2270,7 +2295,7 @@ class _AppMoves:
 
     def __exit__(self, kind, error, traceback):
         if kind is not None and not self.recovery_failed:
-            self.restore()
+            self.restore(cause=error)
         elif kind is None:
             for path in self.discard:
                 try:

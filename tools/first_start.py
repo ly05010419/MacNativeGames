@@ -14,6 +14,8 @@ import subprocess
 import time
 
 REPORTS = Path.home() / 'Library/Logs/DiagnosticReports'
+LOG_WAIT_S = 60   # reading macOS's log of the minutes the check took
+LOG_LINES = 4
 REPORT_WAIT_S = 5   # macOS writes its report a moment after the program ended
 CHECK_ONCE_S = 1800   # macOS reading a new app: 231 s for 35 GB (M6), longer from a slow disk or behind another app's check
 
@@ -41,8 +43,25 @@ def macos_reason(launcher, since):
             if words:
                 return ', macOS: ' + ', '.join(words)
         if time.monotonic() >= until:
-            return ''
+            return macos_log(launcher, since)
         time.sleep(0.25)
+
+
+def macos_log(launcher, since):
+    """What the parts of macOS that end programs wrote about this one: '' when nothing, or when this user may not read the log.
+    Report 2215 said SIGKILL twice and macOS had made no report of it: a refused app, too little memory and a kill command
+    look the same without this."""
+    who = ' OR '.join(f'process == "{p}"' for p in ('syspolicyd', 'amfid', 'XProtectService', 'kernel', 'runningboardd'))
+    start = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(since))
+    try:
+        log = subprocess.run(['/usr/bin/log', 'show', '--style', 'compact', '--start', start, '--predicate',
+                              f'({who}) AND eventMessage CONTAINS "{launcher}"'],
+                             capture_output=True, text=True, errors='replace', timeout=LOG_WAIT_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+    words = ('kill', 'den', 'reject', 'terminat', 'jetsam', 'invalid', 'malware', 'not allowed')
+    lines = [l.strip()[:300] for l in log.stdout.splitlines()[1:] if any(w in l.lower() for w in words)]
+    return ', macOS log: ' + ' | '.join(lines[-LOG_LINES:]) if lines else ''
 
 
 def ask_launcher(app):
