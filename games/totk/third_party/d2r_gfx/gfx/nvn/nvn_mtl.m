@@ -24291,14 +24291,15 @@ static _Atomic uint64_t g_drawable_ns;   // 出图里等 nextDrawable 的累计�
 uint64_t mtl_drawable_ns_take(void) { return atomic_exchange(&g_drawable_ns, 0); }
 // 有窗口时屏幕的最高刷新率（Hz）；无窗口返回 0。Mac 用 CoreGraphics 显示模式（线程安全的 C 接口，出图配置在游戏线程上读）
 // Maximum refresh rate (Hz) of the screen when there is a window; returns 0 without a window. Mac uses CoreGraphics display modes (thread-safe C interface; the present configuration is read on the game thread)
-#if !TARGET_OS_OSX
-int front_display_link_hz(void);   /* runtime/frontend_ios.m */
-#else
+#if TARGET_OS_OSX
 /* runtime/frontend.m: the refresh rate of the display the window is on (after PR #257). This weak default (0: ask for
    the main display) is what builds without the Mac frontend link, such as probes; frontend.m's definition replaces it. */
 __attribute__((weak)) int front_display_hz(void) { return 0; }
 __attribute__((weak)) int front_display_holds_80(void) { return 0; }   // runtime/frontend.m: the window's display can show a picture for 12.5 ms
 int mtl_display_holds_any(void) { return front_display_holds_80() && mtl_display_hz() == 120; }   // ProMotion: a picture lasts any number of 1/240 s from 8.3 ms up
+#else
+int front_display_link_hz(void);   /* runtime/frontend_ios.m */
+int mtl_display_holds_any(void) { return 0; }
 #endif
 /* The leaderboard's picture settings (runtime/board_upload.h): the resolutions and MetalFX upscale as the FPS box shows
    them now (fps_overlay's draw below); 0 for a size not known yet. */

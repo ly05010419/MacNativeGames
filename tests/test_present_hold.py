@@ -94,6 +94,20 @@ class HoldWiring(unittest.TestCase):
         self.assertIn('#ifdef GAME_OOT\nenum { OWN_CLOCK_DEFAULT = 1 };\n#else\nenum { OWN_CLOCK_DEFAULT = 0 };\n#endif', self.hle)
         self.assertIn('front_display_holds_80() && mtl_display_hz() == 120', function_body(self.mtl, 'int mtl_display_holds_any(void) {'))
 
+    def test_non_macos_defines_mtl_display_holds_any(self):
+        """hle_nvn.c calls mtl_display_holds_any() unconditionally, so the !TARGET_OS_OSX (#else) branch must define it."""
+        sig = 'int mtl_display_holds_any(void) {'
+        first = self.mtl.index(sig)
+        if_start = self.mtl.rindex('#if TARGET_OS_OSX', 0, first)
+        self.assertNotIn('#else', self.mtl[if_start:first])
+        self.assertNotIn('#endif', self.mtl[if_start:first])
+        else_pos = self.mtl.index('#else', first)
+        self.assertNotIn('#endif', self.mtl[first:else_pos])
+        endif_pos = self.mtl.index('#endif', else_pos)
+        other_branch = self.mtl[else_pos:endif_pos]
+        self.assertIn(sig, other_branch, 'the !TARGET_OS_OSX (#else) branch must define mtl_display_holds_any()')
+        self.assertIn('return 0;', function_body(other_branch, sig))
+
     def test_switches(self):
         self.assertIn('getenv("DM_PRESENT_HOLD")', self.mtl)
         flags = function_body(self.mtl, 'static int present_hold_flag(const char *name, int v) {')
