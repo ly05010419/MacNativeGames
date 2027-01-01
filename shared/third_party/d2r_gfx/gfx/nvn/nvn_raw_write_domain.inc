@@ -9,20 +9,35 @@ static int raw_write_domain_on(void) {
     if(v<0){const char *s=getenv("OOT_RAW_WRITE_DOMAIN");v=!TARGET_OS_IPHONE&&s&&atoi(s)!=0;atomic_store(&g_raw_write_domain,v);}
     return !TARGET_OS_IPHONE&&v;
 }
+/* Verify arg_id appears exactly once across all shader bindings (including any
+   after NVN_RB_GMEML), so a later binding cannot overwrite slots[aid]. */
+static int raw_write_unique_aid(NvShader *sh,int aid) {
+    int count=0;
+    for(int i=0;i<sh->rf.nb;i++)if(sh->rf.b[i].aid==aid&&++count>1)return 0;
+    return count==1;
+}
 /* Every guard word equals the immutable uniform bytes bound to this dispatch. */
 static int raw_write_guards_match(NvShader *sh,NSArray *guards,int stage,const uint64_t *slots,int resolved) {
     for(NSDictionary *g in guards){
         if(![g isKindOfClass:NSDictionary.class]||![g[@"reg"] isKindOfClass:NSNumber.class]||![g[@"offset"] isKindOfClass:NSNumber.class]||![g[@"word"] isKindOfClass:NSNumber.class])return 0;
         uint64_t reg=[g[@"reg"] unsignedLongLongValue],off=[g[@"offset"] unsignedLongLongValue],word=[g[@"word"] unsignedLongLongValue];
         if(reg>=16||off>65532||off%4||word>UINT32_MAX)return 0;
-        const p_bind_buf *u=&S.ubo[stage][reg];if(u->size<off+4||u->size>65536)return 0;
         int matched=0;NSNumber *arg=g[@"arg_id"];
         if(arg&&(![arg isKindOfClass:NSNumber.class]||arg.unsignedLongLongValue>=NVN_REFL_MAXB))return 0;
         for(int i=0;i<resolved;i++){
             const nvn_rbind *b=&sh->rf.b[i];
-            if(b->reg!=reg||b->aid>=NVN_REFL_MAXB)continue;
-            if(arg){if(b->kind!=NVN_RB_CBUF||b->aid!=arg.unsignedLongLongValue)continue;}
-            else if(b->kind!=NVN_RB_CBUF&&b->kind!=NVN_RB_UBOP)continue;
+            if(b->aid>=NVN_REFL_MAXB)continue;
+            if(arg){
+                if(b->aid!=arg.unsignedLongLongValue)continue;
+                if(b->kind==NVN_RB_DRV0){
+                    if(stage!=5||!g_dispatch_domain_direct||g_dispatch_indirect.buffer||reg!=0||off+4>0xA00||!raw_write_unique_aid(sh,b->aid))continue;
+                    const uint8_t *bytes=bound_uniform_bytes(slots[b->aid],0xA00,nil);
+                    uint32_t actual=0;if(!bytes)return 0;memcpy(&actual,bytes+off,4);if(actual!=word)return 0;matched=1;continue;
+                }
+                if(b->kind!=NVN_RB_CBUF||b->reg!=reg)continue;
+            }
+            else if(b->reg!=reg||(b->kind!=NVN_RB_CBUF&&b->kind!=NVN_RB_UBOP))continue;
+            const p_bind_buf *u=&S.ubo[stage][reg];if(u->size<off+4||u->size>65536)return 0;
             const uint8_t *bytes=bound_uniform_bytes(slots[b->aid],(size_t)u->size,nil);
             uint32_t actual=0;if(!bytes)return 0;memcpy(&actual,bytes+off,4);if(actual!=word)return 0;matched=1;
         }
@@ -85,6 +100,27 @@ static int raw_write_domain_probe(void) {
         alias_slots[0]=live.gpuAddress;alias_slots[1]=gpu;
         if(raw_write_domain_match(sh,typed,5,alias_slots,2))MDIE("write-domain matched another slot's equal word");checked++;
         sh->rf.nb=1;
+        {   // direct-dispatch driver bank c0 (NVN_RB_DRV0) guard gate: arena-frozen 0xA00 bank matched strictly by arg_id
+            __unsafe_unretained id<MTLBuffer> db=nil;uint8_t *dcpu=NULL;uint64_t dgpu=0;arena_alloc_u(0xA00,&db,&dcpu,&dgpu);
+            memset(dcpu,0,0xA00);uint32_t hi=123u;memcpy(dcpu+0x314,&hi,4);
+            NvShader *dsh=[NvShader new];dsh->stage=5;dsh->rf.nb=1;dsh->rf.tg[0]=128;dsh->rf.tg[1]=dsh->rf.tg[2]=1;
+            dsh->rf.b[0]=(nvn_rbind){.kind=NVN_RB_DRV0,.reg=0,.aid=1};
+            uint64_t dslots[NVN_REFL_MAXB]={0,dgpu};
+            NSMutableDictionary *drv=[proof mutableCopy];
+            drv[@"guards"]=@[@{@"reg":@0,@"arg_id":@1,@"offset":@0x314,@"word":@123}];
+            if(!raw_write_domain_match(dsh,drv,5,dslots,1))MDIE("write-domain rejected frozen drv0 bank");
+            uint32_t wrong=124u;memcpy(dcpu+0x314,&wrong,4);
+            if(raw_write_domain_match(dsh,drv,5,dslots,1))MDIE("write-domain accepted changed drv0 word");
+            memcpy(dcpu+0x314,&hi,4);
+            dslots[1]=live.gpuAddress;
+            if(raw_write_domain_match(dsh,drv,5,dslots,1))MDIE("write-domain accepted non-arena drv0 binding");
+            dslots[1]=dgpu;
+            dsh->rf.nb=2;dsh->rf.b[1]=(nvn_rbind){.kind=NVN_RB_CBUF,.reg=0,.aid=1}; // duplicate arg_id after resolved must reject drv0
+            if(raw_write_domain_match(dsh,drv,5,dslots,1))MDIE("write-domain accepted drv0 with duplicate arg_id");
+            dsh->rf.nb=1;
+            drv[@"guards"]=@[@{@"reg":@0,@"offset":@0x314,@"word":@123}]; // missing arg_id must not match drv0
+            if(raw_write_domain_match(dsh,drv,5,dslots,1))MDIE("write-domain matched drv0 without arg_id");
+        }
         uint64_t badslots[NVN_REFL_MAXB]={live.gpuAddress};
         if(raw_write_domain_match(sh,proof,5,badslots,1))MDIE("write-domain accepted live binding");checked++;
         ((uint32_t *)cpu)[0]^=1;
