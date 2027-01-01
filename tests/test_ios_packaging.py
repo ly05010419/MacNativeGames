@@ -452,5 +452,142 @@ class TouchButtonsPress(unittest.TestCase):
         loop = loop[:loop.index('\n    }')]
         self.assertIn('CGContextSetStrokeColorWithColor(c, ink.CGColor)', loop)
 
+class TotkNs2Ios(unittest.TestCase):
+    """Tears of the Kingdom Nintendo Switch 2 Edition (tk2, GAME_TOTK2) iOS/iPadOS support."""
+    def test_build_ipa_and_runtime_wire_tk2_ios(self):
+        build = (TOOLS / 'build_ipa.py').read_text()
+        self.assertIn("'tk2'", build)
+        self.assertIn("'tk2':'GAME_TOTK2'", build.replace(' ', ''))
+        self.assertIn("'tk2':'totk2'", build.replace(' ', ''))
+        self.assertIn("--nro-dir", build)
+        self.assertIn("--nro-manifest", build)
+        self.assertIn("needs_nro=a.version in ('tk2',)", build)
+        self.assertIn("if (rewritten/'nro').is_dir():", build)
+        self.assertEqual(build_ipa.url_scheme('tk2'), 'mng-tk2')
+        tk2_patches = (TOOLS.parents[1] / 'runtime/tk2_patches.h').read_text()
+        self.assertNotIn('#error "Tears of the Kingdom NS2 has no iOS build', tk2_patches)
+        self.assertIn('if (!getenv("TOTK_EXPORT_IOS")) vr_headlook_install(m, &TK2_VR);', tk2_patches)
+        self.assertIn('prompt_cache_hook(m, &TK2_PROMPT_SITES, block + TK2_PROMPT, block + TK2_STEPS);', tk2_patches)
+        physics = tk2_patches[tk2_patches.index('static void patch_physics_steps'):]
+        physics = physics[:physics.index('\nstatic void tk2_patches')]
+        self.assertIn('#if !TARGET_OS_IPHONE', physics)
+        self.assertIn('if (!getenv("TOTK_EXPORT_IOS") && e && !strcmp(e, "0")) return;', physics)
+        tk2_canvas = (TOOLS.parents[1] / 'runtime/tk2_canvas.h').read_text()
+        ro_host = (TOOLS.parents[1] / 'runtime/ro_host.c').read_text()
+        self.assertNotIn('#error "ro_host.c is not built for iOS', ro_host)
+        self.assertIn('ios_nro_embed', ro_host)
+        self.assertIn('mach_vm_remap', ro_host)
+
+    def _make_nro_fixture(self, root, digests):
+        import hashlib
+        rew = root / 'rew'; nro = rew / 'nro'; txt = root / 'txt'; out = root / 'embed.S'
+        nro.mkdir(parents=True, exist_ok=True); txt.mkdir(exist_ok=True)
+        pg = 0x4000
+        main_img = b'\x11' * pg + b'\x22' * pg + b'\x00' * pg + b'\x33' * pg
+        (rew / 'main.patched.bin').write_bytes(main_img)
+        (rew / 'main.fixups.tsv').write_text(
+            f'# TEXT_END\t{pg:#x}\n# DATA_OFF\t{pg:#x}\n# KEY_PAGE_OFF\t{2*pg:#x}\n# PATCH_OFF\t{3*pg:#x}\n')
+        (txt / 'main.x0.bin').write_bytes(b'\x44' * pg)
+        manifest_lines = ['# test nro manifest\n']
+        for idx, digest in enumerate(digests):
+            b0 = bytes([0x50 + idx]) * pg
+            b1 = bytes([0x60 + idx]) * pg
+            b2 = b'\x00' * pg
+            b3 = bytes([0x70 + idx]) * pg
+            nro_img = b0 + b1 + b2 + b3
+            fixups = f'# TEXT_END\t{pg:#x}\n# DATA_OFF\t{pg:#x}\n# KEY_PAGE_OFF\t{2*pg:#x}\n# PATCH_OFF\t{3*pg:#x}\n'.encode()
+            gates = b''
+            (nro / f'{digest}.patched.bin').write_bytes(nro_img)
+            (nro / f'{digest}.fixups.tsv').write_bytes(fixups)
+            (nro / f'{digest}.gates.tsv').write_bytes(gates)
+            for suffix, raw in (('fixups.tsv', fixups), ('gates.tsv', gates), ('patched.bin', nro_img)):
+                manifest_lines.append(f'nro/{digest}.{suffix} {hashlib.sha256(raw).hexdigest()}\n')
+        manifest = root / 'nro.txt'
+        manifest.write_text(''.join(manifest_lines))
+        return rew, nro, txt, out, manifest, pg
+
+    def test_gen_embed_embeds_rewritten_nro_sections(self):
+        import hashlib, subprocess
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            digest = 'a' * 64
+            stale = 'b' * 64
+            rew, nro, txt, out, manifest, pg = self._make_nro_fixture(root, [digest])
+            # Leftover unlisted NRO in nro_dir must NOT be embedded when nro.txt lists only `digest`.
+            (nro / f'{stale}.patched.bin').write_bytes(b'\x99' * (4 * pg))
+            (nro / f'{stale}.fixups.tsv').write_text(
+                f'# TEXT_END\t{pg:#x}\n# DATA_OFF\t{pg:#x}\n# KEY_PAGE_OFF\t{2*pg:#x}\n# PATCH_OFF\t{3*pg:#x}\n')
+            (nro / f'{stale}.gates.tsv').write_text('')
+            flags = subprocess.check_output(
+                [sys.executable, str(TOOLS / 'gen_embed.py'), str(rew), str(out),
+                 '--text-dir', str(txt), '--nro-dir', str(nro), '--nro-manifest', str(manifest), 'main'],
+                text=True).strip()
+            self.assertIn('-Wl,-segprot,__TOTKmainW,rw,rw', flags)
+            self.assertIn('-Wl,-segprot,__TOTKnro0W,rw,rw', flags)
+            self.assertNotIn('__TOTKnro1W', flags)
+            self.assertIn('-Wl,-segprot,__TOTKX,r-x,r-x', flags)
+            asm = out.read_text()
+            for sect in ('__TOTKX,__nro0x0', '__TOTKnro0W,__img', '__TOTKX,__nro0x1'):
+                self.assertIn(f'.section {sect}', asm)
+            self.assertNotIn('__nro1x0', asm)
+            hdr = (root / 'ios_embed.h').read_text()
+            self.assertIn('IosNroEmbed', hdr)
+            self.assertIn(f'"{digest}","nro0"', hdr)
+            self.assertNotIn(stale, hdr)
+            self.assertIn(hashlib.sha256(b'\x50' * pg).hexdigest(), hdr)
+            self.assertIn(hashlib.sha256(b'\x60' * pg + b'\x00' * pg).hexdigest(), hdr)
+            self.assertIn(hashlib.sha256(b'\x70' * pg).hexdigest(), hdr)
+
+    def test_gen_embed_nro_manifest_validation(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            digest = 'c' * 64
+            rew, nro, txt, out, manifest, _ = self._make_nro_fixture(root, [digest])
+            # --nro-dir without --nro-manifest is refused (no wildcard fallback).
+            r = subprocess.run(
+                [sys.executable, str(TOOLS / 'gen_embed.py'), str(rew), str(out),
+                 '--text-dir', str(txt), '--nro-dir', str(nro), 'main'],
+                capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn('--nro-manifest', r.stderr)
+            # Missing listed artifact fails explicitly.
+            (nro / f'{digest}.gates.tsv').unlink()
+            r = subprocess.run(
+                [sys.executable, str(TOOLS / 'gen_embed.py'), str(rew), str(out),
+                 '--text-dir', str(txt), '--nro-dir', str(nro), '--nro-manifest', str(manifest), 'main'],
+                capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn('missing gates.tsv', r.stderr)
+            # Empty or comment-only nro.txt must fail loudly instead of emitting an empty ios_nro_embed table.
+            for empty_text in ('', '# comment only\n\n'):
+                empty_manifest = root / 'empty-nro.txt'
+                empty_manifest.write_text(empty_text)
+                r = subprocess.run(
+                    [sys.executable, str(TOOLS / 'gen_embed.py'), str(rew), str(out),
+                     '--text-dir', str(txt), '--nro-dir', str(nro), '--nro-manifest', str(empty_manifest), 'main'],
+                    capture_output=True, text=True)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn('NRO manifest is empty', r.stderr)
+            # Neither --nro-dir nor --nro-manifest succeeds cleanly with an empty NRO table.
+            r = subprocess.run(
+                [sys.executable, str(TOOLS / 'gen_embed.py'), str(rew), str(out),
+                 '--text-dir', str(txt), 'main'],
+                capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn(digest, (root / 'ios_embed.h').read_text())
+
+    def test_build_app_ios_keeps_dkb_1440p_overlay_and_skips_4k_5k(self):
+        root = TOOLS.parents[3]
+        sys.path.insert(0, str(root))
+        import build_app  # noqa: E402
+        self.assertEqual(build_app.ios_ns2_output_overlays(build_app.NS2_OUTPUT_OVERLAYS['dkb']), ('2560x1440',))
+        self.assertEqual(build_app.ios_ns2_output_overlays(build_app.NS2_OUTPUT_OVERLAYS['tk2']), ())
+        self.assertEqual(build_app.ios_ns2_output_overlays(('2560x1440', '3840x2160', '5120x2880')), ('2560x1440',))
+        src = (root / 'build_app.py').read_text()
+        block = src[src.index("    if device_app:\n        if args.native_5k:"):src.index("    for size in sizes:")]
+        self.assertIn('sizes = ios_ns2_output_overlays(sizes)', block)
+        self.assertNotIn('sizes = ()', block)
+
 if __name__ == '__main__':
     unittest.main()
