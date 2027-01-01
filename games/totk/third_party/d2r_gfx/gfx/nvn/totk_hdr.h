@@ -24,16 +24,19 @@ static inline int totk_hdr_requested(void) {
     return 0;
 #endif
 }
-/* Only the Mac frontend built for TOTK 1.4.3 or BotW 1.9.0 has verified a compose hash and
- * source layout. Shared graphics objects must ask it: they serve other versions too. */
+/* The Mac frontends for TOTK 1.4.3, its Switch 2 Edition, and BotW 1.9.0 expose HDR presentation. Compose-shader twins
+ * still require their own verified key and source layout. Shared graphics objects must ask: they serve other versions too. */
 #if defined(TOTK_HDR_MAC) && !defined(TOTK_HDR_FRONTEND)
 extern int front_hdr_supported(void) __attribute__((weak_import));
 extern int front_hdr_enabled(void) __attribute__((weak_import));
+#ifdef GAME_TOTK2
+extern int front_hdr_native_enabled(void) __attribute__((weak_import));
+#endif
 #endif
 static inline int totk_hdr_available(void) {
 #if defined(TOTK_HDR_MAC)
 #ifdef TOTK_HDR_FRONTEND
-#if defined(TOTK_GAME_V143) || defined(GAME_BOTW190)
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2) || defined(GAME_BOTW190)
     static _Atomic int cached=-1;int v=atomic_load(&cached);
     if(v<0){const char *e=getenv("TOTK_HDR_CONTROL");v=!(e && !strcmp(e,"0"));atomic_store(&cached,v);}return v;
 #else
@@ -49,7 +52,11 @@ static inline int totk_hdr_available(void) {
 #ifndef TOTK_HDR_FRONTEND
 static inline int totk_hdr_active(void) {
 #if defined(TOTK_HDR_MAC)
+#ifdef GAME_TOTK2
+    return totk_hdr_available() && front_hdr_native_enabled && front_hdr_native_enabled();
+#else
     return totk_hdr_available() && front_hdr_enabled && front_hdr_enabled();
+#endif
 #else
     return 0;
 #endif
@@ -62,7 +69,7 @@ enum {
     TOTK_HDR_PEAK, TOTK_HDR_GAME_WHITE, TOTK_HDR_UI_WHITE, TOTK_HDR_EXPOSURE,
     TOTK_HDR_HIGHLIGHTS, TOTK_HDR_SHADOWS, TOTK_HDR_CONTRAST, TOTK_HDR_SATURATION,
     TOTK_HDR_BLOOM, TOTK_HDR_SDR_PIVOT, TOTK_HDR_HUE, TOTK_HDR_PURITY,
-    TOTK_HDR_VANILLA_SATURATION, TOTK_HDR_PARAMETER_COUNT
+    TOTK_HDR_VANILLA_SATURATION, TOTK_HDR_PQ_HIGHLIGHTS, TOTK_HDR_PARAMETER_COUNT
 };
 typedef struct { const char *file; float minimum, maximum, initial; } TotkHDRParameter;
 static const TotkHDRParameter totk_hdr_parameters[TOTK_HDR_PARAMETER_COUNT]={
@@ -70,7 +77,7 @@ static const TotkHDRParameter totk_hdr_parameters[TOTK_HDR_PARAMETER_COUNT]={
     {"hdr-exposure.txt",-3,3,0}, {"hdr-highlights.txt",0.25f,2,1}, {"hdr-shadows.txt",0.25f,2,1},
     {"hdr-contrast.txt",0.5f,1.5f,1}, {"hdr-saturation.txt",0,2,1}, {"hdr-bloom.txt",0,2,1},
     {"hdr-sdr-pivot.txt",0,0.6f,0.18f}, {"hdr-hue.txt",0,1,0.7f}, {"hdr-purity.txt",0,1,0.65f},
-    {"hdr-vanilla-saturation.txt",0,1,1}
+    {"hdr-vanilla-saturation.txt",0,1,1}, {"hdr-pq-highlights.txt",0.5f,4,1}
 };
 typedef struct { float v[16]; } TotkHDRUniform;
 #if defined(TOTK_HDR_MAC) && !defined(TOTK_HDR_FRONTEND)

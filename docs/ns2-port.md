@@ -519,6 +519,17 @@ iPad build.
   tool now stops when a program's skinning option and its bone inputs disagree (`check_skinning`). Same save, an empty
   shader cache, 3 minutes in the village with the pouch and the map: 1 pipeline built in play.
 
+## HDR output (experimental)
+
+The Mac effects setting has three Switch 2 choices. **Off** presents an SDR image; the stable FP16 EDR layer gets a
+linearized SDR copy. **BT.2446** reports SDR through VI and inverse-tone-maps an 8-bit game window into EDR. **Game's HDR**
+reports HDR through VI and decodes a 10-bit PQ window into the EDR layer when the game supplies one; an 8-bit window takes
+the BT.2446 route. The present queue captures both the VI answer and the EDR mode with each frame, so a later setting
+change cannot change how an already queued frame is decoded. **HDR highlight boost** expands only PQ luminance above
+SDR white (1× preserves the game's PQ brightness; higher values brighten its highlights while leaving SDR-range values
+unchanged). **HDR game brightness** still scales the whole decoded PQ picture. This path is experimental and still needs
+a visual run on an EDR display; it does not claim scene-authored HDR for an 8-bit game window.
+
 ## HDR and late image stores
 
 Bananza's final compute upscale can write a scene texture already promoted to an

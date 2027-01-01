@@ -80,15 +80,33 @@ static void front_hdr_parameters_load(void){
 }
 
 float front_hdr_headroom(void){return atomic_load_explicit(&hdrHeadroom,memory_order_relaxed);}
+float front_hdr_potential(void){return atomic_load_explicit(&hdrPotential,memory_order_relaxed);}
+/* Switch 2 has two different EDR routes: BT.2446 keeps VI in SDR, while Game HDR tells the game to emit its native HDR
+   swapchain if it supports one. HDR_CHOICE_AUTO is the BT.2446 route for compatibility with the existing saved choice. */
+int front_hdr_native_enabled(void){
+#ifdef GAME_TOTK2
+ return front_hdr_enabled() && atomic_load_explicit(&hdrChoice,memory_order_relaxed)==HDR_CHOICE_ON;
+#else
+ return front_hdr_enabled();
+#endif
+}
 /* hdrEnabled, the switch every reader takes (totk_hdr_active: the renderer latches it once a frame; frame interpolation
    then makes HDR frames), follows the choice on the window's screen. Main thread, from front_hdr_update: the start,
    the window changing screen or backing, the 0.5 s timer (a screen's HDR turned on or off in System Settings) and the
    settings row. Tests pass a potential. */
 static void front_hdr_auto(double potential,const char *screen){
  static int shown=-1;int choice=atomic_load(&hdrChoice),on=totk_hdr_available()&&hdr_choice_effective(choice,potential);
+#ifdef GAME_TOTK2
+ on=totk_hdr_available()&&choice!=HDR_CHOICE_OFF&&isfinite(potential)&&potential>1.0;
+#endif
  atomic_store(&hdrEnabled,on);
+#ifdef GAME_TOTK2
+ if(choice!=HDR_CHOICE_AUTO){shown=-1;return;}
+ if(on!=shown){shown=on;fprintf(stderr,"[hdr] BT.2446: %s, potential EDR %.2f\n",screen?:"no screen",potential);}
+#else
  if(choice!=HDR_CHOICE_AUTO){shown=-1;return;}
  if(on!=shown){shown=on;fprintf(stderr,"[hdr] auto: %s, potential EDR %.2f: HDR %s\n",screen?:"no screen",potential,on?"on":"off");}
+#endif
 }
 /* The canvas is drawn for the headroom the display has now, and macOS shows it untouched (toneMapMode never): drawn
    for the potential and mapped down by macOS to what the built-in XDR screen had, the highlights were dimmer than the
@@ -106,6 +124,10 @@ static void front_hdr_draw_for(double potential,double current,const char *scree
  float old=atomic_exchange(&hdrHeadroom,h);
  if(fabsf(old-h)>0.05f)fprintf(stderr,"[hdr] display %s: drawn for headroom %.3f (current %.3f, potential %.3f; SDR white = 1)\n",screen?:"no screen",h,current,potential);
 }
+#ifdef GAME_TOTK2
+static void front_hdr_tag(float peak);
+static float front_hdr_tag_for(float drawn);
+#endif
 static void front_hdr_update(void){
  if(!totk_hdr_available())return;
  NSScreen *screen=window.screen?:NSScreen.mainScreen;
@@ -113,6 +135,10 @@ static void front_hdr_update(void){
  /* auto keeps what it had while the window is on no screen (minimized, between screens) */
  if(!window||window.screen||atomic_load(&hdrChoice)!=HDR_CHOICE_AUTO)front_hdr_auto(potential,screen.localizedName.UTF8String);
  front_hdr_draw_for(potential,screen?screen.maximumExtendedDynamicRangeColorComponentValue:1,screen.localizedName.UTF8String);
+#ifdef GAME_TOTK2
+ /* The Switch 2 drawable stays FP16 in all modes, so update its EDR tag when the user changes BT.2446 / native HDR / Off. */
+ front_hdr_tag(front_hdr_tag_for(1));
+#endif
 }
 
 /* Startup and control changes run on the main thread. The presenter applies the
@@ -152,19 +178,44 @@ static float front_hdr_tag_for(float drawn){
 void front_hdr_present_mode(int enabled){
  if(!metalLayer || !totk_hdr_available())return;
  if(!hdrSDRRemembered){hdrSDRColorSpace=metalLayer.colorspace;if(hdrSDRColorSpace)CFRetain(hdrSDRColorSpace);hdrSDRRemembered=1;}
- BOOL on=!!enabled;MTLPixelFormat format=on?MTLPixelFormatRGBA16Float:MTLPixelFormatBGRA8Unorm;
- if(metalLayer.pixelFormat==format)return;
- CGColorSpaceRef cs=on?CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB):NULL;
+ BOOL on=!!enabled;
+#ifdef GAME_TOTK2
+ /* Keep the swapchain format stable; flipping BGRA8/RGBA16F caused a white flash while macOS recreated drawables. */
+ MTLPixelFormat format=MTLPixelFormatRGBA16Float;
+#else
+ MTLPixelFormat format=on?MTLPixelFormatRGBA16Float:MTLPixelFormatBGRA8Unorm;
+#endif
+ static int applied=-1;
+#ifdef GAME_TOTK2
+ if(metalLayer.pixelFormat==format && applied>=0)return;   /* keep one EDR layer; HDR on/off is handled by the game's VI response */
+#else
+ if(metalLayer.pixelFormat==format && applied==on)return;
+#endif
+ BOOL extended=on;
+#ifdef GAME_TOTK2
+ extended=YES;   /* SDR frames are linearized into FP16 too; keep the EDR layer stable across the toggle. */
+#endif
+ CGColorSpaceRef cs=extended?CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB):NULL;
  [CATransaction begin];[CATransaction setDisableActions:YES];   /* the presenter calls this too: committed at once, as front_hdr_tag */
- metalLayer.pixelFormat=format;metalLayer.colorspace=on?cs:hdrSDRColorSpace;
+ metalLayer.pixelFormat=format;metalLayer.colorspace=extended?cs:hdrSDRColorSpace;
  /* macOS 26's layer HDR (the Mac builds need macOS 26): a tagged canvas, in place of wantsExtendedDynamicRangeContent;
     front_hdr_tag sets its tone map mode. */
  if(@available(macOS 26.0,*)){
   metalLayer.preferredDynamicRange=on?CADynamicRangeHigh:CADynamicRangeStandard;
+#ifdef GAME_TOTK2
+  metalLayer.preferredDynamicRange=CADynamicRangeHigh;
+  front_hdr_tag(front_hdr_tag_for(1));
+#else
   if(on)front_hdr_tag(front_hdr_tag_for(1));else{metalLayer.toneMapMode=CAToneMapModeAutomatic;metalLayer.contentsHeadroom=0;}   /* front_hdr_present_headroom keeps the tag each frame */
+#endif
  }
+#ifdef GAME_TOTK2
+ /* nxnative's Mac EDR layer explicitly opts into extended range. Keep that opt-in stable across the in-game toggle. */
+ metalLayer.wantsExtendedDynamicRangeContent=YES;
+#endif
  [CATransaction commit];
  if(cs)CGColorSpaceRelease(cs);
+ applied=on;
  fprintf(stderr,"[hdr] surface %s: format %lu, color space %s\n",on?"on":"off",(unsigned long)format,metalLayer.colorspace?[(NSString *)CFBridgingRelease(CGColorSpaceCopyName(metalLayer.colorspace)) UTF8String]:"default");
 }
 /* The presenter, for each HDR frame: the peak the canvas was drawn for (the headroom, capped by the HDR peak row). */
