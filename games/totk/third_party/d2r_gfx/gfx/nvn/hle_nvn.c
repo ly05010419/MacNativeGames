@@ -196,7 +196,8 @@ static const int g_devinfo[] = {
     [0x00] = 53, [0x01] = 311,  // Breath of the Wild 1.6.0 main+0xe55304 requires major 53, minor >= 311 (botw.md).
 #elif defined(GAME_OOT)
     [0x00] = 231, [0x01] = 40,   // Ocarina of Time (SDK 22): NVN2 231.40; unsupported calls still stop explicitly.
-#elif defined(GAME_SPLR)
+#elif defined(GAME_SPLR) || defined(GAME_WONDER2)
+    // Wonder NS2 (SDK 21.4.1) checks the same: main+0xb4c780 wants major 231, main+0xb4c78c minor >= 39.
     [0x00] = 231, [0x01] = 39,   // Splatoon Raiders (SDK 21.4.4): NVN2 231.39. The game requires minor >= 39 (nxnative
                                  // dm/games/0400380020056000/README.md); 231.39 is the value its own sdk reports.
 #elif defined(GAME_NS2)
@@ -820,7 +821,7 @@ NVN_NOPROTO(nvnCommandBufferSetComputeOverlapMode, void, NVNcommandBuffer *c, in
     if (k < 48) LOG("[nvn] nvnCommandBufferSetComputeOverlapMode %d (call %d, cmdbuf %p): the host runs compute in submission order", mode, k, (void *)c); }
 #endif
 
-#ifdef GAME_SPLR
+#if defined(GAME_SPLR) || defined(GAME_WONDER2)
 // NVNshaderDataExt = {data, control, extension}, 0x18 bytes. NVN 55 (Splatoon Raiders, SDK 21.4.4) uses the third field:
 // the host identifies a stage by its control section and has no use for it, so it is ignored as seedds/nxnative does
 // (dm/gfx/nvn/hle_nvn.c, MIT). Before 2026-12-05 a non-zero extension stopped the program.
@@ -834,7 +835,7 @@ NVN_NOPROTO(nvnProgramSetShadersExt, NVNboolean, NVNprogram *p, int n, const tot
     if (n < 0 || n > 6) { LOG("【红】ProgramSetShadersExt 阶段数 %d", n); return 0; }
     NVNshaderData plain[6];
     for (int i = 0; i < n; i++) {
-#ifdef GAME_SPLR
+#if defined(GAME_SPLR) || defined(GAME_WONDER2)
         if (sd[i].extension) LOG("ProgramSetShadersExt extension field %#llx in stage %d: unused by the host",
                                  (unsigned long long)sd[i].extension, i);
 #else
@@ -4086,7 +4087,26 @@ void nvn_set_framewait(int on) {
     *(volatile uint8_t *)(uintptr_t)(g_game_sys + 0x224) = on ? 1 : 2;
     LOG("[flag] framewait = %d（写 +0x224 = %d）", on, on ? 1 : 2);
 }
-NVN(nvnWindowSetPresentInterval, void, NVNwindow *w, int v) { if (((win_t *)w)->interval != v) LOG("[nvn] 游戏设出图间隔 %d → %d", ((win_t *)w)->interval, v); ((win_t *)w)->interval = v; if (!g_game_sys) find_game_sys(); }
+#ifdef GAME_WONDER2
+/* Wonder NS2 (v327680) picks its own present interval from 1..2 ticks (controller at x20 of main+0x1bc1d0's caller: min at
+   +0, max at +4) and steps the game by it. Here the time it measures is the whole 33 ms frame once it is at 2, so it stays
+   at 30 fps with the GPU mostly idle. Its own maximum becomes 1: the game then knows it runs at 60 and keeps the right speed
+   (forcing 60 pictures on the host side instead ran the game twice too fast). TOTK_UNCAPPED_INTERVAL=0 leaves it alone. */
+static void wonder_cap_interval(uint64_t host_fp, uint64_t lr) {
+    extern void runtime_describe_address(uint64_t a, char *out, size_t n);
+    const char *e = getenv("TOTK_UNCAPPED_INTERVAL"); if (e && !atoi(e)) return;
+    char where[64]; runtime_describe_address(lr, where, sizeof where);
+    if (strcmp(where, "main+0x1bc1f0")) return;
+    const uint64_t *guest = (const uint64_t *)(uintptr_t)*(const uint64_t *)(uintptr_t)host_fp;
+    int32_t *range = (int32_t *)(uintptr_t)guest[2];   /* x20, saved at [x29, #0x10] */
+    if (range && range[0] == 1 && range[1] == 2) { range[1] = 1; LOG("[nvn] Wonder: frame interval limited to 1 tick (60 fps)"); }
+}
+#endif
+NVN(nvnWindowSetPresentInterval, void, NVNwindow *w, int v) { if (((win_t *)w)->interval != v) LOG("[nvn] 游戏设出图间隔 %d → %d", ((win_t *)w)->interval, v); ((win_t *)w)->interval = v; if (!g_game_sys) find_game_sys();
+#ifdef GAME_WONDER2
+    if (v > 1) wonder_cap_interval((uint64_t)(uintptr_t)__builtin_frame_address(0), (uint64_t)(uintptr_t)__builtin_return_address(0));
+#endif
+}
 NVN(nvnWindowSetCrop, void, NVNwindow *w, int x, int y, int ww, int hh) {
     win_t *o = (win_t *)w; int v[4] = {x, y, ww, hh};
     if (memcmp(o->crop, v, sizeof v)) { LOG("[nvn] WindowCrop %d,%d %dx%d", x, y, ww, hh); if (getenv("TOTK_SIZE_CHAIN")) guest_chain("window crop"); }
@@ -4603,6 +4623,9 @@ static int uncapped_cap(int scr) {
 #if defined(GAME_SPLR) && !TARGET_OS_IPHONE
     /* Fixed 60 Hz gameplay. Interpolated frames do not call the task tree. */
     if (v > 60) v = 60;
+#endif
+#ifdef GAME_WONDER2
+    if (v > 60) v = 60;   /* the game steps once per frame: above 60 it runs too fast */
 #endif
     return v < 30 ? 30 : v > UNCAPPED_HZ ? UNCAPPED_HZ : v;
 }

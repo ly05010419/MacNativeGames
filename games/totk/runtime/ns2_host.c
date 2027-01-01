@@ -135,6 +135,15 @@ static Result jcms_state(uint8_t *out, const void *h) { (void)h; if (out) memset
 static Result album_fail(void) { return 0x1u; }
 static void app_error(const void *arg) { (void)arg; fprintf(stderr, "[ns2] err::ShowApplicationError: the error applet is not shown\n"); }
 
+#ifdef GAME_WONDER2
+/* Super Mario Bros. Wonder NS2 copies audio into an output stream on the system's virtual output device (aud devmgr,
+   which this host does not serve). The stream opens and never has room, so the game writes nothing to it. The name and
+   the properties are not read back by the game's caller (main+0x2298630). */
+static void virtual_device_name(char *name) { if (name) name[0] = 0; }
+static Result virtual_device_properties(void *props, const void *name) { (void)props; (void)name; return RES_OK; }
+static Result output_stream_open(void *stream, void *event) { (void)stream; fprintf(stderr, "[ns2] audio output stream on the virtual device: opened, takes no frames\n"); hle_bind_system_event(event, 0); return RES_OK; }   /* never signaled */
+static int output_stream_free_frames(const void *stream) { (void)stream; return 0; }
+#endif
 void *runtime_ns2_override(const char *name) {
     static const struct { const char *name; void *fn; } map[] = {
         {"_ZN2nn2vi21QueryDisplayHdrStatusEPbPNS0_15HdrOutputFormatEPtPKNS0_7DisplayE", vi_hdr_status},
@@ -147,6 +156,16 @@ void *runtime_ns2_override(const char *name) {
         {"_ZN2nn2vi39SetLayerNextHdrToSdrToneMappingMetadataEPNS0_5LayerENS0_14HdrToneMappingE", vi_hdr_metadata1},
         {"_ZN2nn2vi52SetLayerNextHdrExtendedContentLuminanceRangeMetadataEPNS0_5LayerEtt", vi_hdr_metadata2},
         {"_ZN2nn2vi52SetLayerNextHdrStandardContentLuminanceRangeMetadataEPNS0_5LayerEtt", vi_hdr_metadata2},
+#ifdef GAME_WONDER2
+        {"_ZN2nn5audio29GetDefaultVirtualOutputDeviceEPNS0_15AudioDeviceNameE", virtual_device_name},
+        {"_ZN2nn5audio32GetVirtualOutputDevicePropertiesEPNS0_23VirtualDevicePropertiesERKNS0_15AudioDeviceNameE", virtual_device_properties},
+        {"_ZN2nn5audio16OpenOutputStreamEPNS0_16OutputStreamTypeEPNS_2os11SystemEventEPvmRKNS0_15AudioDeviceNameERKNS0_12StreamFormatEii", output_stream_open},
+        {"_ZN2nn5audio16OpenOutputStreamEPNS0_16OutputStreamTypeEPNS_2os11SystemEventEPvmRKNS0_15AudioDeviceNameERKNS0_12StreamFormatEiiNS_4util10BitFlagSetILi32ENS0_16OutputStreamFlagEEE", output_stream_open},
+        {"_ZN2nn5audio17StartOutputStreamEPNS0_16OutputStreamTypeE", ok_result},
+        {"_ZN2nn5audio16StopOutputStreamEPNS0_16OutputStreamTypeE", no_op},
+        {"_ZN2nn5audio17CloseOutputStreamEPNS0_16OutputStreamTypeE", no_op},
+        {"_ZN2nn5audio29GetOutputStreamFreeFrameCountEPKNS0_16OutputStreamTypeE", output_stream_free_frames},
+#endif
         {"_ZN2nn5audio40SetDeviceOutputVolumeAutoTuneModeEnabledEb", audio_set_autotune},
         {"_ZN2nn5audio39IsDeviceOutputVolumeAutoTuneModeEnabledEv", audio_autotune},
         {"_ZN2nn5audio25ListAudioOutputDeviceNameEPNS0_15AudioDeviceNameEi", audio_list_devices},

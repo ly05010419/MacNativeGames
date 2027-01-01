@@ -1391,7 +1391,7 @@ static int valid(int type){if(type<0||type>=SHARED_FONT_COUNT)runtime_fail("inva
 static int load_state(int type){valid(type);return 1;}   /* SharedFontLoadState_Loaded */
 static const void *address(int type){return region+offsets[valid(type)];}
 static size_t size(int type){return (size_t)rows[valid(type)].font_bytes;}
-#ifdef GAME_SPLR
+#if defined(GAME_SPLR) || defined(GAME_WONDER2)
 /* SDK 21's pl, used by Splatoon Raiders (sdk+0x59a2b0, +0x59a670, +0x59a3c0; seedds/nxnative c8521eeb, MIT). The SDK
    opens pl:u for these and aborts when it is absent; answer them from the shared-font region instead. The built-in data
    record is {u8 type, u8 flag, 6 pad, const void *address, u64 size}; the game hands the address to
@@ -1399,10 +1399,20 @@ static size_t size(int type){return (size_t)rows[valid(type)].font_bytes;}
    address is the file start, as nxnative's font_skip does when Decode is imported). */
 typedef struct { uint8_t type, flag, pad[6]; const void *address; uint64_t size; } pl_builtin_font_t;
 static unsigned builtin_font(pl_builtin_font_t *out, int type) {
-    if (type < 0 || type >= SHARED_FONT_COUNT) return 0;
+    if (type < 0 || type >= SHARED_FONT_COUNT) {
+#ifdef GAME_WONDER2
+        fprintf(stderr, "[font] built-in font %d asked: none on the host\n", type);
+#endif
+        return 0;
+    }
     valid(type);
     *out = (pl_builtin_font_t){ .type = (uint8_t)type, .address = region + offsets[type] - 8,
                                 .size = rows[type].font_bytes + 8 };
+#ifdef GAME_WONDER2
+    /* Wonder imports no nn::font decoder and reads the data itself: hand it the TTF past the 8-byte BFTTF header. */
+    out->address = region + offsets[type]; out->size = rows[type].font_bytes;
+    { static unsigned seen; if (!(seen & 1u << type)) { seen |= 1u << type; fprintf(stderr, "[font] built-in font %d asked: TTF, %llu bytes\n", type, (unsigned long long)out->size); } }
+#endif
     return 1;
 }
 static unsigned builtin_font_nx(pl_builtin_font_t *out, int type, unsigned b) { (void)b; return builtin_font(out, type); }
@@ -1447,7 +1457,7 @@ void *runtime_font_override(const char *name){
   {"_ZN2nn2pl22GetSharedFontLoadStateENS0_14SharedFontTypeE",load_state},
   {"_ZN2nn2pl20GetSharedFontAddressENS0_14SharedFontTypeE",address},
   {"_ZN2nn2pl17GetSharedFontSizeENS0_14SharedFontTypeE",size}
-#ifdef GAME_SPLR
+#if defined(GAME_SPLR) || defined(GAME_WONDER2)
   ,{"_ZN2nn2pl18GetBuiltInFontDataEPNS0_17BuiltInFontDataNxENS0_17BuiltInFontTypeNxEb",builtin_font_nx},
   {"_ZN2nn2pl18GetBuiltInFontDataEPNS0_20BuiltInFontDataOunceENS0_20BuiltInFontTypeOunceEb",builtin_font_nx},
   {"_ZN2nn2pl21GetBuiltInFontDataSetEPiPNS0_20BuiltInFontDataOunceEPKNS0_20BuiltInFontTypeOunceEiNS_8settings12LanguageCodeEb",builtin_font_set},

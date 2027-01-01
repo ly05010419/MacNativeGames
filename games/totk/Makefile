@@ -109,6 +109,7 @@ $(eval $(call GAME_DATA,dkb,analysis/dkb-port/phase12-validation.json))
 $(eval $(call GAME_DATA,pkp,analysis/pkp-port/phase12-validation.json))
 $(eval $(call GAME_DATA,tk2,analysis/tk2-port/phase12-validation.json))
 $(eval $(call GAME_DATA,bw2,analysis/bw2-port/phase12-validation.json))
+$(eval $(call GAME_DATA,wonderns2,analysis/wonderns2-port/phase12-validation.json))
 $(eval $(call GAME_DATA,splr,analysis/splr-port/phase12-validation.json))
 
 .PHONY: runtime binary probe-loader boot
@@ -604,6 +605,19 @@ build/game-data/bw2/nro.txt: build/game-data/bw2/runtime-tables.bin
 game-data-bw2: build/game-data/bw2/aoc-config.txt
 build/game-data/bw2/aoc-config.txt: scripts/prepare_romfs_backend.py $(wildcard extracted/bw2/aoc/*/index.json)
 	"$(PY)" scripts/prepare_romfs_backend.py --version bw2 --aoc
+
+# ---- NS2: Super Mario Bros. Wonder v327680 (program 1), as the block below ----
+GFX_OBJECTS_W2 := $(addprefix build/gfx-wonderns2/,$(addsuffix .o,$(GFX_SRC)))
+build/gfx-wonderns2/%.o: % $(GFX_HEADERS) Makefile
+	@mkdir -p "$(dir $@)"
+	xcrun clang $(GAME_DEFINE) $(NATIVE_OPT) -g -Wall -Wextra $(GFX_FLAGS) -DGAME_WONDER2=1 -DGAME_NS2=1 -c "$<" -o "$@"
+.PHONY: runtime-wonderns2 binary-wonderns2
+build/totk-native-wonderns2: export MACOSX_DEPLOYMENT_TARGET := 26.0
+build/totk-native-wonderns2: $(wildcard runtime/*.[ch] runtime/*.m runtime/*.S) $(GFX_OBJECTS_W2) Makefile runtime/game_info.plist app/launcher.m runtime/cloud_save.m
+	xcrun clang $(GAME_DEFINE) -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include -DGAME_WONDER2=1 -DGAME_NS2=1 -Ibuild -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include $(RUNTIME_SRC) runtime/game_patches_ns2.c runtime/ns2_host.c runtime/ns2_codec.c runtime/ns2_audio_out.c runtime/ns2_opus_ms.c runtime/offline_host.c app/launcher.m $(GFX_OBJECTS_W2) $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation -framework AudioToolbox -framework GameController -framework CoreHaptics -framework CoreAudio -framework IOKit -framework IOSurface -o "$@"
+runtime-wonderns2 binary-wonderns2: SHADER_LIST ?= ../splr/assets/shader_list.tsv
+binary-wonderns2: build/totk-native-wonderns2 build/pso_manifest.tsv build/pso_title.tsv
+runtime-wonderns2: binary-wonderns2 game-data-wonderns2
 
 # ---- Switch 2: Splatoon Raiders v65536 (docs/ns2-port.md) ----
 # As Bananza's targets above, with GAME_SPLR (graphics objects in build/gfx-splr). Its modules are main, subsdk0 (movie) and sdk.

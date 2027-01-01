@@ -680,6 +680,9 @@ uintptr_t runtime_frame_controller_return_pc(void) {
  return (uintptr_t)modules[0].base + GAME_ADDR(0x8f6cbc);
 #endif
 }
+#ifdef GAME_WONDER2
+uint8_t *runtime_main_module(size_t *size) { *size = modules[0].size; return (uint8_t *)modules[0].base; }   /* wonder_trainer.c */
+#endif
 uint64_t runtime_image_bytes(void) { uint64_t total=0;for(unsigned i=0;i<NM;i++)total+=modules[i].key_off;return page_up(total); }
 static void loader_ready(void) { fprintf(stderr,"[totk] rtld callback: modules linked\n"); }
 static void module_inits(void) {

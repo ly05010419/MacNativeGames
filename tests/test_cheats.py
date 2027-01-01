@@ -95,7 +95,7 @@ class TheTwoZeldaGames(unittest.TestCase):
     def test_built_into_the_zelda_binaries_only(self):
         lines = [l for l in game_text(MAKEFILE).splitlines() if l.startswith('\txcrun clang') and '$(RUNTIME_SRC)' in l]
         with_cheats = [l for l in lines if 'runtime/cheats.c runtime/cheat_vm.c' in l]
-        self.assertEqual(len(lines), 10)                               # every program of games/totk/Makefile
+        self.assertEqual(len(lines), 11)                               # every program of games/totk/Makefile
         self.assertRegex(game_text(MAKEFILE), r'(?m)^SOME_PROGRAMS := .*\bcheats\.c cheat_vm\.c\b')   # not in $(RUNTIME_SRC): only where named
         self.assertEqual(len(with_cheats), 7)                          # 1.0.0 / 1.2.1 / 1.4.3, BotW 1.6.0 / 1.9.0, TotK NS2, BotW NS2
         self.assertEqual(sum('GAME_BOTW=1' in l for l in with_cheats), 2)

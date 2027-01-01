@@ -259,6 +259,16 @@ static void touch_state1(uint8_t *out) { static _Atomic int64_t sample; memset(o
    host does not map). The count is 0: nothing to report. */
 static int touch_states16(uint8_t *out, int n) { (void)out; (void)n; return 0; }
 #endif
+#ifdef GAME_WONDER2
+/* Super Mario Bros. Wonder NS2: the controller assignment calls its player menu makes. The host's pads are whole, merged
+   controllers with fixed player numbers, so nothing changes; the SDK's own would open the hid service this host does not
+   serve. */
+static void lr_assignment(void) {}
+static void single_mode_default(const uint32_t *id) { (void)id; }
+static void swap_assignment(const uint32_t *a, const uint32_t *b) { (void)a; (void)b; }
+static int joy_assignment_dual(const uint32_t *id) { (void)id; return 0; }
+static int vibration_permitted(void) { return 1; }
+#endif
 void *runtime_input_override(const char *name){
  void *feedback=runtime_hid_feedback_override(name);if(feedback)return feedback;
  static const struct{const char *name;void *fn;} entries[]={
@@ -290,6 +300,11 @@ void *runtime_input_override(const char *name){
  {"_ZN2nn3hid29SetNpadHandheldActivationModeENS0_26NpadHandheldActivationModeE",handheld_activation},
  {"_ZN2nn3hid21InitializeTouchScreenEv",touch_init},{"_ZN2nn3hid19GetTouchScreenStateILm1EEEvPNS0_16TouchScreenStateIXT_EEE",touch_state1},
  {"_ZN2nn3hid20GetTouchScreenStatesILm16EEEiPNS0_16TouchScreenStateIXT_EEEi",touch_states16}
+#endif
+#ifdef GAME_WONDER2
+ ,{"_ZN2nn3hid21StartLrAssignmentModeEv",lr_assignment},{"_ZN2nn3hid20StopLrAssignmentModeEv",lr_assignment},
+ {"_ZN2nn3hid30SetNpadJoyAssignmentModeSingleERKj",single_mode_default},{"_ZN2nn3hid18SwapNpadAssignmentERKjS2_",swap_assignment},
+ {"_ZN2nn3hid20GetNpadJoyAssignmentERKj",joy_assignment_dual},{"_ZN2nn3hid20IsVibrationPermittedEv",vibration_permitted}
 #endif
  };
  for(unsigned i=0;i<sizeof(entries)/sizeof(*entries);i++)if(!strcmp(name,entries[i].name))return entries[i].fn;return NULL;

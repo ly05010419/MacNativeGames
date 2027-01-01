@@ -149,6 +149,22 @@
 #define GAME_ADDR_0xe995c4 0xffffffffu
 #define GAME_ADDR_0x2aa4fa0 0xffffffffu
 #define GAME_ADDR_0x453f648 0xffffffffu
+#elif defined(GAME_WONDER2)
+/* Super Mario Bros. Wonder, NS2 Edition: program 040015100B514001 (update v327680, SDK 21.4.1, NVN2; modules main,
+   subsdk0, sdk). A GAME_NS2 game on this host, docs/ns2-port.md, with no game-code patches yet. */
+#ifndef GAME_NS2
+#define GAME_NS2 1
+#endif
+#define GAME_TITLE_ID 0x040015100b514001ULL
+#define TOTK_GAME_VERSION "v327680"
+#define GAME_NAME "Super Mario Bros. Wonder (NS2 Edition)"
+#define GAME_FOLDER "WonderNS2"
+#define GAME_LOG "wonder-ns2"
+#define GAME_INBOX_ID "wonderns2"
+#define TOTK_GAME_DIR "wonderns2"
+#define GAME_ADDR_0xe995c4 0xffffffffu
+#define GAME_ADDR_0x2aa4fa0 0xffffffffu
+#define GAME_ADDR_0x453f648 0xffffffffu
 #elif defined(TOTK_GAME_V143)
 #define TOTK_GAME_VERSION "1.4.3"
 #define TOTK_GAME_DIR "v143"

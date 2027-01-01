@@ -327,6 +327,14 @@ static unsigned char language_is(const int *language, const char *code) {
     return !strncmp(codes[*language], code, 8);
 }
 
+#ifdef GAME_WONDER2
+/* Super Mario Bros. Wonder NS2's other network calls: the internal library start (the SDK's own opens bsd:s, which the
+   host refuses, and aborts), the address helpers and two local wireless settings. Offline, as the rest. */
+static int socket_addr_pton(int family, const char *src, void *dst) { return family == 2 ? inet_pton(AF_INET, src, dst) : 0; }
+static uint32_t socket_ntohl(uint32_t v) { return ntohl(v); }
+static const char *socket_gai_error(int code) { (void)code; return "no network"; }
+static void socket_allocator(void *resource) { (void)resource; }
+#endif
 void *runtime_offline_override(const char *name) {
     static const struct { const char *name; void *fn; } map[] = {
         {"_ZN2nn2oe31EnterExitRequestHandlingSectionEv", enter_exit_section},
@@ -408,6 +416,13 @@ void *runtime_offline_override(const char *name) {
         {"_ZN2nn7friends13GetFriendListEPiPNS0_6FriendERKNS_7account3UidEiiRKNS0_12FriendFilterE", friends_list},
         {"_ZN2nn7friends29GetPlayHistoryRegistrationKeyEPNS0_26PlayHistoryRegistrationKeyERKNS_7account3UidEb", friends_unavailable},
         {"_ZN2nn7friends14AddPlayHistoryERKNS_7account3UidERKNS0_26PlayHistoryRegistrationKeyERKNS0_15InAppScreenNameESA_", friends_add_history},
+#ifdef GAME_WONDER2
+        {"_ZN2nn6socket8internal10InitializeEi", socket_initialize}, {"_ZN2nn6socket8InetPtonEiPKcPv", socket_addr_pton},
+        {"_ZN2nn6socket9InetNtohlEj", socket_ntohl}, {"_ZN2nn6socket11GAIStrErrorENS0_7AiErrnoE", socket_gai_error},
+        {"_ZN2nn6socket12SetAllocatorEPNS_14MemoryResourceE", socket_allocator},
+        {"_ZN2nn3ldn11SetProtocolENS0_8ProtocolE", ldn_unavailable},
+        {"_ZN2nn3ldn20AddAcceptFilterEntryENS0_10MacAddressE", ldn_unavailable},
+#endif
         {"_ZN2nn3ldn10InitializeEv", ldn_unavailable}, {"_ZN2nn3ldn8FinalizeEv", ldn_finalize},
         {"_ZN2nn3ldn8GetStateEv", ldn_state},
         {"_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE", ldn_attach_event},
