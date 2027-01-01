@@ -5,6 +5,10 @@ game's access list (main.npdm) has the first two: 12 games read on 2026-12-23, e
 the game at the first name (website crash report 1363: Animal Crossing 3.0.3, turning its network on). Any other name nobody
 answers still ends the game with the name in its log.
 
+The libraries ask in one of two ways, CMIF and TIPC; a TIPC client reads the session and the result at fixed places of the
+answer, so a refusal keeps the session's place, with no session in it. The refusal of 2026-12-23 was tested in CMIF's words
+only: Animal Crossing 3.0.3 asks in TIPC's, took it for "given, session 0" and ended as it closed that (reports 2406, 2407).
+
 Each game's real ipc.c is built with that game's switches and asked in the library's own words.
 macOS on Apple silicon with clang; skipped elsewhere."""
 from concurrent.futures import ThreadPoolExecutor
@@ -58,7 +62,8 @@ class NamesAConsoleRefuses(unittest.TestCase):
         with ThreadPoolExecutor(8) as pool:
             for name, sockets, unknown in pool.map(asked, every):
                 with self.subTest(game=name):
-                    self.assertEqual(sockets.splitlines(), [f'bsd:s {REFUSED}', f'bsd:a {REFUSED}', 'bsd:u 0 given'])
+                    self.assertEqual(sockets.splitlines(), [f'bsd:s {REFUSED}', f'bsd:s tipc {REFUSED}', f'bsd:a {REFUSED}', f'bsd:a tipc {REFUSED}',
+                                                            'bsd:u 0 given', 'bsd:u tipc 0 given'])
                     self.assertIn('the game ends: IPC service not implemented', unknown)
                     self.assertIn('"zzz:u" not implemented', unknown)
 

@@ -30,6 +30,16 @@ static uint32_t ask(uint32_t manager, const char *name, uint32_t *session) {
     *session = moved ? message[3] : 0;
     return out[2];
 }
+/* The same in the words of Animal Crossing 3.0.3's library (sdk 0x159070, TIPC): it reads the answer at fixed places, the
+   session in word 3 and the result in word 4, whatever the answer's header says. */
+static uint32_t ask_tipc(uint32_t manager, const char *name, uint32_t *session) {
+    memset(message, 0, sizeof message);
+    message[0] = 0x11; message[1] = 2; memcpy(message + 2, name, strlen(name));
+    uint64_t r[31] = {manager};
+    if (!runtime_ipc_svc(0x21, r) || r[0]) runtime_fail("the request was not taken");
+    *session = message[3];
+    return message[4];
+}
 int main(int argc, char **argv) {
     pthread_key_create(&runtime_keys[2], NULL); pthread_setspecific(runtime_keys[2], message);
     runtime_ipc_register("bsd:u", answered, NULL, NULL);
@@ -38,6 +48,8 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         uint32_t session, result = ask((uint32_t)r[1], argv[i], &session);
         printf("%s %#x %s\n", argv[i], result, session ? "given" : "none"); fflush(stdout);
+        result = ask_tipc((uint32_t)r[1], argv[i], &session);
+        printf("%s tipc %#x %s\n", argv[i], result, session ? "given" : "none"); fflush(stdout);
     }
     return 0;
 }
