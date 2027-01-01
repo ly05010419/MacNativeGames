@@ -4183,7 +4183,7 @@ enum { OWN_CLOCK_DEFAULT = 1 };
 #else
 enum { OWN_CLOCK_DEFAULT = 0 };
 #endif
-int mtl_display_holds_any(void);   // nvn_mtl.m
+int mtl_display_holds_any(void); void mtl_direct_cap(void); uint64_t mtl_direct_beat_back(void);   // nvn_mtl.m
 static _Atomic int g_own_clock = -1;
 static int own_clock_on(void) {
     int v = atomic_load(&g_own_clock);
@@ -4238,7 +4238,7 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
         int link_paced = mtl_link_active() && !uncapped_now() && !mfx_own_clock();
         mtl_link_paced_ticks(link_paced ? present_ticks(o) : 0);   // the display link holds this frame's picture for its whole-refresh period when it spans two or more (#2389, nvn_mtl.m)
         if (link_paced) { if (mtl_link_wait_tick(period ? 2 * period : 33333333ull, present_ticks(o))) o->follow = pace_follow_on(); else if (wait) sleep_until_ns(at); }   // DM_PRESENT_LINK：节拍完全跟显示节拍（跑得快就等下一拍，落后立刻走）；自己的 60 Hz 时钟只作等不到节拍时的兜底 | DM_PRESENT_LINK: pacing fully follows the display link (wait for the next display-link tick when running fast, go immediately when behind); our own 60 Hz clock is only the fallback when no display-link tick arrives
-        else if (wait) sleep_until_ns(at);
+        else { if (wait) sleep_until_ns(at); mtl_direct_cap(); }
     } else {   // DM_DETCLOCK_PACE=1（画面闸门用）：客体时钟按帧走的同时，每帧墙钟不短于一个步长——帧数与游戏内时间确定，后台加载线程每帧至少有一个步长的墙钟可用； | DM_DETCLOCK_PACE=1 (used by the screenshot gate): while the guest clock advances per frame, each frame's wall clock is no shorter than one step -- frame count and in-game time are deterministic, and the background loading thread has at least one step of wall clock available per frame;
                // 机器满载时帧只会更慢、后台得到的墙钟只会更多，所以「消息后第 N 帧」截到的画面与负载无关
                // When the machine is fully loaded frames only get slower and the background only gets more wall clock, so the picture captured at "the Nth frame after the message" is independent of load
@@ -5019,6 +5019,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     nvn_pacer pc = {o->pace};
     uint64_t slot = now;   // a frame the display link paced is shown from its present on, and the beat follows it (nvn_pace_follow)
     if (o->follow) nvn_pace_follow(&pc, now); else slot += nvn_pace(&pc, now, period);
+    { uint64_t back = mtl_direct_beat_back(); if (back && period && !o->follow) { pc.target += back; slot += back; } }   // straight to the display: a shorter line of waiting pictures
     o->pace = pc.target;
     if (idx >= 0 && idx < 4) o->avail[idx] = period ? slot + period : 0;
     static uint64_t prev_slot; if (prev_slot && period) trow(f, "@display_ms", (slot - prev_slot) / 1e6); prev_slot = slot;   // 屏幕上相邻两帧的显示间隔（掉帧看这个） | display interval between two adjacent frames on screen (this is the one to look at for dropped frames)

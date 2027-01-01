@@ -25,7 +25,7 @@ static void (^g_grab_cb)(CGImageRef), (^g_grab_game_cb)(CGImageRef);
 static char g_grab_src_path[1024];
 static pthread_mutex_t g_shotq_mu = PTHREAD_MUTEX_INITIALIZER, g_pq_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_pq_cv = PTHREAD_COND_INITIALIZER;
-static uint64_t g_pq_done, g_drawable_ns;
+static uint64_t g_pq_done, g_drawable_ns, g_drawable_tk, g_drawable_drop;
 static int mode;
 #define MLOG(...) ((void)0)
 static int nogpu(void) { return mode == 1; }
