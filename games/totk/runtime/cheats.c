@@ -1,13 +1,18 @@
 /* Atmosphère cheat files (cheat_vm.c runs their programs) for this game's build, switched on and off in the settings
-   panel's 金手指 page (cheat_tab.h). Mac only: the game's Makefile builds this file into its runtime.
+   panel's 金手指 page (cheat_tab.h). On Mac, cheats may write both guest data/heap and verified retail words of main's
+   code (via a writable mach_vm_remap view). On iOS (TARGET_OS_IPHONE), W^X forbids remapping or writing R-X/RO pages,
+   so the engine runs in Data-Only safe mode: Documents/cheats/<build id>.txt and built-in cheats_mng.h are loaded,
+   data/heap cheats run via guarded vm_* calls, and any cheat that writes main's code or read-only pages is refused as
+   CHEAT_REFUSED (Mac-only) so the UI grays it out.
 
-   The app's own cheats for 1.4.3 (cheats_mng.h, written by scripts/make_mng_cheats.py; user 2026-12-11: "金手指 做完")
-   come first, then the player's file: <data>/cheats/<build id>.txt, the first 16 hex digits of main's build id in
-   capitals, as Atmosphère names it (extracted/<version>/exefs/main.build-id has the whole id). The chosen cheats: <build id>.enabled beside it, one
-   name a line. The first time one is switched on the profile is copied to profile-before-cheats.
+   The app's own cheats for 1.4.3 / NS2 / BotW 1.9.0 / BotW NS2 (cheats_mng.h, written by scripts/make_mng_cheats.py;
+   user 2026-12-11: "金手指 做完") come first, then the player's file: <data>/cheats/<build id>.txt, the first 16 hex
+   digits of main's build id in capitals, as Atmosphère names it (extracted/<version>/exefs/main.build-id on Mac;
+   TOTK_GAME_DATA/main.build-id or compiled build-id fallback on iOS). The chosen cheats: <build id>.enabled beside it,
+   one name a line. The first time one is switched on the profile/save folder is copied to <dir>-before-cheats.
 
-   Where a cheat may write in main's image below its data (the code, the padding after it, the read-only data): only a
-   word that is still the game's own retail word there. Two records say which are not:
+   Where a cheat may write in main's image below its data (Mac only; the code, the padding after it, the read-only data):
+   only a word that is still the game's own retail word there. Two records say which are not:
    - the rewrite (third_party/d2r/patch_nso.py): extracted/<version>/exefs/main.rewritten-words, made by the build
      (scripts/rewritten_words.py) from the retail main and the rewritten image, bound to that image's SHA-256 (the
      loader's m->digest). 1.4.3: 43,496 words (43,488 branches into the patch area, 8 "blr x18" made "blr x30").
@@ -20,7 +25,6 @@
    through vm_read_overwrite / vm_write, and only into main's image, the heap and the alias region: a pointer chain that
    is not set up yet fails instead of crashing the game. The cheats run about 60 times a second on their own thread. */
 #include <TargetConditionals.h>
-#if !TARGET_OS_IPHONE
 #ifdef CHEATS_RUNTIME_HEADER
 #include CHEATS_RUNTIME_HEADER
 #else
@@ -37,10 +41,13 @@
 #define CHEATS_WORDS_PATH "extracted/" CHEATS_GAME_DIR "/exefs/main.rewritten-words"
 #endif
 #include <copyfile.h>
+#include <dirent.h>
 #include <errno.h>
-#include <libkern/OSCacheControl.h>
 #include <mach/mach.h>
+#if !TARGET_OS_IPHONE
+#include <libkern/OSCacheControl.h>
 #include <mach/mach_vm.h>
+#endif
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -48,14 +55,19 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
+#if !TARGET_OS_IPHONE
 #define WORDS_MAGIC "MNGWORD1"
+#endif
 enum { CHEAT_ON = 1, CHEAT_REFUSED = 2, CHEAT_CODE = 4, CHEAT_TITLE = 8, CHEAT_MASTER = 16 };
 enum { TICK_US = 16000, PROBLEM = 160 };
 
+#if !TARGET_OS_IPHONE
 typedef struct { uint32_t off; uint8_t n; uint8_t orig[8], last[8]; } Written;   /* a write into main's read-only part */
 typedef struct { Written *w; unsigned n, cap; } WriteLog;
+#endif
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static Cheat *cheats;
@@ -63,23 +75,27 @@ static int ncheat;
 static _Atomic int state[CHEAT_MAX];
 static char problem[CHEAT_MAX][PROBLEM];
 static uint64_t saved[CHEAT_MAX][16];
+#if !TARGET_OS_IPHONE
 static WriteLog logs[CHEAT_MAX];
+#endif
 static int current = -1;   /* the cheat running now (its writes are logged to it) */
 static unsigned long writes[CHEAT_MAX];   /* the writes each cheat made while on (the log says them when it is switched off) */
 
-static uint8_t *main_base, *main_alias, *snapshot;
+static uint8_t *main_base;
 static uint64_t main_size, ro_size;   /* ro_size: main's code, padding and read-only data, below its data */
+#if !TARGET_OS_IPHONE
+static uint8_t *main_alias, *snapshot;
 static uint64_t main_rx;              /* main's code and the padding after it, up to its next 4 KiB segment (the Switch's) */
 static const char *main_digest;
 static uint8_t *owned;                /* one bit per word of ro_size: not the retail word (the rewrite or the runtime) */
 static int rewrite_known;             /* main.rewritten-words read and bound to this image */
+#endif
 static char build_id[17], data_dir[1024];
-static int started;
+static _Atomic int started;
 
 /* --- paths ------------------------------------------------------------------------------------------------------- */
-static int read_build_id(void) {
-    char path[256], hex[41] = "";
-    snprintf(path, sizeof path, "extracted/%s/exefs/main.build-id", CHEATS_GAME_DIR);
+static int read_build_id_file(const char *path) {
+    char hex[41] = "";
     FILE *f = fopen(path, "r");
     if (!f) return 0;
     int ok = fscanf(f, "%40[0-9A-Fa-f]", hex) == 1 && strlen(hex) >= 16;
@@ -89,8 +105,30 @@ static int read_build_id(void) {
     build_id[16] = 0;
     return 1;
 }
+static int read_build_id(void) {
+    char path[1024];
+#if TARGET_OS_IPHONE
+    const char *gd = getenv("TOTK_GAME_DATA");
+    if (gd && *gd && snprintf(path, sizeof path, "%s/main.build-id", gd) < (int)sizeof path && read_build_id_file(path))
+        return 1;
+    if (snprintf(path, sizeof path, "extracted/%s/exefs/main.build-id", CHEATS_GAME_DIR) < (int)sizeof path && read_build_id_file(path))
+        return 1;
+#if defined(GAME_TOTK2) || defined(GAME_BOTW190) || defined(GAME_BOTW2) || defined(TOTK_GAME_V143)
+    snprintf(build_id, sizeof build_id, "%s", MNG_CHEATS_BID);
+    return 1;
+#elif defined(GAME_BOTW160)
+    snprintf(build_id, sizeof build_id, "%s", "8E9978D50BDD20B4");
+    return 1;
+#else
+    return 0;
+#endif
+#else
+    snprintf(path, sizeof path, "extracted/%s/exefs/main.build-id", CHEATS_GAME_DIR);
+    return read_build_id_file(path);
+#endif
+}
 static int find_data_dir(void) {
-    const char *p = getenv("TOTK_PROFILE_DIR");   /* <data>/profile (app/launcher.m) */
+    const char *p = getenv("TOTK_PROFILE_DIR");   /* Mac: <data>/profile (app/launcher.m); iOS: <Documents>/save (main.m) */
     if (!p || !*p || strlen(p) >= sizeof data_dir) return 0;
     snprintf(data_dir, sizeof data_dir, "%s", p);
     size_t n = strlen(data_dir);
@@ -119,6 +157,7 @@ int runtime_cheats_dir(char *out, size_t n) {
     return snprintf(out, n, "%s/cheats", data_dir) < (int)n;
 }
 
+#if !TARGET_OS_IPHONE
 /* --- which words of main's read-only part are not the retail ones ------------------------------------------------ */
 static void own(uint64_t off) { if (off < ro_size) owned[off >> 5] |= (uint8_t)(1u << (off >> 2 & 7)); }
 static int is_owned(uint64_t off) { return off < ro_size && owned[off >> 5] >> (off >> 2 & 7) & 1; }
@@ -165,6 +204,7 @@ void runtime_cheats_patched(Module *m) {
     rewrite_known = read_rewritten_words();
     fprintf(stderr, "[cheats] the runtime's patches changed %u words of main\n", changed);
 }
+#endif
 
 /* --- guarded guest memory ---------------------------------------------------------------------------------------- */
 void runtime_guest_regions(uint64_t base[3], uint64_t size[3]);   /* services.c: the heap, the alias region, the ASLR region */
@@ -179,7 +219,7 @@ static int region_ok(uint64_t a, unsigned n) {
 static int guest_read(void *ctx, uint64_t a, void *out, unsigned n) {
     (void)ctx;
     vm_size_t got = 0;
-    return n <= 8 && region_ok(a, n) &&
+    return n > 0 && n <= 8 && region_ok(a, n) &&
            vm_read_overwrite(mach_task_self(), (vm_address_t)a, n, (vm_address_t)(uintptr_t)out, &got) == KERN_SUCCESS && got == n;
 }
 /* Before the game has made its objects, a cheat's pointer chain runs through memory other things still use, and where it
@@ -209,6 +249,14 @@ __attribute__((format(printf, 1, 2))) static void say_problem(const char *fmt, .
         fprintf(stderr, "[cheats] \"%s\": %s\n", cheats[current].name, text);
     }
 }
+/* Weak fallback for standalone cheat probes that do not link loader.c; real builds override strongly. */
+int runtime_module_write_if_writable(uint64_t addr, const void *in, size_t n);
+__attribute__((weak)) int runtime_module_write_if_writable(uint64_t addr, const void *in, size_t n) {
+    if (!in || !n || n > UINT32_MAX) return 0;
+    return vm_write(mach_task_self(), (vm_address_t)addr, (vm_offset_t)(uintptr_t)in, (mach_msg_type_number_t)n) == KERN_SUCCESS ? 1 : -1;
+}
+
+#if !TARGET_OS_IPHONE
 static void log_write(uint32_t off, const uint8_t *in, unsigned n) {
     WriteLog *l = &logs[current];
     for (unsigned i = 0; i < l->n; i++)
@@ -240,17 +288,46 @@ static int ro_write(uint64_t off, const uint8_t *in, unsigned n) {
     sys_icache_invalidate(main_base + off, n);
     return 1;
 }
+#else
+/* iOS W^X data-only safe mode: main's code, padding and read-only pages are never remapped or written. */
+static int ro_write(uint64_t off, const uint8_t *in, unsigned n) {
+    (void)in; (void)n;
+    say_problem("需修改游戏代码或只读内存（main+%#llx），iOS 仅支持修改数据类金手指（仅 Mac 支持）", (unsigned long long)off);
+    refused_now = 1;
+    return 0;
+}
+#endif
 static int guest_write(void *ctx, uint64_t a, const void *in, unsigned n) {
     (void)ctx;
-    if (n > 8 || !region_ok(a, n)) return 0;
+    if (!n || n > 8 || !region_ok(a, n)) return 0;
     uint64_t lo = (uintptr_t)main_base;
     if (inside(a, n, lo, ro_size)) return ro_write(a - lo, in, n);
-    if (a < lo + ro_size && a + n > lo + ro_size) return 0;   /* across the end of the read-only part */
-    if (!inside(a, n, lo, main_size) && !game_ready()) { early_now = 1; return 0; }
+    if (a >= lo && a < lo + ro_size && a + n > lo + ro_size) {
+#if TARGET_OS_IPHONE
+        return ro_write(a - lo, in, n);
+#else
+        return 0;   /* across the end of the read-only part */
+#endif
+    }
+    if (inside(a, n, lo, main_size)) {
+        int wr = runtime_module_write_if_writable(a, in, n);
+        if (wr == 0) {
+#if TARGET_OS_IPHONE
+            return ro_write(a - lo, in, n);
+#else
+            return 0;
+#endif
+        }
+        if (wr < 0) return 0;
+        if (current >= 0) writes[current]++;
+        return 1;
+    }
+    if (!game_ready()) { early_now = 1; return 0; }
     if (vm_write(mach_task_self(), (vm_address_t)a, (vm_offset_t)(uintptr_t)in, n) != KERN_SUCCESS) return 0;
     if (current >= 0) writes[current]++;
     return 1;
 }
+#if !TARGET_OS_IPHONE
 /* Puts back what cheat k wrote into main's read-only part, newest first; a place changed since (by another cheat) stays. */
 static void restore(int k) {
     WriteLog *l = &logs[k];
@@ -292,6 +369,7 @@ static int branch_target(uint32_t insn, uint64_t at, uint64_t *to) {   /* B / BL
     *to = at + (uint64_t)((int64_t)((uint64_t)(insn & 0x03FFFFFF) << 38) >> 36);   /* sign-extended words, times 4 */
     return 1;
 }
+#endif
 /* Static stores into main's read-only part (type 0, memory 0, its offset register never loaded before): checked against
    the words that are the app's own before the cheat can be switched on, and kept to find two cheats writing one place.
    Stores through registers are checked when they happen (ro_write). Returns 0, or -1 with problem[k] set.
@@ -316,11 +394,24 @@ static int classify(int k) {
         else if (op == 0xC && t != 0) loaded = 0xFFFF;   /* restored from the saved values: unknown */
         else if (op == 0 && (x >> 20 & 0xF) == 0 && !(loaded >> r & 1)) {
             uint64_t off = (uint64_t)(x & 0xFF) << 32 | c->w[i + 1];
+#if !TARGET_OS_IPHONE
             uint64_t v = t == 8 ? (uint64_t)c->w[i + 2] << 32 | c->w[i + 3] : c->w[i + 2];   /* stored low word first */
+#endif
             if (off + t > main_size) {
                 snprintf(problem[k], PROBLEM, "要写的 main+%#llx 在游戏主程序之外（文件按 Switch 的模块位置写，这里那里是别的代码），不能用", (unsigned long long)off);
                 return -1;
             }
+#if TARGET_OS_IPHONE
+            if (off < ro_size) {
+                atomic_fetch_or(&state[k], CHEAT_CODE);
+                snprintf(problem[k], PROBLEM, "需修改游戏代码（main+%#llx），iOS 仅支持修改数据类金手指（仅 Mac 支持）", (unsigned long long)off);
+                return -1;
+            }
+            if (t != 1 && t != 2 && t != 4 && t != 8) {
+                snprintf(problem[k], PROBLEM, "写入位置不对（main+%#llx）", (unsigned long long)off);
+                return -1;
+            }
+#else
             for (unsigned j = 0; t >= 4 && !(off & 3) && j < t / 4; j++) {
                 uint64_t at = off + 4 * j, to;
                 if (at < main_rx && branch_target((uint32_t)(v >> 32 * j), at, &to) && to >= main_rx) {
@@ -336,13 +427,36 @@ static int classify(int k) {
                 if (off + t > ro_size || (t != 1 && t != 2 && t != 4 && t != 8)) { snprintf(problem[k], PROBLEM, "写入位置不对（main+%#llx）", (unsigned long long)off); return -1; }
                 if (ntargets[k] < TARGETS) { Target *g = &targets[k][ntargets[k]++]; g->off = (uint32_t)off; g->n = (uint8_t)t; memcpy(g->v, &v, t); }
             }
+#endif
         }
+#if TARGET_OS_IPHONE
+        else if (op == 0xA) {
+            /* ATSRIOxa (aaaaaaaa): static store into main's code/RO (o == 4, or o == 3/5 with unloaded offset register). */
+            unsigned o = x >> 8 & 0xF, xx = x >> 4 & 0xF;
+            if (xx == 0 && (o == 4 || ((o == 3 || o == 5) && !(loaded >> r & 1)))) {
+                uint64_t off = (o == 4 || o == 5) ? ((uint64_t)(x & 0xF) << 32 | c->w[i + 1]) : 0;
+                if (off + t > main_size) {
+                    snprintf(problem[k], PROBLEM, "要写的 main+%#llx 在游戏主程序之外（文件按 Switch 的模块位置写，这里那里是别的代码），不能用", (unsigned long long)off);
+                    return -1;
+                }
+                if (off < ro_size) {
+                    atomic_fetch_or(&state[k], CHEAT_CODE);
+                    snprintf(problem[k], PROBLEM, "需修改游戏代码（main+%#llx），iOS 仅支持修改数据类金手指（仅 Mac 支持）", (unsigned long long)off);
+                    return -1;
+                }
+            }
+        }
+#endif
         i += len;
     }
     return 0;
 }
 /* Another switched-on cheat writing one of k's places with other bytes: its index, else -1. */
 static int conflict(int k) {
+#if TARGET_OS_IPHONE
+    (void)k;
+    return -1;
+#else
     for (int j = 0; j < ncheat; j++) {
         if (j == k || !(atomic_load(&state[j]) & CHEAT_ON)) continue;
         for (unsigned a = 0; a < ntargets[k]; a++)
@@ -353,6 +467,7 @@ static int conflict(int k) {
             }
     }
     return -1;
+#endif
 }
 
 /* --- the chosen cheats and the profile copy ---------------------------------------------------------------------- */
@@ -370,37 +485,163 @@ static void load_choices(void) {
     fclose(f);
 }
 static void save_choices(void) {
-    char path[1100], tmp[1120];
+    char dir[1100], path[1100], tmp[1120];
     if (!runtime_cheats_path(path, sizeof path, ".enabled")) return;
+    if (runtime_cheats_dir(dir, sizeof dir)) mkdir(dir, 0755);
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *f = fopen(tmp, "w");
     if (!f) return;
     for (int k = 0; k < ncheat; k++) if (atomic_load(&state[k]) & CHEAT_ON) fprintf(f, "%s\n", cheats[k].name);
     if (fclose(f) == 0) rename(tmp, path); else unlink(tmp);
 }
-/* Before the first cheat: profile -> profile-before-cheats (once; the launcher keeps such copies before an update too). */
-static int backup_profile(int k) {
-    const char *p = getenv("TOTK_PROFILE_DIR");
-    char backup[1100], tmp[1120];
+/* Weak fallbacks for standalone cheat probes that do not link fs_host.c; real builds override strongly. */
+int runtime_fs_save_dirty(void);
+__attribute__((weak)) int runtime_fs_save_dirty(void) { return 0; }
+uint64_t runtime_fs_save_generation(void);
+__attribute__((weak)) uint64_t runtime_fs_save_generation(void) { return 0; }
+
+static int remove_tree(const char *path) {
     struct stat st;
-    if (!p || !*p || stat(p, &st) != 0) return 1;
-    snprintf(backup, sizeof backup, "%s-before-cheats", p);
-    if (stat(backup, &st) == 0) return 1;
-    if (runtime_fs_save_busy()) { snprintf(problem[k], PROBLEM, "游戏正在存档，稍等再开"); return 0; }
-    snprintf(tmp, sizeof tmp, "%s.copy-%d", backup, getpid());
-    if (copyfile(p, tmp, NULL, COPYFILE_ALL | COPYFILE_RECURSIVE) != 0 || rename(tmp, backup) != 0) {
-        snprintf(problem[k], PROBLEM, "没能先备份存档（%s），没有打开", strerror(errno));
+    if (lstat(path, &st) != 0) return errno == ENOENT ? 0 : -1;
+    if (!S_ISDIR(st.st_mode)) return unlink(path) == 0 || errno == ENOENT ? 0 : -1;
+    DIR *d = opendir(path);
+    if (!d) return errno == ENOENT ? 0 : -1;
+    struct dirent *e;
+    int rc = 0;
+    char child[2048];
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (snprintf(child, sizeof child, "%s/%s", path, e->d_name) >= (int)sizeof child) { rc = -1; continue; }
+        rc |= remove_tree(child);
+    }
+    closedir(d);
+    return rc | (rmdir(path) == 0 || errno == ENOENT ? 0 : -1);
+}
+
+static uint64_t backup_retry_after_ms;
+static unsigned backup_fail_streak;
+static char backup_fail_msg[PROBLEM];
+
+static uint64_t monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)(ts.tv_nsec / 1000000l);
+}
+
+static void backup_reset_backoff(void) {
+    backup_retry_after_ms = 0;
+    backup_fail_streak = 0;
+    backup_fail_msg[0] = 0;
+}
+
+/* Before the first cheat: profile -> profile-before-cheats on Mac, save -> save-before-cheats on iOS (once). */
+static int backup_profile(int k, int *transient) {
+    if (transient) *transient = 0;
+    const char *p = getenv("TOTK_PROFILE_DIR");
+    char src[1024], backup[1100], tmp[1120];
+    struct stat st;
+    if (!p || !*p) { backup_reset_backoff(); return 1; }
+    if (strlen(p) >= sizeof src) {
+        if (k >= 0) snprintf(problem[k], PROBLEM, "存档路径过长，未能备份存档，没有打开");
         return 0;
     }
+    snprintf(src, sizeof src, "%s", p);
+    size_t n = strlen(src);
+    while (n > 1 && src[n - 1] == '/') src[--n] = 0;
+    if (stat(src, &st) != 0) {
+        if (errno == ENOENT) { backup_reset_backoff(); return 1; }
+        int err = errno;
+        if (k >= 0) snprintf(problem[k], PROBLEM, "没能检查存档目录（%s），没有打开", strerror(err));
+        return 0;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        if (k >= 0) snprintf(problem[k], PROBLEM, "存档路径不是目录，未能备份存档，没有打开");
+        return 0;
+    }
+    if (snprintf(backup, sizeof backup, "%s-before-cheats", src) >= (int)sizeof backup) {
+        if (k >= 0) snprintf(problem[k], PROBLEM, "备份路径过长，未能备份存档，没有打开");
+        return 0;
+    }
+    if (stat(backup, &st) == 0) {
+        if (S_ISDIR(st.st_mode)) { backup_reset_backoff(); return 1; }
+        if (k >= 0) snprintf(problem[k], PROBLEM, "备份路径不是目录，未能备份存档，没有打开");
+        return 0;
+    } else if (errno != ENOENT) {
+        int err = errno;
+        if (k >= 0) snprintf(problem[k], PROBLEM, "没能检查备份目录（%s），没有打开", strerror(err));
+        return 0;
+    }
+    if (runtime_fs_save_busy() || runtime_fs_save_dirty()) {
+        if (transient) *transient = 1;
+        if (k >= 0) snprintf(problem[k], PROBLEM, "游戏正在存档（或存档尚未提交），稍等再开");
+        return 0;
+    }
+    uint64_t gen_before = runtime_fs_save_generation();
+    if (runtime_fs_save_busy() || runtime_fs_save_dirty() || runtime_fs_save_generation() != gen_before) {
+        if (transient) *transient = 1;
+        if (k >= 0) snprintf(problem[k], PROBLEM, "游戏正在存档（或存档尚未提交），稍等再开");
+        return 0;
+    }
+    if (snprintf(tmp, sizeof tmp, "%s.copy-%d", backup, getpid()) >= (int)sizeof tmp) {
+        if (k >= 0) snprintf(problem[k], PROBLEM, "临时备份路径过长，未能备份存档，没有打开");
+        return 0;
+    }
+    remove_tree(tmp);
+    if (copyfile(src, tmp, NULL, COPYFILE_ALL | COPYFILE_RECURSIVE) != 0) {
+        int err = errno;
+        remove_tree(tmp);
+        if (k >= 0) snprintf(problem[k], PROBLEM, "没能先备份存档（%s），没有打开", strerror(err));
+        return 0;
+    }
+    if (runtime_fs_save_busy() || runtime_fs_save_dirty() || runtime_fs_save_generation() != gen_before) {
+        remove_tree(tmp);
+        if (transient) *transient = 1;
+        if (k >= 0) snprintf(problem[k], PROBLEM, "备份期间游戏写入了存档，已取消备份，稍等再开");
+        return 0;
+    }
+    if (rename(tmp, backup) != 0) {
+        int err = errno;
+        remove_tree(tmp);
+        if (k >= 0) snprintf(problem[k], PROBLEM, "没能先备份存档（%s），没有打开", strerror(err));
+        return 0;
+    }
+    backup_reset_backoff();
+    if (k >= 0) problem[k][0] = 0;
     fprintf(stderr, "[cheats] profile copied to %s\n", backup);
     return 1;
 }
 
+static int backup_profile_for_tick(int k) {
+    uint64_t now = monotonic_ms();
+    if (backup_retry_after_ms && now < backup_retry_after_ms) {
+        if (k >= 0 && !problem[k][0] && backup_fail_msg[0])
+            snprintf(problem[k], PROBLEM, "%s", backup_fail_msg);
+        return 0;
+    }
+    int transient = 0;
+    if (backup_profile(k, &transient)) return 1;
+    if (transient) {
+        backup_reset_backoff();
+    } else {
+        unsigned shift = backup_fail_streak < 4 ? backup_fail_streak : 4;
+        uint64_t delay = 5000ull << shift;
+        if (delay > 60000ull) delay = 60000ull;
+        backup_fail_streak++;
+        backup_retry_after_ms = monotonic_ms() + delay;
+        if (k >= 0) snprintf(backup_fail_msg, sizeof backup_fail_msg, "%s", problem[k]);
+    }
+    return 0;
+}
+
 /* --- reading the file -------------------------------------------------------------------------------------------- */
 static void unload(void) {
+#if !TARGET_OS_IPHONE
     for (int k = 0; k < ncheat; k++) { if (main_alias) restore(k); free(logs[k].w); }
-    memset(logs, 0, sizeof logs); memset(ntargets, 0, sizeof ntargets); memset(saved, 0, sizeof saved); memset(writes, 0, sizeof writes);
+    memset(logs, 0, sizeof logs); memset(ntargets, 0, sizeof ntargets);
+#endif
+    memset(saved, 0, sizeof saved); memset(writes, 0, sizeof writes);
     for (int k = 0; k < CHEAT_MAX; k++) { atomic_store(&state[k], 0); problem[k][0] = 0; }
+    backup_reset_backoff();
     ncheat = 0;
 }
 /* A section that does nothing: no instruction, or only the ends of conditions ("[Link]" / 20000000 in 1.4.3's file,
@@ -451,7 +692,9 @@ static void switch_off(int k) {
     atomic_fetch_and(&state[k], ~CHEAT_ON);
     fprintf(stderr, "[cheats] \"%s\" off after %lu writes\n", cheats[k].name, writes[k]);
     writes[k] = 0;
+#if !TARGET_OS_IPHONE
     if (main_alias) restore(k);
+#endif
     memset(saved[k], 0, sizeof saved[k]);
 }
 static void run_all(void) {
@@ -459,10 +702,15 @@ static void run_all(void) {
     runtime_guest_regions(b, s);
     CheatEnv env = {.base = {(uintptr_t)main_base, b[0], b[1], b[2]}, .keys = runtime_input_buttons(),
                     .read = guest_read, .write = guest_write};
-    int changed = 0;
+    int changed = 0, backed_up = 0;
     for (int k = 0; k < ncheat; k++) {
         int st = atomic_load(&state[k]);
-        if ((st & CHEAT_TITLE) || (!(st & CHEAT_ON) && !cheats[k].master)) continue;
+        if ((st & (CHEAT_TITLE | CHEAT_REFUSED)) || (!(st & CHEAT_ON) && !cheats[k].master)) continue;
+        /* Cover auto-enabled master cheats and .enabled choices loaded at startup, not only runtime_cheats_set(). */
+        if (!backed_up) {
+            if (!backup_profile_for_tick(k)) return;
+            backed_up = 1;
+        }
         char err[PROBLEM] = "";
         current = k; refused_now = early_now = 0; env.saved = saved[k];
         int ok = cheat_run(&cheats[k], &env, err, sizeof err);
@@ -473,7 +721,10 @@ static void run_all(void) {
             if (strcmp(problem[k], err)) { snprintf(problem[k], PROBLEM, "%s", err); fprintf(stderr, "[cheats] \"%s\": %s (tried again)\n", cheats[k].name, err); }
             continue;
         }
-        if (!cheats[k].master) { switch_off(k); atomic_fetch_or(&state[k], CHEAT_REFUSED); changed = 1; }   /* code the app rewrote: for good */
+        if (!cheats[k].master) { switch_off(k); atomic_fetch_or(&state[k], CHEAT_REFUSED); changed = 1; }   /* code the app rewrote (or iOS R-X): for good */
+#if TARGET_OS_IPHONE
+        else { atomic_fetch_or(&state[k], CHEAT_REFUSED); }
+#endif
     }
     if (changed) save_choices();
 }
@@ -488,21 +739,68 @@ static void *cheat_thread(void *arg) {
     }
     return NULL;
 }
+#if TARGET_OS_IPHONE
+extern const Module *runtime_main_module(void);   /* loader.c: main module metadata after seal/modules_ready */
+#endif
 /* After the modules are sealed, a game start only. */
 void runtime_cheats_start(void) {
-    if (!main_base || started) return;
-    started = 1;
+#if TARGET_OS_IPHONE
+    if (atomic_load_explicit(&started, memory_order_acquire)) return;
+    if (!read_build_id()) { fprintf(stderr, "[cheats] off: no build id for %s\n", CHEATS_GAME_DIR); return; }
+    if (!find_data_dir()) { fprintf(stderr, "[cheats] off: no TOTK_PROFILE_DIR\n"); return; }
+    const Module *m = runtime_main_module();
+    if (!m || !m->base) { fprintf(stderr, "[cheats] off: main module not ready\n"); return; }
+    main_base = m->base; main_size = m->key_off;
+    ro_size = m->data_off & ~3ull;
+    pthread_mutex_lock(&mu);
+    load_file();
+    int loaded = ncheat;
+    pthread_mutex_unlock(&mu);
+    pthread_t th;
+    int err = pthread_create(&th, NULL, cheat_thread, NULL);
+    if (err != 0) {
+        pthread_mutex_lock(&mu);
+        unload();
+        pthread_mutex_unlock(&mu);
+        fprintf(stderr, "[cheats] off: pthread_create failed (%s)\n", strerror(err));
+        return;
+    }
+    pthread_detach(th);
+    atomic_store_explicit(&started, 1, memory_order_release);
+    fprintf(stderr, "[cheats] iOS data-only mode active (build %s, %d entries)\n", build_id, loaded);
+#else
+    if (!main_base || atomic_load_explicit(&started, memory_order_acquire)) return;
     if (rewrite_known) map_alias();
     pthread_mutex_lock(&mu);
     load_file();
     pthread_mutex_unlock(&mu);
     pthread_t th;
-    if (pthread_create(&th, NULL, cheat_thread, NULL) == 0) pthread_detach(th);
+    int err = pthread_create(&th, NULL, cheat_thread, NULL);
+    if (err != 0) {
+        pthread_mutex_lock(&mu);
+        unload();
+        pthread_mutex_unlock(&mu);
+        if (main_alias) {
+            mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)(uintptr_t)main_alias, (ro_size + 0x3fff) & ~0x3fffull);
+            main_alias = NULL;
+        }
+        fprintf(stderr, "[cheats] off: pthread_create failed (%s)\n", strerror(err));
+        return;
+    }
+    pthread_detach(th);
+    atomic_store_explicit(&started, 1, memory_order_release);
+#endif
 }
 
 /* --- for the 金手指 page (cheat_tab.h), on the main thread ------------------------------------------------------- */
-int runtime_cheats_ready(void) { return started; }
-int runtime_cheats_code_ok(void) { return rewrite_known && main_alias; }
+int runtime_cheats_ready(void) { return atomic_load_explicit(&started, memory_order_acquire); }
+int runtime_cheats_code_ok(void) {
+#if TARGET_OS_IPHONE
+    return 0;
+#else
+    return rewrite_known && main_alias;
+#endif
+}
 int runtime_cheats_count(void) { return ncheat; }
 const char *runtime_cheats_name(int i) { return i >= 0 && i < ncheat ? cheats[i].name : ""; }
 int runtime_cheats_state(int i) { return i >= 0 && i < ncheat ? atomic_load(&state[i]) | (cheats[i].master ? CHEAT_MASTER : 0) : 0; }
@@ -520,7 +818,10 @@ int runtime_cheats_set(int i, int on) {
     if (on && !(st & (CHEAT_ON | CHEAT_REFUSED))) {
         int j = conflict(i);
         if (j >= 0) snprintf(problem[i], PROBLEM, "和“%s”改同一处代码，先关掉它", cheats[j].name);
-        else if (backup_profile(i)) { problem[i][0] = 0; memset(saved[i], 0, sizeof saved[i]); atomic_fetch_or(&state[i], CHEAT_ON); }
+        else {
+            backup_reset_backoff();
+            if (backup_profile(i, NULL)) { problem[i][0] = 0; memset(saved[i], 0, sizeof saved[i]); atomic_fetch_or(&state[i], CHEAT_ON); }
+        }
     } else if (!on && (st & CHEAT_ON)) {
         switch_off(i);
         problem[i][0] = 0;
@@ -533,11 +834,10 @@ int runtime_cheats_set(int i, int on) {
 }
 /* Reads the file again (after a download): every cheat off and put back first. 1: read, 0: no file, -1: not a cheat file. */
 int runtime_cheats_reload(void) {
-    if (!started) return 0;
+    if (!atomic_load_explicit(&started, memory_order_acquire)) return 0;
     pthread_mutex_lock(&mu);
     unload();
     int r = load_file();
     pthread_mutex_unlock(&mu);
     return r;
 }
-#endif
