@@ -877,10 +877,11 @@ def update_runtime(app,work=None,remake=False,shared=None,code=False,mod=None):
     env=dict(os.environ,DM_RULESET='native',DM_PRIVATE_GATES='0')
     build_runtime(work,logs/'native-runtime.log',os.cpu_count() or 4,env)
     run=step_runner(work,env,tree)
+    py=tools_python(work,run)
     if code:
-        py=tools_python(work,run)
         print('code mods: '+(f'merging {Path(mod).name} into main' if mod else 'main without code mods'),flush=True)
         code_steps(tree,Path(mod).expanduser().resolve() if mod else None,run,py)
+    else:write_cheat_words(tree,run,py)
     install_translator(tree)   # the seed below is this repository's translator's; so must the App's in-game one be
     # The new runtime asks for every translation again: the ones whose request is the same are kept, the others made again
     # (prepare_ns2_seed.py, totk_shader_rt.m seed_verified), and only the libraries whose source changed are compiled.
@@ -1137,6 +1138,15 @@ def structck_passed(tree,name):
     try:return json.loads((tree/'rewritten/oot'/(name+STRUCTCK_RECORD)).read_text())
     except (OSError,ValueError):return {}
 
+def write_cheat_words(tree,run,py):
+    """Which words of main are this app's own (runtime/cheats.c: without it no cheat writes main's code). Every way of
+    making the App writes it: the express update too, which leaves main as it is (code_steps does not run there)."""
+    retail=tree/'extracted/oot/exefs/main'
+    if not retail.is_file():
+        print(f'cheats: {retail} is missing, so cheats that change code stay off in this App (a full build brings it back)',flush=True);return
+    run([py,GAME/'scripts/rewritten_words.py',retail,tree/'rewritten/oot/main.patched.bin',
+         tree/'build/game-data/oot/main.rewritten-words'],'prepare-cheat-rewrite-record')
+
 def code_steps(tree,mod,run,py):
     """main from the retail module, or with the code patches of mod (a folder with exefs/, None for none) merged first
     (merge_mod_code), rewritten when its rewrite is not already the one this merge needs, checked (structck), and the
@@ -1167,8 +1177,7 @@ def code_steps(tree,mod,run,py):
     report.write_text(json.dumps(dict(format=1,status='pass',rom_version='oot',module_file_sha256=hashes,
                                       **({'mod_exefs':{k:merged[k]for k in('folder','folder_sha256','patches','edit_bytes','patched_main_sha256','rewritten_main_sha256','rewriter_sha256','notes')}}if merged else{})),indent=2)+'\n')
     run([py,'scripts/prepare_runtime.py','--version','oot'],'prepare_runtime')
-    run([py,GAME/'scripts/rewritten_words.py',code/'main',rewritten/'main.patched.bin',
-         tree/'build/game-data/oot/main.rewritten-words'],'prepare-cheat-rewrite-record')
+    write_cheat_words(tree,run,py)
     return merged
 
 def build(args, source):

@@ -150,6 +150,28 @@ class TranslatorInstall(unittest.TestCase):
             self.build.update_runtime(self.app(), self.work)
         self.assertEqual(calls, [('shader_steps', self.translator), ('package_app', self.translator)])
 
+    def test_express_update_writes_the_cheats_record_of_main(self):
+        """2027-01-01: an App updated without the code steps had no main.rewritten-words, so no cheat could write code."""
+        retail = self.tree / 'extracted/oot/exefs/main'
+        retail.parent.mkdir(parents=True)
+        retail.write_bytes(b'NSO0')
+        (self.tree / 'extracted/oot/romfs').mkdir(parents=True)
+        (self.tree / 'extracted/oot/romfs/romfs.bin').touch()
+        record = self.tree / 'build/game-data/oot/main.rewritten-words'
+        ran = []
+        with mock.patch.object(self.build, 'update_blocker', return_value=''), \
+             mock.patch.object(self.build, 'app_running', return_value=False), \
+             mock.patch.object(self.build, 'sync_tree'), \
+             mock.patch.object(self.build, 'build_runtime'), \
+             mock.patch.object(self.build, 'tools_python', return_value='py'), \
+             mock.patch.object(self.build, 'step_runner', return_value=lambda cmd, *_a, **_k: ran.append([str(c) for c in cmd])), \
+             mock.patch.object(self.build, 'shader_steps', side_effect=lambda *_a, **_k: ran.append(['shader_steps'])), \
+             mock.patch.object(self.build, 'package_app', side_effect=lambda *_a, **_k: ran.append(['package_app'])):
+            self.build.update_runtime(self.app(), self.work)
+        self.assertEqual([step[0] for step in ran], ['py', 'shader_steps', 'package_app'])
+        self.assertEqual([Path(p).resolve() for p in ran[0][1:]], [p.resolve() for p in (
+            self.game / 'scripts/rewritten_words.py', retail, self.tree / 'rewritten/oot/main.patched.bin', record)])
+
     def test_shader_update_reads_the_apps_own_seed_manifest_when_the_work_folder_has_none(self):
         """The site's reports 1970 and 1971: a quick app whose work folder had lost shader-seed-title. The manifest only
         tells the app's translator, which the app says itself; the rest must be in the work folder."""
