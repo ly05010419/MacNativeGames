@@ -98,5 +98,19 @@
   "FPS and frame debug info": "FPS et infos de débogage des images",
   "Active players": "Joueurs actifs",
   "Count me as an active player": "Me compter comme joueur actif",
-  "Once a day: a random install id of the device (a hash of the vendor id), the game, platform and version, to count daily, weekly and monthly players. No name, account or game file; the site keeps only a salted hash of the id and no IP": "Une fois par jour : un identifiant d'installation aléatoire de l'appareil (un hachage de l'identifiant fournisseur), le jeu, la plateforme et la version, pour compter les joueurs quotidiens, hebdomadaires et mensuels. Aucun nom, compte ni fichier de jeu ; le site ne garde qu'un hachage salé de l'identifiant et aucune adresse IP"
+  "Once a day: a random install id of the device (a hash of the vendor id), the game, platform and version, to count daily, weekly and monthly players. No name, account or game file; the site keeps only a salted hash of the id and no IP": "Une fois par jour : un identifiant d'installation aléatoire de l'appareil (un hachage de l'identifiant fournisseur), le jeu, la plateforme et la version, pour compter les joueurs quotidiens, hebdomadaires et mensuels. Aucun nom, compte ni fichier de jeu ; le site ne garde qu'un hachage salé de l'identifiant et aucune adresse IP",
+  "Resolution": "Résolution",
+  "720p (from 480p, default)": "720p (depuis 480p, par défaut)",
+  "720p (native)": "720p (natif)",
+  "1080p (from 720p)": "1080p (depuis 720p)",
+  "1080p (native)": "1080p (natif)",
+  "The Mac's resolution entries (without 2K); the lowest, 720p from 480p, by default. Original textures and full mip chains are preserved. Relaunch to apply.": "Les résolutions du Mac (sans la 2K) ; la plus basse, 720p depuis 480p, par défaut. Les textures d'origine et les chaînes mip complètes sont conservées. Relancez le jeu pour appliquer.",
+  "Mode": "Mode",
+  "Handheld": "Portable",
+  "Docked": "Mode TV",
+  "Handheld or docked mode, quick resolution presets (720p from 480p by default) and aspect ratio; Advanced on the start screen also offers 1440p and custom render/MetalFX combinations. Original textures and full mip chains are preserved. Relaunch to apply.": "Mode portable ou TV, préréglages rapides de résolution (720p depuis 480p par défaut) et format d'image ; Avancé sur l'écran de démarrage propose aussi le 1440p et des combinaisons personnalisées rendu/MetalFX. Les textures d'origine et les chaînes mip complètes sont conservées. Relancez le jeu pour appliquer.",
+  "40 fps (ProMotion)": "40 i/s (ProMotion)",
+  "60 fps (default)": "60 i/s (par défaut)",
+  "120 fps (ProMotion)": "120 i/s (ProMotion)",
+  "30 fps saves battery; 40 fps runs at an even 120/3 cadence on ProMotion 120 Hz displays; 60 fps is balanced; 120 fps uses native real-time VFR on ProMotion displays. 60 Hz displays fall back to 60 fps automatically. Relaunch to apply.": "30 i/s économise la batterie ; 40 i/s tourne à une cadence régulière 120/3 sur les écrans ProMotion 120 Hz ; 60 i/s est équilibré ; 120 i/s active la fréquence variable en temps réel sur les écrans ProMotion. Les écrans 60 Hz reviennent automatiquement à 60 i/s. Relancez le jeu pour appliquer."
 }

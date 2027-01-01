@@ -8,17 +8,17 @@ cache, compiles device metallibs, and pushes one pack in the startup-seed format
 checks and merges the pack on its next start (totk_fill_import) and warms the new variants in the background.
 --from-cache <Mac cache> --seed <the IPA's seed> packs what the Mac's own cache (the game played on the Mac) has and the
 IPA lacks, already translated, so the device has them before it misses them.
-usage: fill_shaders.py --tree <work tree> --device <id> [--bundle-id <id>] [--game totk|botw] [--requests <dir>] [--with-done] [--no-push] [--update-list]
+usage: fill_shaders.py --tree <work tree> --device <id> [--bundle-id <id>] [--game totk|botw|oot] [--requests <dir>] [--with-done] [--no-push] [--update-list]
        fill_shaders.py --tree <work tree> --from-cache <Mac cache rt-folder> [--seed <dir>] [--game botw] --no-push"""
-import argparse, concurrent.futures, hashlib, json, os, platform, re, shutil, subprocess, sys, tempfile, time
+import argparse, concurrent.futures, hashlib, importlib.util, json, os, platform, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 from xcode_dir import developer_dir
 from compile_seed import METAL_FLAGS, metal_flags, target_flags
 
-TOTK = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(TOTK/'scripts'))
-from shader_list import ShaderList   # noqa: E402
-SHADER_LISTS = {'totk': TOTK/'assets/shader_list.tsv', 'botw': TOTK.parent/'botw/assets/shader_list.tsv'}   # one per game
+TOTK = Path(os.path.abspath(__file__)).parents[2]
+GAMES = ('totk', 'botw', 'oot')
+DEFAULT_BUNDLE_IDS = {'totk': 'org.macnativegames.totk', 'botw': 'org.macnativegames.botw', 'oot': 'org.macnativegames.oot'}
+SHADER_LISTS = {g: TOTK.parent / g / 'assets/shader_list.tsv' for g in GAMES}   # one per game (games/<game>/assets/shader_list.tsv)
 CONTRIBUTION = Path(os.environ.get('MNG_CONTRIB_FOLDER') or TOTK.parent.parent/'shader-list-contribution')
 CONTRIBUTION_HEADER = (
     '# Shaders and render pipelines this Mac and its iPhones / iPads met that the shared shader list does not have yet\n'
@@ -29,13 +29,76 @@ HEX = re.compile(r'^(?:[0-9a-f]{2})+$')
 MAX_CODE = 16 << 20   # the runtime's own limit on a shader's code area
 
 
-def translator_service(tree):
+def resolve_target(game_arg, bundle_id_arg, root=None):
+    """Resolve (game, bundle_id) from CLI args / TOTK_BUNDLE_ID and this script's game folder."""
+    root = Path(root or TOTK)
+    bid = bundle_id_arg or ''
+    if game_arg:
+        game = game_arg
+    elif '.oot' in bid:
+        game = 'oot'
+    elif '.botw' in bid:
+        game = 'botw'
+    elif '.totk' in bid:
+        game = 'totk'
+    elif root.name == 'oot':
+        game = 'oot'
+    else:
+        game = 'totk'
+    if game not in GAMES:
+        raise RuntimeError(f'unknown game {game!r}; expected one of {", ".join(GAMES)}')
+    return game, bundle_id_arg or DEFAULT_BUNDLE_IDS[game]
+
+
+def shader_list_for(game, root=None):
+    """Resolve games/<game>/assets/shader_list.tsv relative to this script's game folder.
+    In a multi-game checkout (games/{totk,botw,oot}), every sibling game resolves to its own list.
+    In a single-game work tree (e.g. <work>/oot), refuse cross-game requests when the sibling game folder is absent."""
+    if game not in GAMES:
+        raise RuntimeError(f'unknown game {game!r}; expected one of {", ".join(GAMES)}')
+    root = Path(root or TOTK)
+    target = root.parent / game / 'assets/shader_list.tsv'
+    if target.is_file():
+        return target
+    if root.name not in GAMES and game == 'totk' and (root / 'assets/shader_list.tsv').is_file():
+        return root / 'assets/shader_list.tsv'
+    if root.name in GAMES and game != root.name:
+        raise RuntimeError(f'cannot use --game {game} from single-game tree {root}: sibling {target} does not exist')
+    raise RuntimeError(f'missing shader list for {game}: {target}')
+
+
+def _game_root_for(game, root=None):
+    """The game folder that owns scripts/ and prebuilt/ for `game` ('oot' -> oot, 'totk'/'botw' -> totk)."""
+    root = Path(root or TOTK)
+    if game is None:
+        return root
+    folder = 'oot' if game == 'oot' else 'totk'
+    sibling = root.parent / folder
+    if sibling.is_dir():
+        return sibling
+    if root.name not in GAMES and folder == 'totk':
+        return root
+    return None
+
+
+def shader_list_class(game, root=None):
+    """Load ShaderList from the target game's scripts/shader_list.py so OOT's mesh rows and headers stay intact."""
+    owner = _game_root_for(game, root) or Path(root or TOTK)
+    sl_path = owner / 'scripts/shader_list.py'
+    spec = importlib.util.spec_from_file_location(f'_fill_shaders_list_{game or "default"}', sl_path)
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    return mod.ShaderList
+
+
+def translator_service(tree, game=None):
     """The native translator: the work tree's build, else the checked-in binary for this Mac."""
     # platform.machine() follows the interpreter: a Python running under Rosetta reports x86_64 on an arm64 Mac.
     # The shipped binary is arm64 and the kernel runs it natively, so always consider arm64 as well.
     arches = [platform.machine()] + (['arm64'] if platform.machine() != 'arm64' else [])
+    fallback = _game_root_for(game)
+    roots = [tree] + ([fallback] if fallback is not None and fallback != tree else [])
     candidates = [tree/'build/shader-service/totk_xlate'] + \
-                 [root/f'prebuilt/macos-{arch}/totk_xlate' for arch in arches for root in (tree, TOTK)]
+                 [root/f'prebuilt/macos-{arch}/totk_xlate' for arch in arches for root in roots]
     for path in candidates:
         if os.access(path, os.X_OK): return path
     raise RuntimeError('missing shader translator; looked for ' + ', '.join(str(p) for p in candidates))
@@ -62,9 +125,13 @@ def append_contribution(contrib, rows):
     return len(fresh)
 
 
-def chain():
-    for line in (TOTK/'third_party/d2r_gfx/gfx/nvn/dmsh_chain.h').read_text().splitlines():
-        if line.startswith('#define DMSH_CHAIN') and '/* game: totk' in line: return line.split('"')[1]
+def chain(game=None, tree=None):
+    tag = '/* game: oot' if (game == 'oot' or (game is None and TOTK.name == 'oot')) else '/* game: totk'
+    owner = _game_root_for(game)
+    candidates = [p / 'third_party/d2r_gfx/gfx/nvn/dmsh_chain.h' for p in (tree, owner, TOTK) if p is not None]
+    header = next((p for p in candidates if p.is_file()), TOTK / 'third_party/d2r_gfx/gfx/nvn/dmsh_chain.h')
+    for line in header.read_text().splitlines():
+        if line.startswith('#define DMSH_CHAIN') and tag in line: return line.split('"')[1]
     raise RuntimeError('DMSH_CHAIN not found')
 
 
@@ -98,12 +165,12 @@ def load_requests(folder):
     return good
 
 
-def translate(rqs, tree, out, ch):
+def translate(rqs, tree, out, ch, game=None):
     """Translate the variants the Mac cache does not have yet, as the runtime does (totk_rt_variant)."""
     todo = [rq for rq in rqs if not (out/f"{rq['variant']}_b.metal").is_file()]
     print(f'{len(rqs)} requests, {len(todo)} not yet translated on this Mac')
     if not todo: return set()
-    service = translator_service(tree)
+    service = translator_service(tree, game=game)
     spirv_cross = tree/'build/spirv-cross/spirv-cross'
     if not os.access(spirv_cross, os.X_OK): raise RuntimeError(f'missing {spirv_cross}')
     print(f'translator: {service}')
@@ -168,10 +235,10 @@ def main():
     ap = argparse.ArgumentParser(description='Translate the shaders an iOS device missed and push them back to it.')
     ap.add_argument('--tree', type=Path, required=True, help='prepared work tree (build/shader-service, build/spirv-cross)')
     ap.add_argument('--device', default=os.environ.get('TOTK_IOS_DEVICE'), help='devicectl device id (or TOTK_IOS_DEVICE)')
-    ap.add_argument('--bundle-id', default=os.environ.get('TOTK_BUNDLE_ID', 'org.macnativegames.totk'),
-                    help='the app on the device (install_device.py installs it as <IPA bundle id>.<team>)')
-    ap.add_argument('--game', choices=sorted(SHADER_LISTS), help="whose shared shader list decides which variants are new "
-                    "(default: botw for a bundle id with .botw, else totk)")
+    ap.add_argument('--bundle-id', default=os.environ.get('TOTK_BUNDLE_ID'),
+                    help='the app on the device (install_device.py installs it as <IPA bundle id>.<team>; defaults by game)')
+    ap.add_argument('--game', choices=sorted(GAMES), help="whose shared shader list decides which variants are new "
+                    "(default: oot for .oot or oot tree, botw for .botw, else totk)")
     ap.add_argument('--from-cache', type=Path, metavar='DIR', help="pack the variants of this Mac cache folder (rt-<chain>, "
                     "e.g. ~/Library/Application Support/MacNativeGames/BotW/shader-cache/rt-...) instead of device requests")
     ap.add_argument('--seed', type=Path, metavar='DIR', help='--from-cache: leave out the variants this seed has (the IPA\'s: '
@@ -186,8 +253,10 @@ def main():
     args = ap.parse_args()
     if not args.requests and not args.device and not args.from_cache: raise RuntimeError('give --device (or TOTK_IOS_DEVICE), --requests or --from-cache')
     if not args.no_push and not args.device: raise RuntimeError('pushing needs --device (or TOTK_IOS_DEVICE); use --no-push')
-    tree = args.tree.resolve(); ch = chain(); env = xcode_env()
-    shader_list = SHADER_LISTS[args.game or ('botw' if '.botw' in args.bundle_id else 'totk')]
+    game, args.bundle_id = resolve_target(args.game, args.bundle_id)
+    tree = args.tree.resolve()
+    shader_list = shader_list_for(game)
+    ch = chain(game, tree); env = xcode_env()
     if args.from_cache: return pack_from_cache(args, tree, ch, env)
     out = tree/f'build/shader-cache/rt-{ch}'; out.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='totk-shader-fill-'))
@@ -217,7 +286,7 @@ def main():
             # the wrapper would otherwise report success and the user would never retry.
             if incomplete: raise RuntimeError('could not read Documents/shader-requests; unlock the device, keep it connected and retry')
             print('no shader requests from the device'); return
-        failed = translate(rqs, tree, out, ch)
+        failed = translate(rqs, tree, out, ch, game=game)
         variants = sorted({rq['variant'] for rq in rqs} - failed)
         if not variants: raise RuntimeError('no variant could be translated')
         name = time.strftime('%Y%m%d-%H%M%S'); pack = work/name; pack.mkdir()
@@ -228,6 +297,7 @@ def main():
         # The pack's index rows are written by build_pack, so the list is merged from the pack after it is built.
         # The contribution file is shared by both games (the inbox merge sorts each row by its shader key); the
         # game's own list decides which variants are new.
+        ShaderList = shader_list_class(game)
         shared = ShaderList.load(shader_list); before = set(shared.variants); shared.add_cache(pack)
         new = sorted(shared.variants - before)
         if new:
