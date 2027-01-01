@@ -135,6 +135,8 @@ class WriteLog(unittest.TestCase):
     def test_only_the_switch_2_games_own_translators(self):
         for folder in OWN:
             self.assertIn(LOG_FIX, recipe(folder + '/prebuilt/macos-arm64'), folder)
+        self.assertIn(LOG_FIX, recipe('games/totk2/prebuilt/ios-arm64', 'libtotk_xlate.patches'))
+        self.assertIn(LOG_FIX, recipe('games/botw2/prebuilt/ios-arm64', 'libtotk_xlate.patches'))
         self.assertNotIn(LOG_FIX, recipe('games/totk/prebuilt/macos-arm64'))
         self.assertNotIn(LOG_FIX, recipe('games/totk/prebuilt/ios-arm64', 'libtotk_xlate.patches'))
 
@@ -142,7 +144,10 @@ class WriteLog(unittest.TestCase):
         marker = 'simdgroup_float8x8 d0, d1;'.encode('utf-16-le')
         for folder in OWN:
             self.assertIn(marker, (ROOT / folder / 'prebuilt/macos-arm64/totk_xlate').read_bytes(), folder)
+        self.assertIn(marker, (ROOT / 'games/totk2/prebuilt/ios-arm64/libtotk_xlate.a').read_bytes(), 'games/totk2 ios')
+        self.assertIn(marker, (ROOT / 'games/botw2/prebuilt/ios-arm64/libtotk_xlate.a').read_bytes(), 'games/botw2 ios')
         self.assertNotIn(marker, (ROOT / 'games/totk/prebuilt/macos-arm64/totk_xlate').read_bytes(), 'the shared translator stays as it was')
+        self.assertNotIn(marker, (ROOT / 'games/totk/prebuilt/ios-arm64/libtotk_xlate.a').read_bytes(), 'the shared iOS translator stays as it was')
 
 
 if __name__ == '__main__':

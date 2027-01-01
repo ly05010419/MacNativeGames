@@ -95,8 +95,15 @@ class ImageTransferTests(OfflineTest):
         self.assertEqual(self.writes[0], ('romfs.sha256', f'copying {self.sha} {len(self.payload)}\n'.encode()))
         self.assert_complete()
 
-    def test_same_sha_resume_with_the_sized_marker(self):
+    def test_legacy_untracked_sized_copying_marker_retransfers_all_parts(self):
+        self.remote = {name: b'X' * len(data) for name, data in self.remote.items()}
         self.remote['romfs.sha256'] = f'copying {self.sha} {len(self.payload)}\n'.encode()
+        self.push()
+        self.assertEqual(self.written_parts(), ['romfs.bin.000', 'romfs.bin.001', 'romfs.bin.002'])
+        self.assert_complete()
+
+    def test_tracked_resume_with_all_done_only_commits_marker(self):
+        self.remote['romfs.sha256'] = f'copying {self.sha} {len(self.payload)} done=0,1,2\n'.encode()
         self.push()
         self.assertEqual(self.writes, [('romfs.sha256', (self.sha + '\n').encode())])
 
@@ -127,18 +134,20 @@ class ImageTransferTests(OfflineTest):
         self.assertEqual(len(self.written_parts()), 3)
         self.assert_complete()
 
-    def test_same_sha_resume_skips_only_exact_complete_parts(self):
-        self.remote['romfs.sha256'] = ('copying ' + self.sha + '\n').encode()
+    def test_tracked_resume_skips_only_listed_exact_complete_parts(self):
+        self.remote['romfs.sha256'] = f'copying {self.sha} {len(self.payload)} done=0,1\n'.encode()
         self.remote['romfs.bin.001'] = b'e'
         del self.remote['romfs.bin.002']
         self.push()
         self.assertEqual(self.written_parts(), ['romfs.bin.001', 'romfs.bin.002'])
         self.assert_complete()
 
-    def test_same_sha_complete_resume_only_commits_its_marker(self):
+    def test_legacy_untracked_copying_marker_retransfers_all_parts(self):
+        self.remote = {name: b'X' * len(data) for name, data in self.remote.items()}
         self.remote['romfs.sha256'] = ('copying ' + self.sha + '\n').encode()
         self.push()
-        self.assertEqual(self.writes, [('romfs.sha256', (self.sha + '\n').encode())])
+        self.assertEqual(self.written_parts(), ['romfs.bin.000', 'romfs.bin.001', 'romfs.bin.002'])
+        self.assert_complete()
 
     def test_marker_read_failure_stops_before_any_write(self):
         self.remote['romfs.sha256'] = (self.sha + '\n').encode()

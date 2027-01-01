@@ -168,6 +168,12 @@ class Bw2Patches(unittest.TestCase):
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
                 self.assertIn('veneer space in use', result.stdout)
 
+    def test_ios_export_keeps_own_heaps_and_bakes_every_patch(self):
+        result = self.run_mode('switch', TOTK_EXPORT_IOS='1', TOTK_REALTIME='0', TOTK_PAD_REPEAT='0', TOTK_OUTPUT_RES='0')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('iOS export: the game\'s own heaps', result.stderr)
+        self.assertIn('heaps: GPU 460 MiB, swapchain 192 MiB, root and memory +0 MiB', result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

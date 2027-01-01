@@ -44,13 +44,28 @@ static unsigned bw2_cap_w, bw2_cap_h;   /* the largest canvas of this start; 0 w
 static unsigned bw2_gpu_extra, bw2_swap_extra, bw2_extra;   /* MiB more than the game's own heaps */
 static pthread_once_t bw2_cap_once = PTHREAD_ONCE_INIT;
 
+#if !TARGET_OS_IPHONE
 /* The MiB a heap of <mib> for <from> pixels needs beside them for <to>, in steps of 16. */
 static unsigned bw2_heap_growth(unsigned mib, uint64_t from, uint64_t to) {
     if (to <= from) return 0;
     uint64_t more = (mib * (to - from) + from - 1) / from;
     return (unsigned)((more + 15) & ~15ull);
 }
+#endif
 static void bw2_capacity_decide(void) {
+#if TARGET_OS_IPHONE
+    /* iOS keeps the game's own 2560x1440 heaps and never grows GPU / swapchain / root heaps for 4K or 5K. */
+    bw2_cap_w = BW2_OWN_W; bw2_cap_h = BW2_OWN_H;
+    bw2_gpu_extra = bw2_swap_extra = bw2_extra = 0;
+    fprintf(stderr, "[totk] " EDITION_NAME " resolution: up to %ux%u (iOS: the game's own heaps)\n", bw2_cap_w, bw2_cap_h);
+    return;
+#else
+    if (getenv("TOTK_EXPORT_IOS")) {
+        bw2_cap_w = BW2_OWN_W; bw2_cap_h = BW2_OWN_H;
+        bw2_gpu_extra = bw2_swap_extra = bw2_extra = 0;
+        fprintf(stderr, "[totk] " EDITION_NAME " resolution: up to %ux%u (iOS export: the game's own heaps)\n", bw2_cap_w, bw2_cap_h);
+        return;
+    }
     const char *e = getenv("TOTK_OUTPUT_RES");
     if (e && !strcmp(e, "0")) { fprintf(stderr, "[totk] " EDITION_NAME " resolution: the game's own (TOTK_OUTPUT_RES=0)\n"); return; }
     const int five_k = !access("extracted/" TOTK_GAME_DIR "/native-5k", R_OK);   /* build_app.py --native-5k, or 32 GB and more */
@@ -60,6 +75,7 @@ static void bw2_capacity_decide(void) {
     if (bw2_shadow_res_wanted()) bw2_gpu_extra += SHADOW_RES_HEAP_MIB;
     bw2_swap_extra = bw2_heap_growth(BW2_SWAP_MIB, 3840ull * 2160, px);
     bw2_extra = (bw2_gpu_extra + bw2_swap_extra + 63) & ~63u;
+#endif
 }
 static void edition_canvas_capacity(unsigned *w, unsigned *h) { pthread_once(&bw2_cap_once, bw2_capacity_decide); *w = bw2_cap_w; *h = bw2_cap_h; }
 
@@ -173,6 +189,19 @@ static void bw2_patch_canvas(Module *m, uint64_t page) {
     edition_write(m, words, BW2_COUNT(words));
     bw2_main = m->base;
     atomic_store(&bw2_canvas_page, data);
+#if TARGET_OS_IPHONE
+    {
+        const char *res = getenv("TOTK_OUTPUT_RES");
+        unsigned rw = 0, rh = 0;
+        if (res && *res && strcmp(res, "0") && ns2_parse_resolution(res, &rw, &rh)) edition_canvas_request(rw, rh);
+    }
+#else
+    if (!getenv("TOTK_EXPORT_IOS")) {
+        const char *res = getenv("TOTK_OUTPUT_RES");
+        unsigned rw = 0, rh = 0;
+        if (res && *res && strcmp(res, "0") && ns2_parse_resolution(res, &rw, &rh)) edition_canvas_request(rw, rh);
+    }
+#endif
     fprintf(stderr, "[totk] " EDITION_NAME " canvas: the settings panel picks it up to %ux%u (swapchain %ux%u); heaps: GPU %u MiB, swapchain %u MiB, root and memory +%u MiB\n",
             cw, ch, swap_w, swap_h, BW2_GPU_MIB + bw2_gpu_extra, BW2_SWAP_MIB + bw2_swap_extra, bw2_extra);
 }

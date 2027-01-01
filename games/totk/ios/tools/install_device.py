@@ -193,52 +193,112 @@ def device_files(dev, bundle_id, sub):
             sys.exit(f'cannot read {sub} on the device: invalid file listing; no absence was confirmed')
     return {Path(x.get('relativePath', x.get('name', ''))).name: x.get('metadata', {}).get('size', 0) for x in files}   # devicectl's JSON
 
-def push_game_data(dev, bundle_id, image):
-    """The RomFS image into Documents/GameData as romfs.bin.000, .001, ... (ios/Sources/main.m reads it there), then
-    romfs.sha256 naming it, so the next install skips it. While copying, the marker says "copying <sha256>": a copy that
-    stopped (the cable, a locked phone) goes on from the parts of that image already there at their full size."""
+def _parse_tracked_done(marker, copying, parts):
+    """Parse completed part indices from 'copying <sha> <size> done=<csv>'; None if not a valid tracked marker."""
+    prefix = copying + ' done='
+    if not marker or not marker.startswith(prefix):
+        return None
+    rest = marker[len(prefix):]
+    if not rest:
+        return set()
+    done = set()
+    for tok in rest.split(','):
+        if not tok.isdigit():
+            return None
+        idx = int(tok)
+        if idx < 0 or idx >= parts:
+            return None
+        done.add(idx)
+    return done
+
+
+def _format_tracked_marker(copying, done_parts):
+    return f'{copying} done={",".join(str(i) for i in sorted(done_parts))}'
+
+
+def push_split_image(dev, bundle_id, image, dest_sub, label):
+    """Push a RomFS image (main or add-on content) into Documents/<dest_sub> as romfs.bin.000, .001, ..., then
+    romfs.sha256 naming it, so the next install skips it. While copying, the marker says "copying <sha256> <size> done=..."
+    recording each part completed for this SHA so an interrupted swap cannot reuse equal-sized parts from an older image."""
     sha = json.loads((image.parent/'index.json').read_text())['romfs_sha256']
-    size = image.stat().st_size; parts = (size + PART - 1) // PART
-    have = device_files(dev, bundle_id, 'Documents/GameData')
+    size = image.stat().st_size; parts = max(1, (size + PART - 1) // PART)
+    have = device_files(dev, bundle_id, dest_sub)
     expected_sizes = {f'romfs.bin.{i:03d}': min(PART, size - i * PART) for i in range(parts)}
     # the size too, so the game's boot screen shows how far the copy is and starts when it is done (ios/Sources/main.m
-    # game_data_ready; user 2026-11-19: "传输的时候 有进度"); a marker of an older install names the image alone
+    # game_data_ready; user 2026-11-19: "传输的时候 有进度")
     copying = f'copying {sha} {size}'
-    older = f'copying {sha}'
     marker = None
-    if have.get('romfs.sha256') in (64 + 1, len(copying) + 1, len(older) + 1):
+    marker_size = have.get('romfs.sha256')
+    if marker_size and marker_size <= 4096:
         with tempfile.TemporaryDirectory() as d:
             got = Path(d)/'romfs.sha256'
             r = subprocess.run(['xcrun','devicectl','device','copy','from','--device',dev,'--domain-type','appDataContainer',
-                                '--domain-identifier',bundle_id,'--source','Documents/GameData/romfs.sha256','--destination',got], capture_output=True)
+                                '--domain-identifier',bundle_id,'--source',f'{dest_sub}/romfs.sha256','--destination',got], capture_output=True)
             if r.returncode or not got.is_file():
-                sys.exit('game data: cannot read the existing image marker; keep the device unlocked and connected, then retry')
+                sys.exit(f'{label}: cannot read the existing image marker; keep the device unlocked and connected, then retry')
             marker = got.read_text().strip()
     if marker == sha and all(have.get(name) == length for name, length in expected_sizes.items()):
-        print('game data: the device already has this image'); return
-    # Equal lengths alone cannot identify an image. Reuse complete parts only after reading a marker of this SHA.
-    # A committed image with a truncated part can be repaired too, after marking the transfer in progress again.
-    resume = marker in (sha, copying, older)
-    print(f'game data: copying {size / 2**30:.1f} GiB in {parts} parts (once; later installs keep it)' +
+        print(f'{label}: the device already has this image'); return
+    # Equal lengths alone cannot identify an image. Only a tracked marker ('copying <sha> <size> done=...') or an
+    # already-committed marker (marker == sha) can skip complete parts; legacy untracked copying markers without done=
+    # degrade safely to a full transfer so an interrupted package swap can never keep stale equal-sized parts.
+    tracked_done = _parse_tracked_done(marker, copying, parts)
+    if tracked_done is not None:
+        done_parts = {i for i in tracked_done if have.get(f'romfs.bin.{i:03d}') == expected_sizes[f'romfs.bin.{i:03d}']}
+        resume = bool(done_parts)
+        initial_marker = None
+    elif marker == sha:
+        done_parts = {i for i in range(parts) if have.get(f'romfs.bin.{i:03d}') == expected_sizes[f'romfs.bin.{i:03d}']}
+        resume = True
+        initial_marker = copying
+    else:
+        done_parts = set()
+        resume = False
+        initial_marker = _format_tracked_marker(copying, done_parts)
+    print(f'{label}: copying {size / 2**30:.1f} GiB in {parts} parts (once; later installs keep it)' +
           (', going on from the parts already there' if resume else ''), flush=True)
     with tempfile.TemporaryDirectory() as d, open(image, 'rb') as src:
         def copy(local, name):
             for attempt in range(3):
                 r = subprocess.run(['xcrun','devicectl','device','copy','to','--device',dev,'--domain-type','appDataContainer',
-                                    '--domain-identifier',bundle_id,'--source',str(local),'--destination',f'Documents/GameData/{name}'],
+                                    '--domain-identifier',bundle_id,'--source',str(local),'--destination',f'{dest_sub}/{name}'],
                                    capture_output=True, text=True)
                 if r.returncode == 0: return
                 print(f'  {name}: copy failed (attempt {attempt + 1} of 3): {(r.stderr or r.stdout).strip().splitlines()[-1:]}', flush=True)
                 time.sleep(10)
-            sys.exit(f'game data: {name} could not be copied (keep the device unlocked and connected); run this again to go on from there')
-        if marker not in (copying, older): (Path(d)/'romfs.sha256').write_text(copying + '\n'); copy(Path(d)/'romfs.sha256', 'romfs.sha256')   # until every part is there
-        prog = Progress('game data', size)
+            sys.exit(f'{label}: {name} could not be copied (keep the device unlocked and connected); run this again to go on from there')
+        if initial_marker is not None:
+            (Path(d)/'romfs.sha256').write_text(initial_marker + '\n'); copy(Path(d)/'romfs.sha256', 'romfs.sha256')   # until every part is there
+        prog = Progress('game data', size) if label == 'game data' else Progress(label, size)
         for i in range(parts):
             part = Path(d)/f'romfs.bin.{i:03d}'; length = min(PART, size - i * PART)
-            if resume and have.get(part.name) == length:
+            if i in done_parts and have.get(part.name) == length:
                 src.seek(length, os.SEEK_CUR); prog.skip(f'part {i + 1}/{parts}', length); continue
             part.write_bytes(src.read(PART)); prog.part(f'part {i + 1}/{parts}', length, lambda: copy(part, part.name)); part.unlink()
+            done_parts.add(i)
+            if len(done_parts) < parts:
+                (Path(d)/'romfs.sha256').write_text(_format_tracked_marker(copying, done_parts) + '\n')
+                copy(Path(d)/'romfs.sha256', 'romfs.sha256')
         (Path(d)/'romfs.sha256').write_text(sha + '\n'); copy(Path(d)/'romfs.sha256', 'romfs.sha256')
+
+def push_game_data(dev, bundle_id, image):
+    """The RomFS image into Documents/GameData as romfs.bin.000, .001, ... (ios/Sources/main.m reads it there)."""
+    push_split_image(dev, bundle_id, image, 'Documents/GameData', 'game data')
+
+def external_aoc_packs(app):
+    """Pack indices in GameData/aoc/ whose runtime-index.bin is bundled while romfs.bin stays outside in Documents."""
+    aoc = app / 'GameData/aoc'
+    if not aoc.is_dir(): return []
+    return sorted(p.name for p in aoc.iterdir()
+                  if p.is_dir() and (p / 'runtime-index.bin').is_file() and not (p / 'romfs.bin').is_file())
+
+def push_aoc_data(dev, bundle_id, aoc_dir, packs):
+    """Push external add-on content RomFS images into Documents/GameData/aoc/<index>/ as 1 GiB parts."""
+    for idx in packs:
+        img = aoc_dir / idx / 'romfs.bin'
+        if not img.is_file():
+            sys.exit(f'add-on content {idx}: missing {img}')
+        push_split_image(dev, bundle_id, img, f'Documents/GameData/aoc/{idx}', f'add-on content {idx}')
 
 def write_pack(seed, names, d, folder, size, done):
     """The files `names` of `seed` as one stream (ios/Sources/main.m seed_unpack: "TOTKPACK1", then per file a u16 name
@@ -363,6 +423,7 @@ def main():
     ap.add_argument('--team', help='Apple team ID (default: the only team with an Apple Development certificate)')
     ap.add_argument('--bundle-id', help='default: the build\'s identifier (org.macnativegames.totk or .botw) + .<team>, so it is free to register on your team')
     ap.add_argument('--game-data', type=Path, help='romfs.bin (index.json beside it) for an IPA built with --ios-game-data documents')
+    ap.add_argument('--aoc-data', type=Path, help='aoc/ folder holding <index>/romfs.bin (+ index.json) for external add-on content packs (defaults to ../aoc beside --game-data when needed)')
     ap.add_argument('--allow-device-fill', action='store_true', help='install although the app carries pipelines for other GPUs only (the first start then builds them on the device)')
     ap.add_argument('--wifi', action='store_true', help='install on an iPhone / iPad that is not on the cable (slow; 14 GiB of game data over Wi-Fi took about 2 minutes per GiB and dropped)')
     a = ap.parse_args()
@@ -418,6 +479,9 @@ def main():
     print('installing over Wi-Fi' if dev['hardwareProperties'].get('platform') == 'visionOS' else 'installing (a few minutes over the cable)')
     run(['xcrun','devicectl','device','install','app','--device',dev['identifier'],app])
     if a.game_data: push_game_data(dev['identifier'], bundle_id, a.game_data)
+    needed_aoc = external_aoc_packs(app)
+    aoc_dir = a.aoc_data or (a.game_data.parent.parent / 'aoc' if a.game_data and needed_aoc and (a.game_data.parent.parent / 'aoc').is_dir() else None)
+    if aoc_dir and needed_aoc: push_aoc_data(dev['identifier'], bundle_id, aoc_dir, needed_aoc)
     if seed := seed_beside(a.ipa, app):
         push_seed(dev['identifier'], bundle_id, seed)
     management = 'Device Management' if dev['hardwareProperties'].get('platform') == 'visionOS' else 'VPN & Device Management'

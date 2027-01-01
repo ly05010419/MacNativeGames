@@ -21,9 +21,6 @@
 #include <pthread.h>
 #include <unistd.h>
 
-#if TARGET_OS_IPHONE
-#error "Breath of the Wild NS2 has no iOS build: its patches write code when the game starts"
-#endif
 #define EDITION_NAME "Breath of the Wild NS2"
 #include "ns2_edition_patches.h"   /* checked words, veneers, the measured frame step */
 #include "botw_fov.h"              /* field of view parsing, clamping and data-page slot offsets */
@@ -69,7 +66,15 @@ _Static_assert(BW2_MOUSE >= BW2_VENEERS && (BW2_MOUSE & 15) == 0 &&
 #define BW2_COUNT(a) ((unsigned)(sizeof(a) / sizeof *(a)))
 #define BW2_NOP 0xd503201fu
 
-static int bw2_off(const char *name) { const char *e = getenv(name); return e && !strcmp(e, "0"); }
+static int bw2_off(const char *name) {
+#if TARGET_OS_IPHONE
+    (void)name;
+    return 0;
+#else
+    if (getenv("TOTK_EXPORT_IOS")) return 0;
+    const char *e = getenv(name); return e && !strcmp(e, "0");
+#endif
+}
 
 /* The real-time step: ksys::VFR::calc (1.9.0 main+0x151d484) joins its ratio paths at main+0x13cc988, where x9 is free
    (set again at main+0x13cc9a8) and the flags are not read again: the store of s1 to the ratio (+0x3c) now runs every
@@ -296,7 +301,9 @@ static void bw2_shadow_res_init(void) {
     atomic_store_explicit(&g_bw2_shadow_saved, g_bw2_shadow.saved, memory_order_release);
 }
 static void bw2_shadow_res_read(void) { pthread_once(&g_bw2_shadow_once, bw2_shadow_res_init); }
+#if !TARGET_OS_IPHONE
 static int bw2_shadow_res_wanted(void) { bw2_shadow_res_read(); return g_bw2_shadow.applied != 0; }
+#endif
 static void bw2_patch_shadow_res(Module *m) {
     const char *env = getenv("TOTK_SHADOW_RES");
     bw2_shadow_res_read();
@@ -664,10 +671,12 @@ static void bw2_patch_phys_tick(Module *m, uint64_t page, uint64_t block) {
     edition_write(m, words, BW2_COUNT(words));
     fprintf(stderr, "[totk] " EDITION_NAME ": Havok deactivation paced at 30 fps console steps, slow-body damping and sleep speed scaled to the step (TOTK_PHYS_TICK=0: as shipped)\n");
 }
+#if !TARGET_OS_IPHONE
 #include "botw_mouse_camera.h"
 _Static_assert(BW2_MOUSE_WORDS == BW2_MOUSE_CAMERA_VENEER_WORDS, "bw2 mouse camera veneer word count mismatch");
 #include "botw_picked.h"
 #include "bw2_font_capture.h"
+#endif
 
 /* Pre-rendered movies (the memories, the intro; 30 WebM files in Movie/, all 1920x1080 at 30.000 fps): as in 1.9.0
    (game_patches_botw.c:2585), the movie player advances one movie frame per game frame, and MoviePlayer::start
@@ -705,14 +714,18 @@ static void bw2_patches(Module *m) {
     if (BW2_MOVIE_WORD + 8 <= m->size) atomic_store_explicit(&g_bw2_main, m->base, memory_order_release);
     bw2_patch_canvas(m, page);
     const uint64_t block = edition_veneer_block(m, BW2_VENEERS_ALL);
+#if !TARGET_OS_IPHONE
     bw2_patch_font_size(m, page, block + BW2_FONT_TYPING);
     bw2_patch_capture_res(m, block + BW2_CAPTURE);
+#endif
     bw2_patch_shadow_res(m);
     botw_aspect_install(m);
     bw2_patch_pouch(m, page, block + BW2_POUCH);
     bw2_patch_fov(m, page, block + BW2_FOV);
-    bw2_patch_mouse_camera(m, page, block + BW2_MOUSE);
+#if !TARGET_OS_IPHONE
+    if (!getenv("TOTK_EXPORT_IOS")) bw2_patch_mouse_camera(m, page, block + BW2_MOUSE);
     patch_picked(m);
+#endif
     if (bw2_off("TOTK_REALTIME")) {   /* the others read the page the step fills */
         fprintf(stderr, "[totk] " EDITION_NAME " frame step as shipped (TOTK_REALTIME=0): one fixed step per frame\n");
         return;
