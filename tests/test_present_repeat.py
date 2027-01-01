@@ -21,8 +21,9 @@ class PresentRepeat(unittest.TestCase):
 
     def test_wiring(self):
         mtl = (NVN / 'nvn_mtl.m').read_text()
-        fits = mtl[mtl.index('static int repeat_fits(double period) {'):mtl.index('static void present_again(')]
-        self.assertIn('mfx_enabled() || hdr_on() || nogpu()', fits)
+        fits = mtl[mtl.index('static int repeat_fits(double period, int hdr_frame) {'):mtl.index('static void present_again(')]
+        self.assertIn('mfx_enabled() || hdr_frame || nogpu()', fits)
+        self.assertNotIn('hdr_on()', fits)
         self.assertIn('nvn_repeat_ticks(mtl_link_hz(), front_display_variable(), period)', fits)
         again = mtl[mtl.index('static void present_again('):]
         again = again[:again.index('\n}\n')]

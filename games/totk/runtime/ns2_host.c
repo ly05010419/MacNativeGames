@@ -1,9 +1,10 @@
 /* Switch 2 SDK calls that go through services this host does not serve (GAME_NS2; docs/ns2-port.md). Each is what an offline
-   Mac has to report: no HDR or VRR output, no Joy-Con 2 mouse sensor, a fixed graphics scale tier (GameShare: console_pages.c).
+   Mac has to report: no VRR output, no Joy-Con 2 mouse sensor, a fixed graphics scale tier (GameShare: console_pages.c).
    The behaviour is ported from seedds/nxnative (MIT): commit 8dd0c98a (dm/host/hle_misc.c, hle_hid.c, hle_oe.c, hle_audren.c,
    dm/gfx/hle_vi.c) and its nv::InitCheck (dm/gfx/hle_nv.c), all found on Donkey Kong Bananza. They are matched by the
    game's imports (runtime_override, services.c), like every other host function here. */
 #include "runtime.h"
+#include <math.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -12,13 +13,34 @@
 
 typedef uint32_t Result;
 #define RES_OK 0u
+static atomic_int ns2_hdr_output;
+int ns2_hdr_output_active(void) { return atomic_load(&ns2_hdr_output); }
 
 /* ---------- vi: HDR, VRR and extended swap intervals ----------
    The SDK checks the display against its own default display object and forwards the layer to vi2, whose layer the host
-   never made (Bananza: a call through null from SetLayerNextHdrContentGamutMetadata). The host presents SDR at a fixed
-   refresh rate: HdrOutputFormat 0 is SDR; paper white is BT.2408's 203 nits, read only when HDR is on. */
+   never made (Bananza: a call through null from SetLayerNextHdrContentGamutMetadata). HDR status follows the Mac EDR
+   frontend for Tears of the Kingdom Switch 2 Edition, which has a native game HDR path; the other Switch 2 titles still
+   report SDR. HdrOutputFormat 0 is SDR and 1 is HDR; paper white is BT.2408's 203 nits. */
+#if defined(GAME_TOTK2) && TARGET_OS_OSX
+extern int front_hdr_native_enabled(void);
+extern float front_hdr_potential(void);
+#endif
 static Result vi_hdr_status(uint8_t *on, uint32_t *fmt, uint16_t *peak, const void *disp) {
-    (void)disp; if (on) *on = 0; if (fmt) *fmt = 0; if (peak) *peak = 0; return RES_OK; }
+    (void)disp;
+    int hdr = 0; uint16_t nits = 0;
+#if defined(GAME_TOTK2) && TARGET_OS_OSX
+    /* BT.2446 deliberately leaves the game in SDR so the presenter can inverse-tone-map its 8-bit output. Only Game's
+       HDR tells the game to use its own HDR route. Report stable display potential because the game may cache this. */
+    float headroom = front_hdr_potential();
+    hdr = front_hdr_native_enabled() && headroom > 1.001f;
+    if (hdr) nits = (uint16_t)fminf(fmaxf(roundf(headroom * 203.0f), 1.0f), 10000.0f);
+    atomic_store(&ns2_hdr_output, hdr);
+    static atomic_int last = ATOMIC_VAR_INIT(-1);
+    int old = atomic_exchange(&last, hdr);
+    if (old != hdr) fprintf(stderr, "[ns2] vi::QueryDisplayHdrStatus: %s, format %d, peak %u nits (Mac EDR)\n",
+                            hdr ? "HDR" : "SDR", hdr, nits);
+#endif
+    if (on) *on = (uint8_t)hdr; if (fmt) *fmt = (uint32_t)hdr; if (peak) *peak = nits; return RES_OK; }
 static Result vi_paper_white(uint16_t *nits, const void *disp) { (void)disp; if (nits) *nits = 203; return RES_OK; }
 static Result vi_vrr_supported(uint8_t *on, const void *disp) { (void)disp; if (on) *on = 0; return RES_OK; }
 static Result vi_set_vrr(void *disp, unsigned on) { (void)disp; (void)on; return RES_OK; }

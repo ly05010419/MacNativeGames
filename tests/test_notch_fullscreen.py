@@ -367,14 +367,22 @@ int main(int argc, char **argv) { @autoreleasepool {
     assert([rows[0].title isEqualToString:@"Overlay"]);
     assert([rows[displayCount - 1].title isEqualToString:@"Full screen around the notch"]);
 #ifdef GAME_TOTK2
-    /* Display 9 + Input 17 (with Button prompts and Auto-attach) + User 2 + Effects 11 + Clarity 4 = 43 */
-    assert(rows.count == 43);
+    /* Display 9 + Input 17 (with Button prompts and Auto-attach) + User 2 + Effects 14 (11 + 3 HDR rows) + Clarity 4 = 46 */
+    assert(rows.count == 46);
     assert(count_page(rows, SETTINGS_PAGE_INPUT) == 17);
+    assert(count_page(rows, SETTINGS_PAGE_EFFECTS) == 14);
     assert(count_page(rows, SETTINGS_PAGE_CLARITY) == 4);
+    TOTKSettingRow *hdrRow = find_row(rows, @"HDR / EDR");
+    assert(hdrRow && ([hdrRow.choices isEqualToArray:@[@"Off", @"BT.2446 (SDR to HDR)", @"Game's HDR"]]));
+    assert(find_row(rows, @"HDR game brightness") && find_row(rows, @"HDR highlight boost"));
 #else
-    /* GAME_BOTW2: Display 9 + Input 15 (no Button prompts) + User 2 + Effects 14 (with Colour filter and HDR / EDR) = 40 */
+    /* GAME_BOTW2: Display 9 + Input 15 (no Button prompts) + User 2 + Effects 14 (with Colour filter and 2 RenoDX HDR rows) = 40 */
     assert(rows.count == 40);
     assert(count_page(rows, SETTINGS_PAGE_INPUT) == 15);
+    assert(count_page(rows, SETTINGS_PAGE_EFFECTS) == 14);
+    TOTKSettingRow *hdrRow = find_row(rows, @"HDR / EDR");
+    assert(hdrRow && ([hdrRow.choices isEqualToArray:@[@"Off", @"Auto (on an HDR screen)", @"On"]]));
+    assert(find_row(rows, @"HDR game brightness") && !find_row(rows, @"HDR highlight boost"));
 #endif
 
     TOTKSettingRow *aspectRow = find_row(rows, @"Aspect ratio");

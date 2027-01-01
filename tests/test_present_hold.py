@@ -87,7 +87,10 @@ class HoldWiring(unittest.TestCase):
         self.assertIn('int link_paced = mtl_link_active() && !uncapped_now() && !mfx_own_clock();', acquire)
         self.assertIn('mtl_link_paced_ticks(link_paced ? present_ticks(o) : 0);', acquire)
         self.assertIn('if (link_paced) { if (mtl_link_wait_tick(', acquire, 'the same condition paces the frame')
-        self.assertIn('atomic_load(&g_link_paced_ticks)}', function_body(self.mtl, 'uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {'))
+        self.assertRegex(
+            function_body(self.mtl, 'uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {'),
+            r'\(pq_item\)\{[^;]*atomic_load\(&g_link_paced_ticks\)',
+        )
 
     def test_own_clock_at_60_is_oot_and_botw2_macos_on_promotion_only(self):
         """30 a second stays on the refreshes (measured worse by our clock), as do other games, iOS, and fixed displays."""
