@@ -4097,9 +4097,7 @@ static void set_time_constraint(uint64_t period_ns);
 static void rt_comp_tick(uint64_t period_ns);
 static int g_uncapped;   // TOTK_UNCAPPED configured, see present_cfg; suspended while frame interpolation paces the game (uncapped_now)
 static int g_paced_hz;   // the display-following rate, used instead of the uncapped clock while interpolation paces the game
-#ifdef GAME_SPLR
 static int g_hz = -1;
-#endif
 #include "totk_mfx_mode.h"   /* totk_mfx.m: frame interpolation mode of this game frame (TOTK_MFX, key 2) */
 /* TOTK: frame interpolation at 30 fps or at half the refresh rate paces the game itself, so it suspends the uncapped mode;
    the uncapped interpolation mode keeps it. Key 2 cycles the modes at run time (2026-10-16 night). */
@@ -4140,24 +4138,165 @@ void nvn_fps_lock_set(int fps) {
     if (atomic_exchange(&g_fps_lock, fps) != fps) { if (fps) LOG("[nvn] 锁帧：%d 帧", fps); else LOG("[nvn] 锁帧：关"); }
 }
 int nvn_fps_lock(void) { return atomic_load(&g_fps_lock); }
-/* The rate the game is held at now (0: not held): a cutscene's own rate first (runtime_cutscene_fps), then 30 for a movie or
-   the phone's hold, then 30 / 40 / 50 / 60 for interpolation 30+30 / 40+40 / 50+50 / 60+60, else the frame lock. */
-static int game_hold_fps(void) {
+int dm_thermal_now(void);   // weak default below (-1 on Mac); strong definition in frontend_ios.m on iOS
+/* TOTK_THERMAL_GUARD (default 1 on iOS, 0 on macOS; 0 disables): watches dm_thermal_now() (0=nominal, 1=fair,
+   2=serious, 3=critical), logs state transitions, and applies a hysteresis frame-rate ceiling without overriding a
+   lower user cap: Serious -> 40 fps on 120 Hz / 30 fps on 60 Hz, Critical -> 30 fps, recover only after >=5s at <=Fair. */
+enum { THERMAL_NOMINAL = 0, THERMAL_FAIR = 1, THERMAL_SERIOUS = 2, THERMAL_CRITICAL = 3 };
+#define THERMAL_RECOVER_NS (5000000000ull)
+typedef struct {
+    int last_state;       /* -1 = unseen, else 0..3 */
+    int active_level;     /* 0 = none, 2 = serious, 3 = critical */
+    int cooling;          /* 1 while timing recovery at <= Fair */
+    uint64_t cool_since;  /* monotonic ns when <= Fair began */
+} thermal_guard_state;
+static const char *thermal_state_name(int st) {
+    switch (st) {
+    case THERMAL_NOMINAL:  return "nominal";
+    case THERMAL_FAIR:     return "fair";
+    case THERMAL_SERIOUS:  return "serious";
+    case THERMAL_CRITICAL: return "critical";
+    default:               return "unknown";
+    }
+}
+static int thermal_guard_enabled(void) {
+    static _Atomic int on = -1;
+    int v = atomic_load(&on);
+    if (v < 0) {
+        const char *e = getenv("TOTK_THERMAL_GUARD");
+#if TARGET_OS_IPHONE
+        v = !(e && !strcmp(e, "0"));
+#else
+        v = e && *e && strcmp(e, "0") != 0;
+#endif
+        int expected = -1;
+        if (atomic_compare_exchange_strong(&on, &expected, v)) {
+#if TARGET_OS_IPHONE
+            if (!v) LOG("[thermal] guard disabled (TOTK_THERMAL_GUARD=0)");
+#endif
+        } else {
+            v = expected;
+        }
+    }
+    return v;
+}
+static int thermal_guard_ceiling_for(int active_level, int display_hz) {
+    if (active_level >= THERMAL_CRITICAL) return 30;
+    if (active_level == THERMAL_SERIOUS) return display_hz >= 120 ? 40 : 30;
+    return 0;
+}
+static int thermal_guard_step(thermal_guard_state *s, int state, uint64_t now, int display_hz, int *recovered) {
+    if (recovered) *recovered = 0;
+    if (state < 0) return thermal_guard_ceiling_for(s->active_level, display_hz);
+    if (state >= THERMAL_CRITICAL) {
+        s->active_level = THERMAL_CRITICAL;
+        s->cooling = 0;
+        s->cool_since = 0;
+    } else if (state == THERMAL_SERIOUS) {
+        if (s->active_level < THERMAL_SERIOUS) s->active_level = THERMAL_SERIOUS;
+        s->cooling = 0;
+        s->cool_since = 0;
+    } else if (s->active_level > 0) {
+        if (!s->cooling) {
+            s->cooling = 1;
+            s->cool_since = now;
+        } else if (now >= s->cool_since && now - s->cool_since >= THERMAL_RECOVER_NS) {
+            s->active_level = 0;
+            s->cooling = 0;
+            s->cool_since = 0;
+            if (recovered) *recovered = 1;
+        }
+    }
+    return thermal_guard_ceiling_for(s->active_level, display_hz);
+}
+static int apply_thermal_ceiling(int base_fps, int clock_hz, int therm_fps) {
+    if (therm_fps <= 0) return base_fps;
+    if (base_fps > 0) return therm_fps < base_fps ? therm_fps : base_fps;
+    if (clock_hz > 0 && therm_fps >= clock_hz) return 0;
+    return therm_fps;
+}
+/* Display ticks for a held rate, ensuring a thermal-only hold never shortens a longer non-held period
+   (e.g. 60 Hz display, 40 Hz clock, interval=2 -> 50 ms = 20 fps must stay 3 display ticks, not 2 = 30 fps). */
+static unsigned thermal_effective_ticks(unsigned unheld, int clock_hz, int paced_hz, int hold, int base_hold) {
+    int hz = paced_hz > 0 ? paced_hz : 60;
+    unsigned t = (unsigned)(hz >= hold * 3 / 2 ? (hz + hold / 2) / hold : 1);
+    if (!base_hold && clock_hz > 0) {
+        uint64_t hp = 1000000000ull / (uint64_t)hold;
+        uint64_t bp = (uint64_t)unheld * 1000000000ull / (uint64_t)clock_hz;
+        if (bp > hp) {
+            uint64_t scaled = ((uint64_t)unheld * (uint64_t)hz + (uint64_t)clock_hz - 1ull) / (uint64_t)clock_hz;
+            if (scaled > t) t = (unsigned)scaled;
+        }
+    }
+    return t;
+}
+static thermal_guard_state g_thermal_guard = {-1, 0, 0, 0};
+static pthread_mutex_t g_thermal_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uint64_t g_thermal_last_sample_ns = 0;
+static _Atomic int g_thermal_cap = 0;
+#define THERMAL_SAMPLE_NS (500000000ull)
+static void thermal_guard_tick(uint64_t now) {
+    if (!thermal_guard_enabled()) { atomic_store(&g_thermal_cap, 0); return; }
+    uint64_t prev_sample = atomic_load_explicit(&g_thermal_last_sample_ns, memory_order_relaxed);
+    if (prev_sample && (now < prev_sample || now - prev_sample < THERMAL_SAMPLE_NS)) return;
+    pthread_mutex_lock(&g_thermal_mu);
+    uint64_t cur = now_ns();
+    prev_sample = atomic_load_explicit(&g_thermal_last_sample_ns, memory_order_relaxed);
+    if (prev_sample && (cur < prev_sample || cur - prev_sample < THERMAL_SAMPLE_NS)) {
+        pthread_mutex_unlock(&g_thermal_mu);
+        return;
+    }
+    atomic_store_explicit(&g_thermal_last_sample_ns, cur ? cur : 1ull, memory_order_relaxed);
+    int state = dm_thermal_now();
+    if (state < 0) {
+        atomic_store(&g_thermal_cap, 0);
+        pthread_mutex_unlock(&g_thermal_mu);
+        return;
+    }
+    int paced_hz = __atomic_load_n(&g_paced_hz, __ATOMIC_RELAXED);
+    int hz = paced_hz > 0 ? paced_hz : mtl_link_hz();
+    int prev_state = g_thermal_guard.last_state;
+    int recovered = 0;
+    int cap = thermal_guard_step(&g_thermal_guard, state, cur, hz, &recovered);
+    g_thermal_guard.last_state = state;
+    atomic_store(&g_thermal_cap, cap);
+    pthread_mutex_unlock(&g_thermal_mu);
+    if (prev_state >= 0 && state != prev_state) {
+        LOG("[thermal] state %s(%d) -> %s(%d): ceiling %d fps (display %d Hz)",
+            thermal_state_name(prev_state), prev_state, thermal_state_name(state), state, cap, hz);
+    } else if (prev_state < 0 && state >= THERMAL_SERIOUS) {
+        LOG("[thermal] initial state %s(%d): ceiling %d fps (display %d Hz)",
+            thermal_state_name(state), state, cap, hz);
+    }
+    if (recovered) {
+        LOG("[thermal] recovered after >=5s at <=fair (%s): ceiling released", thermal_state_name(state));
+    }
+}
+/* Base held rate before TOTK_THERMAL_GUARD (0: not explicitly held). */
+static int game_base_hold_fps(void) {
     int cut = runtime_cutscene_fps();
     if (cut > 0) return cut;
-    if (runtime_game_fps_limit() == 30 || phone_holds_30()) return 30;
-    int m = mfx_hold_fps(mfx_enabled());
-#ifdef GAME_SPLR
-    int rate = m ? m : atomic_load(&g_fps_lock);
-#if !TARGET_OS_IPHONE
+    int rate = 0;
+    if (runtime_game_fps_limit() == 30 || phone_holds_30()) rate = 30;
+    else {
+        int m = mfx_hold_fps(mfx_enabled());
+        rate = m ? m : atomic_load(&g_fps_lock);
+    }
+#if defined(GAME_SPLR) && !TARGET_OS_IPHONE
     /* Keep the physical refresh rate for present_ticks. A 120 Hz screen
        needs two refreshes per game frame even with TOTK_UNCAPPED=0. */
-    if (rate > 60 || (!rate && !g_uncapped && g_hz == 60 && g_paced_hz > 60)) rate = 60;
+    if (rate > 60 || (!rate && !g_uncapped && g_hz == 60 && __atomic_load_n(&g_paced_hz, __ATOMIC_RELAXED) > 60)) rate = 60;
 #endif
     return rate;
-#else
-    return m ? m : atomic_load(&g_fps_lock);
-#endif
+}
+/* The rate the game is held at now (0: not held): a cutscene's own rate first (runtime_cutscene_fps), then 30 for a movie or
+   the phone's hold, then 30 / 40 / 50 / 60 for interpolation 30+30 / 40+40 / 50+50 / 60+60, else the frame lock,
+   bounded above by TOTK_THERMAL_GUARD without overriding a lower user cap or lower g_hz clock ceiling. */
+static int game_hold_fps(void) {
+    int rate = game_base_hold_fps();
+    if (runtime_cutscene_fps() > 0) return rate;
+    if (thermal_guard_enabled()) rate = apply_thermal_ceiling(rate, g_hz, atomic_load(&g_thermal_cap));
+    return rate;
 }
 /* The leaderboard's pacing (runtime/board_upload.h): interp is the interpolation mode as the game's held rate (1: on
    without a held rate, 0: off); lock is the rate the game is held at without interpolation (0: not held). */
@@ -4232,6 +4371,7 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
     uint64_t at = *idx < 4 ? o->avail[*idx] : 0, now = dm_detclock_enabled() ? guest_ns() : now_ns(), wait = at > now ? at - now : 0;
     o->follow = 0;   // 1 only where the display link paced this frame: present then restarts the beat at it (nvn_pace_follow); 0: the slot time paced it, as before
     if (!dm_detclock_enabled()) {   // 取图线程登记为时间约束线程（不再只在「来早了」时才登记：热态一直落后时也要声明） | Register the acquire thread as a time-constraint thread (no longer registered only when it "arrived early": it must also declare itself when it is constantly behind in the hot state)
+        thermal_guard_tick(now);
         static uint64_t rt_period; uint64_t period = present_period(o);
         if (period && rt_period != period) { rt_period = period; set_time_constraint(period); }
         rt_comp_tick(period);
@@ -4574,11 +4714,7 @@ static void sleep_until_ns(uint64_t dl) {   // 单调时钟上的绝对时刻 | 
 // Present is fixed at 60 Hz: the adaptive mechanism stepped down at frame 60 in 24/24 real-device logs and never came back up, so for this phase 60 fps is the hard floor.
 // DM_PRESENT_HZ=0 (uncapped frame rate) serves only as an explicit performance profiling switch: some of the game's UI logic counts frames (with the same save, uncapped gives
 // 4181 SaveIndicatorPanel entries and capped at 60 fps gives 0, which matches the ground truth), so uncapped is a semantically wrong way to run and must not be used as a criterion / cross-check / default. Unit tests set it directly with nvn_present_config
-#ifdef GAME_SPLR
 static int g_display_mode;
-#else
-static int g_hz = -1, g_display_mode;
-#endif
 static int g_cfg_scr = -1;   // the display rate present_cfg chose for (-1: set by nvn_present_config, kept)
 /* TOTK_UNCAPPED (Mac and iPhone, default on; =0 off): like vsync off in other games. The game no longer waits for the display: it is
    paced by our own clock at UNCAPPED_HZ, and the display link shows the newest finished frame at every refresh (older ones
@@ -4606,7 +4742,7 @@ static int uncapped_cap(int scr) {
 #endif
     return v < 30 ? 30 : v > UNCAPPED_HZ ? UNCAPPED_HZ : v;
 }
-void nvn_present_config(int hz, int display_mode) { g_hz = g_paced_hz = hz; g_display_mode = display_mode; g_cfg_scr = -1; }
+void nvn_present_config(int hz, int display_mode) { g_hz = hz; __atomic_store_n(&g_paced_hz, hz, __ATOMIC_RELAXED); g_display_mode = display_mode; g_cfg_scr = -1; }
 static void present_cfg(const win_t *o) {
     /* again when the window moved to a display with another refresh rate (mtl_display_hz follows the window) */
     if (g_hz >= 0 && (g_cfg_scr < 0 || mtl_link_hz() == g_cfg_scr)) return;
@@ -4616,12 +4752,13 @@ static void present_cfg(const win_t *o) {
     int scr = mtl_link_hz(); g_cfg_scr = scr;
     const char *e = getenv("DM_PRESENT_HZ"), *rt = getenv("TOTK_REALTIME");
     int realtime = !(rt && !strcmp(rt, "0"));
-    g_hz = g_paced_hz = e ? atoi(e) : (realtime && scr > 0 ? scr : 60);
+    int hz = e ? atoi(e) : (realtime && scr > 0 ? scr : 60);
+    g_hz = hz; __atomic_store_n(&g_paced_hz, hz, __ATOMIC_RELAXED);
     { const char *u = getenv("TOTK_UNCAPPED"), *f60 = getenv("TOTK_FPS60");   // the original 30-frame mode needs fixed pacing; MetalFX interpolation suspends it while on (uncapped_now)
       g_uncapped = !e && realtime && !(u && !strcmp(u, "0")) && !(f60 && !strcmp(f60, "0")); }
 #if defined(GAME_SPLR) && !TARGET_OS_IPHONE
     if (!g_uncapped && g_hz > 60) g_hz = 60;
-    if (scr > 0 && g_hz == 60) g_paced_hz = scr;
+    if (scr > 0 && g_hz == 60) __atomic_store_n(&g_paced_hz, scr, __ATOMIC_RELAXED);
 #endif
     if (g_uncapped) { g_hz = uncapped_cap(scr); LOG("[nvn] 不限帧率（TOTK_UNCAPPED，默认开；=0 关）：不等显示器刷新，自己的时钟上限 %d 帧（TOTK_UNCAPPED_HZ）；显示器 %d Hz 每次刷新显示最新一帧%s", g_hz, scr,
                                        mfx_enabled() ? "（补帧开着时暂停：每两次刷新一帧）" : "（补帧打开时暂停，2 键）"); }
@@ -4647,12 +4784,14 @@ static unsigned present_ticks(const win_t *o) {   /* display ticks per game fram
        lock): hz / rate ticks (50 at 100 Hz: 2; where the rate does not divide the display's, the own clock paces,
        mfx_own_clock). Held here and not only by the game's controller, because the code carries the 60 FPS patch (the
        controller may choose 1); the real-time frame step keeps game speed right. Uncapped interpolation paces as uncapped. */
+    int base_hold = game_base_hold_fps();
     int hold = game_hold_fps();
-    if (hold) { int hz = g_paced_hz > 0 ? g_paced_hz : 60; return (unsigned)(hz >= hold * 3 / 2 ? (hz + hold / 2) / hold : 1); }
-    return g_display_mode || (uncapped_now() && !dm_detclock_enabled() && uncapped_interval_on()) || o->interval <= 0 ? 1u : (unsigned)o->interval;
+    unsigned unheld = g_display_mode || (g_uncapped && !base_hold && (mfx_enabled() == MFX_OFF || mfx_enabled() == MFX_MAX) && !dm_detclock_enabled() && uncapped_interval_on()) || o->interval <= 0 ? 1u : (unsigned)o->interval;
+    if (hold) return thermal_effective_ticks(unheld, g_hz, __atomic_load_n(&g_paced_hz, __ATOMIC_RELAXED), hold, base_hold);
+    return unheld;
 }
 static uint64_t present_period(const win_t *o) {
-    unsigned itv = present_ticks(o); int m = mfx_enabled(), hz = g_uncapped && !uncapped_now() ? g_paced_hz : g_hz;
+    unsigned itv = present_ticks(o); int m = mfx_enabled(), hz = g_uncapped && !uncapped_now() ? __atomic_load_n(&g_paced_hz, __ATOMIC_RELAXED) : g_hz;
     { static int was = -1; if (was >= 0 && m != was)
         LOG("[nvn] 出图节拍切换：%s%s", mfx_hold_fps(m) ? (mfx_own_clock() ? "补帧：游戏按自己的时钟每秒 " : "补帧：跟随显示器，游戏每秒 ") : "",
                                     mfx_hold_fps(m) ? (m == MFX_30 ? "30 帧（30+30）" : m == MFX_40 ? "40 帧（40+40）" : m == MFX_60 ? "60 帧（60+60）" : "50 帧（50+50）") :
@@ -4661,7 +4800,17 @@ static uint64_t present_period(const win_t *o) {
     { static int cut_was; int cut = runtime_cutscene_fps();
       mfx_cutscene(cut > 0);
       if (cut != cut_was) { if (cut) LOG("[nvn] 过场影片：锁 %d 帧（不看锁帧、补帧设置）", cut); else LOG("[nvn] 过场影片结束：回到设置的帧率"); cut_was = cut; } }
-    { int hold = game_hold_fps(); if (hold) return 1000000000ull / (uint64_t)hold; }   /* exactly the held rate, by display ticks or by our own clock */
+    { int base_hold = game_base_hold_fps(), hold = game_hold_fps();
+      if (hold) {
+          uint64_t hp = 1000000000ull / (uint64_t)hold;
+          if (!base_hold && g_hz > 0) {
+              unsigned unheld_itv = g_display_mode || (g_uncapped && (m == MFX_OFF || m == MFX_MAX) && !dm_detclock_enabled() && uncapped_interval_on()) || o->interval <= 0 ? 1u : (unsigned)o->interval;
+              uint64_t bp = (uint64_t)unheld_itv * 1000000000ull / (uint64_t)g_hz;
+              if (bp > hp) return bp;   /* thermal ceiling never speeds up a slower non-held clock/interval */
+          }
+          return hp;
+      }
+    }   /* exactly the held rate, by display ticks or by our own clock */
     return hz > 0 ? (uint64_t)itv * 1000000000ull / (uint64_t)hz : 0;
 }
 /* TOTK_STATE_REPORTING (totk_state_report.m): this frame's cap as the pacing applies it (present_ticks / present_period):
@@ -4674,7 +4823,7 @@ static void sr_frame(const win_t *o) {
     else if (g_display_mode) { src = SR_CAP_DISPLAY; cap = g_hz; }
     else if (uncapped_now()) { cap = g_hz; src = !dm_detclock_enabled() && uncapped_interval_on() ? SR_CAP_UNCAPPED : SR_CAP_UNCAPPED_INTERVAL; }
     else { cap = g_hz; src = SR_CAP_GAME; }
-    totk_sr_frame(cap, src, hold && mfx_own_clock(), g_paced_hz, present_ticks(o));
+    totk_sr_frame(cap, src, hold && mfx_own_clock(), __atomic_load_n(&g_paced_hz, __ATOMIC_RELAXED), present_ticks(o));
 }
 /* Exercise production policy, including the shrine's interval=2 and the
    legacy 30 FPS path. No sleep, present or GPU allocation is involved. */
@@ -4840,6 +4989,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     PSTEP(PS_WARM);
     present_cfg(o);
     uint64_t t0 = now_ns();
+    if (!dm_detclock_enabled()) thermal_guard_tick(t0);
     PSTEP(PS_CFG);
     if (async_replay()) {   // TOTK: the present (and the replay frame number below) run on the translation thread, after this frame's submits
         xjob j = {.kind = XJ_PRESENT, .win = o, .idx = idx, .period = present_period(o) / 1e9};
