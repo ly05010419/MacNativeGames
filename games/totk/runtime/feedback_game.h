@@ -7,17 +7,110 @@
 /* Rumble and motion go to the controller attached last (a new pad takes them; the pad before keeps neither). */
 #define FEEDBACK_KEEP_FIRST 0
 
-/* The trigger resistance follows the bow, which is read from the game's memory: macOS only (iOS: stubs, never on). */
+/* The trigger resistance follows the bow, and Link's moves rumble on macOS and iOS (read from the game's memory). */
+#if TARGET_OS_OSX || TARGET_OS_IPHONE
 #if TARGET_OS_OSX
 #import <AppKit/AppKit.h>   /* NSApp.active: R2 resists only while the app is in front */
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#else
+#import <UIKit/UIKit.h>     /* UIApplication.sharedApplication.applicationState: active check on iOS */
+#include <mach/mach.h>
+#endif
 #include "autoload.h"   /* runtime_save_opened */
 #include "bow_state.h"
 #include "trigger_ready.h"
 #include "link_moves.h"
 #include <sys/stat.h>
 #include "game_version.h"   /* Tears of the Kingdom 1.4.3's scene slot and actor name offsets, for the bow state */
+#if !FEEDBACK_PULSE
+/* On iOS, shared/runtime/gamepad_feedback.m builds with FEEDBACK_PULSE=0. Mix Link-move pulses locally here on top of
+   the game's rumble and feed both GCController Core Haptics (rumble_put / rumble_wake) and the iPhone Taptic Engine
+   (runtime_phone_rumble_set, weak so standalone probes without phone_haptics.m link cleanly). */
+#if TARGET_OS_IOS
+__attribute__((weak)) void runtime_phone_rumble_set(unsigned side, float amp_low, float freq_low, float amp_high, float freq_high);
+#endif
+enum { PULSE_LET_GO, PULSE_HELD, PULSE_WAITS };
+static RumblePulse iosPulse; static uint64_t iosPulseAt, iosPulseId;
+static int iosPulseHold;
+static float iosGameWant[2][4] = {{0, 160, 0, 320}, {0, 160, 0, 320}};
+static uint64_t iosGameAt[2], iosLastSentAt[2];
+__attribute__((unused)) static void ios_pulse_cancel(void) {
+    pthread_mutex_lock(&wantLock);
+    iosPulseAt = 0; iosPulseId++;
+    iosGameAt[0] = iosGameAt[1] = 0;
+    wantAt[0] = wantAt[1] = 0;
+    pthread_mutex_unlock(&wantLock);
+#if TARGET_OS_IOS
+    if (runtime_phone_rumble_set) for (unsigned s = 0; s < 2; s++) runtime_phone_rumble_set(s, 0, 160, 0, 320);
+#endif
+}
+__attribute__((unused)) static void runtime_rumble_hold(int how) {
+    pthread_mutex_lock(&wantLock); iosPulseHold = how; pthread_mutex_unlock(&wantLock);
+}
+__attribute__((unused)) static void runtime_rumble_pulse(const RumblePulse *p) {
+    if (!runtime_rumble_enabled() || !runtime_feedback_choice(0)) return;
+    static dispatch_queue_t queue; static dispatch_once_t once;
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("rumble-pulse-ios", dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_USER_INTERACTIVE, 0)); });
+    const RumblePulse mine = *p; __block uint64_t last = runtime_now_ns();
+    if (!last) last = 1;
+    pthread_mutex_lock(&wantLock);
+    iosPulse = mine; iosPulseAt = last; iosPulseHold = PULSE_HELD;
+    const uint64_t id = ++iosPulseId;
+    for (unsigned s = 0; s < 2; s++) {
+        if (!wantAt[s]) iosGameAt[s] = 0;
+        else if (wantAt[s] != iosLastSentAt[s]) { memcpy(iosGameWant[s], want[s], sizeof iosGameWant[s]); iosGameAt[s] = wantAt[s]; }
+    }
+    if (!wantAt[0] && !wantAt[1]) {
+        /* Non-zero silent sentinel so runtime_feedback_quiet() clearing wantAt[0..1] to 0 before the first tick is detected. */
+        static const float zero[4] = {0, 160, 0, 320};
+        for (unsigned s = 0; s < 2; s++) { rumble_put(s, zero, last); iosLastSentAt[s] = last; }
+    }
+    pthread_mutex_unlock(&wantLock);
+    dispatch_async(queue, ^{
+        for (int more = 1; more;) {
+            float a = 0, out[2][4]; const uint64_t now = runtime_now_ns();
+            const int disabled = !runtime_rumble_enabled() || !runtime_feedback_choice(0);
+            pthread_mutex_lock(&wantLock);
+            const int quieted = !wantAt[0] && !wantAt[1];
+            if (iosPulseId != id || !iosPulseAt || quieted || disabled) {
+                if (quieted || disabled) {
+                    iosPulseAt = 0; iosPulseId++;
+                    iosGameAt[0] = iosGameAt[1] = 0;
+                    if (disabled) wantAt[0] = wantAt[1] = 0;
+                }
+                pthread_mutex_unlock(&wantLock);
+#if TARGET_OS_IOS
+                if ((quieted || disabled) && runtime_phone_rumble_set) for (unsigned s = 0; s < 2; s++) runtime_phone_rumble_set(s, 0, 160, 0, 320);
+#endif
+                return;
+            }
+            if (iosPulseHold == PULSE_WAITS) iosPulseAt += now - last;
+            else if (iosPulseHold == PULSE_HELD && mine.until > mine.again && (now - iosPulseAt) / 1e6f >= mine.until)
+                iosPulseAt += (uint64_t)((mine.until - mine.again) * 1e6f);
+            last = now;
+            more = (now - iosPulseAt) / 1e6f < rumble_pulse_length(&mine);
+            if (!more) iosPulseAt = 0;
+            for (unsigned s = 0; s < 2; s++) {
+                if (!wantAt[s]) iosGameAt[s] = 0;
+                else if (wantAt[s] != iosLastSentAt[s]) { memcpy(iosGameWant[s], want[s], sizeof iosGameWant[s]); iosGameAt[s] = wantAt[s]; }
+                float v[4] = {0, 160, 0, 320};
+                if (iosGameAt[s] && now - iosGameAt[s] < RUMBLE_STALE_MS * NSEC_PER_MSEC) memcpy(v, iosGameWant[s], sizeof v);
+                if (more && iosPulseHold != PULSE_WAITS) rumble_pulse_mix(&mine, s, (now - iosPulseAt) / 1e6f, v);
+                float b = rumble_put(s, v, now); iosLastSentAt[s] = now;
+                if (b > a) a = b;
+                memcpy(out[s], v, sizeof v);
+            }
+            pthread_mutex_unlock(&wantLock);
+            rumble_wake(a);
+#if TARGET_OS_IOS
+            if (runtime_phone_rumble_set) for (unsigned s = 0; s < 2; s++) runtime_phone_rumble_set(s, out[s][0], out[s][1], out[s][2], out[s][3]);
+#endif
+            if (more) usleep(5000);
+        }
+    });
+}
+#endif
 /* ---- DualSense adaptive triggers ----
    R2 (ZR: draw the bow) resists like a bowstring, more the further it is pressed. It is set before the pull, whenever Link
    is in play and R2 is up, so a quick pull meets it too; it lets go when the arrow flies or the draw ends, until R2 is up
@@ -67,14 +160,22 @@ static int triggers_wanted(void) {
 static int bow_state_supported(void) { return BOW_STATE_SUPPORTED; }
 #if BOW_STATE_SUPPORTED
 static int bow_read(uint64_t address, void *out, size_t size) {   /* fails instead of faulting on a bad address */
+#if TARGET_OS_IPHONE
+    vm_size_t got = 0;
+    return vm_read_overwrite(mach_task_self(), (vm_address_t)address, (vm_size_t)size, (vm_address_t)(uintptr_t)out, &got) == KERN_SUCCESS && got == size;
+#else
     mach_vm_size_t got = 0;
     return mach_vm_read_overwrite(mach_task_self(), address, size, (mach_vm_address_t)(uintptr_t)out, &got) == KERN_SUCCESS && got == size;
+#endif
 }
 #endif
 #if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
 static BowTotkCache bowPlayer;   /* the bow thread only: the Player actor, also for his moves */
 #endif
+__attribute__((weak)) int runtime_modules_ready(void) { return 1; }
+static int bow_modules_ready(void) { return runtime_modules_ready(); }
 static int bow_state_now(void) {   /* the bow thread only */
+    if (!bow_modules_ready()) return BOW_UNKNOWN;
 #if defined(GAME_BOTW190)
     uint64_t main_base = (uintptr_t)runtime_module_base("main");
     return main_base ? bow_state_botw190(main_base, bow_read) : BOW_UNKNOWN;
@@ -150,6 +251,7 @@ void runtime_triggers_release(void) { if (triggerPad) { triggers_off(); usleep(5
    (TOTK_LINK_RUMBLE=on / off decides first; an agent's test session leaves it off unless set). link-rumble-moves.txt there
    changes the moves it names in the built-in list (LINK_MOVES_DEFAULT) and is read again when it changes, also while the game runs. */
 static _Atomic int movesChoice = -1;   /* the settings panel's pick, or the file's word once read; -1 not yet */
+static void bow_watch_start(void);
 static int moves_wanted(void) {
     const char *e = getenv("TOTK_LINK_RUMBLE"), *owner = getenv("TOTK_SLOT_OWNER");
     if (e && *e) return !strcmp(e, "on") || !strcmp(e, "1");
@@ -173,6 +275,12 @@ void runtime_moves_choose(int on) {
     if (runtime_moves_locked()) return;
     atomic_store(&movesChoice, !!on);
     runtime_setting_save("link-rumble.txt", on ? "on" : "off", "Link rumble setting");
+#if !FEEDBACK_PULSE
+    if (!on) ios_pulse_cancel();
+#endif
+#if TARGET_OS_IPHONE
+    if (on && runtime_moves_available() && runtime_rumble_enabled() && bow_modules_ready()) bow_watch_start();
+#endif
 }
 #if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
 static const LinkMoves *moves_list(uint64_t now) {   /* the bow thread only */
@@ -245,6 +353,7 @@ static void moves_look(int bow) {   /* the bow thread only, after bow_state_now 
    state and, once a second, the raw chain bow_state_totk143 reads (Tears of the Kingdom), to place a version's offsets. */
 #if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
 static void bow_probe_chain(void) {
+    if (!bow_modules_ready()) return;
     uint64_t main_base = (uintptr_t)runtime_module_base("main"), module = 0, scene = 0, comps = 0, resident = 0, links = 0;
     int32_t sc = 0, count = 0;
 #if defined(GAME_TOTK2)
@@ -287,7 +396,8 @@ static void bow_probe_chain(void) {
     }
 }
 #else
-static void bow_probe_chain(void) {}
+static void bow_probe_chain(void) {
+    if (!bow_modules_ready()) return;}
 #endif
 static void *bow_watch(void *arg) {
     (void)arg;
@@ -349,8 +459,47 @@ static void bow_watch_start(void) {   /* main queue; once, for the bow trigger o
         else pthread_detach(thread);
     });
 }
+void runtime_feedback_modules_ready(void) {
+#if TARGET_OS_IPHONE
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!bow_modules_ready()) return;
+        if (getenv("TOTK_BOW_PROBE") && bow_state_supported()) {
+            fprintf(stderr, "[bow-probe] on: the bow thread runs without a DualSense\n");
+            bow_watch_start();
+        } else if (triggerPad && bow_state_supported()) {
+            bow_watch_start();
+        } else if (runtime_moves_available() && runtime_rumble_enabled() &&
+                   (GCController.controllers.count > 0 ||
+                    (moves_wanted() && UIApplication.sharedApplication.applicationState == UIApplicationStateActive))) {
+            bow_watch_start();
+        }
+    });
+#endif
+}
 __attribute__((constructor)) static void bow_probe_start(void) {
+#if TARGET_OS_IPHONE
+    /* On iPhone with touch controls (no GCController attached), defer starting the bow/moves watcher until guest
+       modules are loaded and the app is active (runtime_feedback_modules_ready + UIApplicationDidBecomeActiveNotification). */
+    if (runtime_moves_available() || (getenv("TOTK_BOW_PROBE") && bow_state_supported())) {
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(NSNotification *n) {
+            (void)n;
+            if (!bow_modules_ready()) return;
+            if (getenv("TOTK_BOW_PROBE") && bow_state_supported()) {
+                fprintf(stderr, "[bow-probe] on: the bow thread runs without a DualSense\n");
+                bow_watch_start();
+            } else if (runtime_moves_available() && runtime_rumble_enabled() && moves_wanted()) {
+                bow_watch_start();
+            }
+        }];
+#if !FEEDBACK_PULSE
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(NSNotification *n) { (void)n; ios_pulse_cancel(); }];
+#endif
+    }
+#else
     if (getenv("TOTK_BOW_PROBE") && bow_state_supported()) { fprintf(stderr, "[bow-probe] on: the bow thread runs without a DualSense\n"); bow_watch_start(); }
+#endif
 }
 static void triggers_apply(GCController *c, const char *name) {   /* main queue */
     if (![c.extendedGamepad isKindOfClass:GCDualSenseGamepad.class] || !triggers_wanted()) return;
@@ -358,11 +507,23 @@ static void triggers_apply(GCController *c, const char *name) {   /* main queue 
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         atexit(runtime_triggers_release);
+#if TARGET_OS_OSX
         appActive = NSApp.active;   /* from here the two notifications keep it */
         [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(NSNotification *n) { (void)n; appActive = YES; triggers_send(); }];
         [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(NSNotification *n) { (void)n; appActive = NO; triggers_l2(YES); triggers_r2(YES); }];
+#else
+        appActive = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(NSNotification *n) { (void)n; appActive = YES; triggers_send(); }];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(NSNotification *n) { (void)n; appActive = NO; triggers_l2(YES); triggers_r2(YES);
+#if !FEEDBACK_PULSE
+                                                        ios_pulse_cancel();
+#endif
+                                                    }];
+#endif
         if (getenv("TOTK_TRIGGER_LOG")) {
             static dispatch_source_t watch;
             watch = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
@@ -370,7 +531,11 @@ static void triggers_apply(GCController *c, const char *name) {   /* main queue 
             dispatch_source_set_event_handler(watch, ^{ triggers_watch(); });
             dispatch_resume(watch);
         }
+#if TARGET_OS_IPHONE
+        if (bow_modules_ready()) bow_watch_start();
+#else
         bow_watch_start();
+#endif
     });
     if (triggerPad && triggerPad != c.extendedGamepad) { [triggerPad.leftTrigger setModeOff]; [triggerPad.rightTrigger setModeOff]; triggerPad.rightTrigger.valueChangedHandler = nil; }   /* a newer pad takes the bow; the old one goes slack */
     triggerPad = (GCDualSenseGamepad *)c.extendedGamepad;
@@ -421,19 +586,24 @@ int runtime_triggers_locked(void) { return 1; }
 int runtime_triggers_choice(void) { return 0; }
 void runtime_triggers_choose(int on) { (void)on; }
 void runtime_triggers_release(void) {}
+void runtime_feedback_modules_ready(void) {}
 #endif
 
 /* gamepad_feedback.m: a controller connected (its name for the log) or went away. */
 static void feedback_game_attach(GCController *c, const char *name) {   /* main queue */
-#if TARGET_OS_OSX
+#if TARGET_OS_OSX || TARGET_OS_IPHONE
     triggers_apply(c, name);
+#if TARGET_OS_IPHONE
+    if (runtime_moves_available() && runtime_rumble_enabled() && bow_modules_ready()) bow_watch_start();   /* defer until guest modules are loaded */
+#else
     if (runtime_moves_available() && runtime_rumble_enabled()) bow_watch_start();   /* any controller, also with the bow trigger off */
+#endif
 #else
     (void)c; (void)name;
 #endif
 }
 static void feedback_game_detach(GCController *c) {   /* main queue */
-#if TARGET_OS_OSX
+#if TARGET_OS_OSX || TARGET_OS_IPHONE
     if (triggerPad && c.extendedGamepad == triggerPad) { triggers_off(); triggers_pick(c); }   /* another DualSense takes the bow */
 #else
     (void)c;

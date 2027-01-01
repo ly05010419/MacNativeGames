@@ -1,15 +1,50 @@
 /* Did an enemy just take a hit on his shield? For the rumble of Link's hits (feedback_game.h): the game slows Link the same for
    a shield as for a body, but the enemy then plays GuardShock (held), GuardJust or GuardBreak (knocked away) instead of
    SmallDamage / SmashDamage, 10 to 20 ms after (recorded in fights 2026-12-17). Version 1.4.3 and Nintendo Switch 2 Edition
-   (GAME_TOTK2), reads only.
+   (GAME_TOTK2), reads only, on macOS and iOS.
    Every actor has one class (vtable main+0x3633078; NS2: main+0x3776860) and they all sit in one part of guest memory (about
    150 MB), so a search of that part finds the enemies: on its own thread, as an attack begins, at most every 2 s. The first
    one looks at the whole guest memory to learn the part. An enemy's animation player has fewer of the .asb's values than
    Link's, so what follows them sits earlier: the actor's own name is there too (Link's +0xa48), and frame and command stand as
    far after it as his (+0x164, +0x168). Included at the end of services.c, after mem_scan.h. */
-#if !TARGET_OS_IPHONE && (defined(TOTK_GAME_V143) || defined(GAME_TOTK2))
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
 #include "link_moves.h"
 #include <dispatch/dispatch.h>
+#if TARGET_OS_IPHONE && !defined(FOES_HAVE_SCAN_HELPERS)
+/* mem_scan.h is macOS-only; provide the read-only guest memory scan helpers for iOS (services.c). */
+static double scan_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+static int scan_read(uint64_t at, void *to, uint64_t len) {
+    vm_size_t got = 0;
+    return vm_read_overwrite(mach_task_self(), (vm_address_t)at, (vm_size_t)len, (vm_address_t)(uintptr_t)to, &got) == KERN_SUCCESS && got == len;
+}
+#endif
+#if (TARGET_OS_IPHONE && !defined(FOES_HAVE_SCAN_HELPERS)) || defined(FOES_TEST_LOCKED_SCAN_RANGES)
+typedef struct { uint64_t start, end; } FoesScanRange;
+static void scan_ranges(void (*each)(uint64_t start, uint64_t end)) {
+    uint8_t *hp = heap;
+    size_t hs = __atomic_load_n(&heap_size, __ATOMIC_ACQUIRE);
+    if (hp && hs) each((uintptr_t)hp, (uintptr_t)hp + hs);
+    if (!alias_space) return;
+    const uint64_t base = ALIAS_START;
+    uint64_t n = ALIAS_SIZE / 4096;
+    if (n > sizeof alias_pages) n = sizeof alias_pages;
+    FoesScanRange batch[128];
+    uint64_t cursor = 0;
+    while (cursor < n) {
+        unsigned count = 0;
+        pthread_mutex_lock(&memory_lock);
+        while (cursor < n && count < sizeof batch / sizeof batch[0]) {
+            if (!alias_pages[cursor]) { cursor++; continue; }
+            uint64_t j = cursor + 1;
+            while (j < n && alias_pages[j]) j++;
+            batch[count++] = (FoesScanRange){base + cursor * 4096, base + j * 4096};
+            cursor = j;
+        }
+        pthread_mutex_unlock(&memory_lock);
+        for (unsigned k = 0; k < count; k++) each(batch[k].start, batch[k].end);
+    }
+}
+#endif
 #if defined(GAME_TOTK2)
 enum { FOE_ACTOR_CLASS = 0x3776860, FOE_ACTOR_NAME = TOTK2_ACTOR_NAME, FOE_ACTOR_POS = 0x2b4 };
 #else
@@ -25,26 +60,38 @@ static uint64_t foes_class, foes_at[4096]; static unsigned foes_found;   /* the 
 static uint64_t foes_lo, foes_hi;
 static int foe_read(uint64_t a, void *out, size_t n) { return scan_read(a, out, n); }
 static void foes_run(uint64_t start, uint64_t end) {
+#if TARGET_OS_IPHONE
+    static uint64_t buf[(64 << 10) / 8];
+#else
     static uint64_t buf[(1 << 20) / 8];
+#endif
     for (uint64_t a = start; a + 8 <= end; a += sizeof buf) {
         uint64_t n = end - a < sizeof buf ? end - a : sizeof buf; if (!scan_read(a, buf, n)) continue;
         for (uint64_t i = 0; i < n / 8; i++) if (buf[i] == foes_class && foes_found < 4096) foes_at[foes_found++] = a + i * 8;
     }
 }
 static void foes_range(uint64_t start, uint64_t end) {   /* only pages that have been touched, as scan_snap_range */
-    uint64_t pg = vm_page_size, a = (start + pg - 1) & ~(pg - 1), run = 0; int in = 0; static char vec[4096];
+    if (start >= end) return;
+    uint64_t pg = vm_page_size, a = start & ~(pg - 1), run = 0; int in = 0; static char vec[4096];
     while (a < end) {
         uint64_t span = end - a; if (span > sizeof vec * pg) span = sizeof vec * pg;
         int bad = mincore((void *)(uintptr_t)a, span, vec);
         for (uint64_t k = 0; k * pg < span; k++) {
             int on = !bad && (vec[k] & (MINCORE_INCORE | MINCORE_PAGED_OUT));
             if (on && !in) run = a + k * pg;
-            if (!on && in) foes_run(run, a + k * pg);
+            if (!on && in) {
+                uint64_t rlo = run < start ? start : run;
+                uint64_t rhi = a + k * pg; if (rhi > end) rhi = end;
+                if (rhi > rlo) foes_run(rlo, rhi);
+            }
             in = on;
         }
         a += span;
     }
-    if (in) foes_run(run, end);
+    if (in) {
+        uint64_t rlo = run < start ? start : run;
+        if (end > rlo) foes_run(rlo, end);
+    }
 }
 static int foe_text(uint64_t pointer, char out[MOVE_NAME]) {
     out[0] = 0; if (pointer < 0x100000000ull || !scan_read(pointer, out, MOVE_NAME)) return 0;
@@ -72,7 +119,8 @@ static int foes_search(uint64_t base) {   /* 1: Link is among them */
     uint64_t own = 0; float me[3], at[3], best = 1.6f; int alone = link && scan_read(link + FOE_ACTOR_POS, me, sizeof me);
     for (unsigned i = 0; alone && i < n; i++) if (scan_read(list[i].actor + FOE_ACTOR_POS, at, sizeof at) && link_apart(at, me) < 6) alone = 0;
     for (unsigned i = 0; alone && i < ns; i++) if (scan_read(shields[i].actor + FOE_ACTOR_POS, at, sizeof at) && link_apart(at, me) < best) { best = link_apart(at, me); own = shields[i].actor; }
-    uint64_t first = (uintptr_t)heap, last = first + heap_size;
+    uint64_t hs = __atomic_load_n(&heap_size, __ATOMIC_ACQUIRE);
+    uint64_t first = (uintptr_t)heap, last = first + hs;
     if (alias_space && lo >= ALIAS_START && hi < ALIAS_START + ALIAS_SIZE) { first = ALIAS_START; last = first + ALIAS_SIZE; }
     if (!link || lo < first || hi >= last) foes_lo = foes_hi = 0;   /* another part since: the whole memory next time */
     else { foes_lo = lo > first + FOE_PART_MARGIN ? lo - FOE_PART_MARGIN : first; foes_hi = hi + FOE_PART_MARGIN < last ? hi + FOE_PART_MARGIN : last; }
