@@ -14,6 +14,7 @@ typedef struct { double last_end, busy; } sysload_busy;   /* totk_sysload.h */
 /* RING */
 /* COUNTERS */
 /* WATCHDOG */
+/* WATCHDOG_ACTIVE */
 static void gpu_watchdog_start(void) {}   /* the watchdog thread itself is not under test */
 static void sysload_note_gpu(double start_s, double end_s);
 /* TAG_BEGIN */
@@ -140,6 +141,63 @@ static void watchdog_ignores_time_it_did_not_run(void) {
     expect(watched(53, 1) == 9 + 53 + 11, "a hang is still found once the process goes on");
 }
 
+/* Inactive/resume watchdog gating: while inactive no elapsed time is charged, and after resuming the reference is
+   re-anchored at resume so inactive wall-clock time (Control Center, app switcher, lock screen) never triggers abort. */
+static void watchdog_inactive_and_resume_anchored(void) {
+    const uint64_t s = 1000000000ull;
+    expect_eq((double)gpu_stall_active_ns(25 * s, 10 * s, 10 * s, 1, 0), 0.0,
+              "an inactive app charges no stall time");
+    expect_eq((double)gpu_stall_active_ns(25 * s, 10 * s, 10 * s, 0, 24 * s), (double)(1 * s),
+              "resume re-anchors elapsed stall time");
+    expect_eq((double)gpu_stall_active_ns(25 * s, 10 * s, 10 * s, 0, 5 * s), (double)(15 * s),
+              "an older resume does not hide a real active hang");
+    expect_eq((double)gpu_stall_active_ns(25 * s, 10 * s, 10 * s, 0, 26 * s), 0.0,
+              "a resume newer than now never underflows");
+}
+
+/* Combined simulation of process freeze (`gpu_watch_from`) and iOS inactive/resume (`gpu_stall_active_ns`):
+   the watchdog ticks every second; while inactive the CPU keeps ticking (no >3 s gap) so `gpu_watch_from` stays idle,
+   yet inactive wall-clock time is not charged and resume re-anchors the wait. When both `from` and `resumed` are set,
+   the newer anchor wins, and a real hang after the newer anchor still fires after 10 s. */
+static int watched_combined(int inactive_from, int inactive_until, int gap_at, int gap, int hang) {
+    const uint64_t s = 1000000000ull;
+    uint64_t looked = 100 * s, from = 0, first = 100 * s, done = 0, resumed = 0;
+    int was_inactive = 0;
+    for (int at = 1; at <= 80 + gap; at += (gap > 0 && at == gap_at) ? 1 + gap : 1) {
+        uint64_t now = (100 + (uint64_t)at) * s;
+        from = gpu_watch_from(looked, now, from); looked = now;
+        int inactive = (inactive_from > 0 && at >= inactive_from && at < inactive_until);
+        if (was_inactive && !inactive) resumed = (100 + (uint64_t)inactive_until) * s;
+        was_inactive = inactive;
+        if (inactive) continue;
+        if (at <= 5 || (!hang && at != inactive_until && !(gap > 0 && at == gap_at + 1 + gap))) done = now;
+        uint64_t eff_first = from > first ? from : first;
+        if (gpu_stall_active_ns(now, done, eff_first, 0, resumed) > 10 * s) return at;
+    }
+    return 0;
+}
+static void watchdog_freeze_and_resume_compose(void) {
+    const uint64_t s = 1000000000ull;
+    expect_eq((double)gpu_stall_active_ns(50 * s, 10 * s, 40 * s, 0, 45 * s), (double)(5 * s),
+              "newer resume wins over older freeze anchor");
+    expect_eq((double)gpu_stall_active_ns(50 * s, 10 * s, 46 * s, 0, 40 * s), (double)(4 * s),
+              "newer freeze anchor wins over older resume");
+    expect_eq((double)gpu_stall_active_ns(60 * s, 10 * s, 46 * s, 0, 45 * s), (double)(14 * s),
+              "real hang past both freeze and resume anchors still fires");
+    expect(watched_combined(8, 28, 0, 0, 0) == 0,
+           "20 s inactive with 1 s watchdog ticks does not false-fire on resume");
+    expect(watched_combined(8, 28, 0, 0, 1) == 28 + 11,
+           "real hang after iOS resume fires 11 s after resume");
+    expect(watched_combined(43, 55, 10, 30, 0) == 0,
+           "freeze followed by inactive/resume does not false-fire");
+    expect(watched_combined(43, 55, 10, 30, 1) == 55 + 11,
+           "real hang after freeze then inactive/resume fires 11 s after resume");
+    expect(watched_combined(8, 20, 22, 30, 0) == 0,
+           "inactive/resume followed by freeze does not false-fire");
+    expect(watched_combined(8, 20, 22, 30, 1) == 22 + 1 + 30 + 11,
+           "real hang after inactive/resume then freeze fires 11 s after thaw");
+}
+
 int main(void) {
     valid_interval_counted();
     zero_start_dropped();
@@ -149,7 +207,9 @@ int main(void) {
     slot_already_reused();
     watchdog_elapsed_never_wraps();
     watchdog_ignores_time_it_did_not_run();
+    watchdog_inactive_and_resume_anchored();
+    watchdog_freeze_and_resume_compose();
     if (failures) { fprintf(stderr, "%d checks failed\n", failures); return 1; }
-    printf("GPU span accounting: 8 cases passed\n");
+    printf("GPU span accounting: 10 cases passed\n");
     return 0;
 }
