@@ -7,9 +7,33 @@ static int raw_write_auto_on(void) {
     return !TARGET_OS_IPHONE&&v;
 }
 static os_unfair_lock g_raw_write_auto_lock=OS_UNFAIR_LOCK_INIT;static NSMutableArray *g_raw_write_auto_done;static _Atomic int g_raw_write_auto_ready;
-@interface NvRawWriteAutoFail : NSObject { @public NSString *last_err; NSArray *last_grid; int same_err; NSMutableSet *failed_grids; } @end
+@interface NvRawWriteAutoFail : NSObject { @public NSMutableDictionary<NSArray *, NSArray *> *grid_errs; NSMutableSet<NSArray *> *failed_grids; } @end
 @implementation NvRawWriteAutoFail @end
 static NSMapTable<NvShader *, NvRawWriteAutoFail *> *g_raw_write_auto_fails; // replay-thread only; weak keys auto-drop on shader dealloc
+static int raw_write_auto_grid_blocked(NvShader *sh,NSArray *grid) {
+    NvRawWriteAutoFail *fs=g_raw_write_auto_fails?[g_raw_write_auto_fails objectForKey:sh]:nil;
+    return fs&&[fs->failed_grids containsObject:grid];
+}
+static int raw_write_auto_note_result(NvShader *sh,int ok,NSString *err,NSArray *grid) {
+    if(!grid)return 0;
+    if(ok){
+        NvRawWriteAutoFail *fs=g_raw_write_auto_fails?[g_raw_write_auto_fails objectForKey:sh]:nil;
+        if(fs)[fs->grid_errs removeObjectForKey:grid];
+        return 0;
+    }
+    if(!g_raw_write_auto_fails)g_raw_write_auto_fails=[NSMapTable weakToStrongObjectsMapTable];
+    NvRawWriteAutoFail *fs=[g_raw_write_auto_fails objectForKey:sh];
+    if(!fs){fs=[NvRawWriteAutoFail new];fs->grid_errs=[NSMutableDictionary dictionary];[g_raw_write_auto_fails setObject:fs forKey:sh];}
+    NSArray *prev=fs->grid_errs[grid];
+    int streak=(prev&&[err isEqualToString:prev[0]])?[prev[1] intValue]+1:1;
+    fs->grid_errs[grid]=@[err,@(streak)];
+    if(streak>=2){
+        if(!fs->failed_grids)fs->failed_grids=[NSMutableSet set];
+        [fs->failed_grids addObject:grid];
+        return streak;
+    }
+    return 0;
+}
 static dispatch_queue_t raw_write_auto_queue(void) {
     static dispatch_queue_t q;static dispatch_once_t once;
     dispatch_once(&once,^{q=dispatch_queue_create("oot.raw-write-proof",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));});
@@ -26,21 +50,11 @@ static void raw_write_auto_collect(void) {
         if(![result[@"ok"] boolValue]){
             NSString *err=[result[@"error"] isKindOfClass:NSString.class]?result[@"error"]:@"invalid result";
             MLOG("[write-domain-auto] fallback %.16s attempt=%d reason=%s (background, %.0f ms)",sh->key,[e[2] intValue],err.UTF8String,ms);
-            if(grid){
-                if(!g_raw_write_auto_fails)g_raw_write_auto_fails=[NSMapTable weakToStrongObjectsMapTable];
-                NvRawWriteAutoFail *fs=[g_raw_write_auto_fails objectForKey:sh];
-                if(!fs){fs=[NvRawWriteAutoFail new];[g_raw_write_auto_fails setObject:fs forKey:sh];}
-                if([err isEqualToString:fs->last_err]&&[grid isEqualToArray:fs->last_grid])fs->same_err++;
-                else{fs->last_err=err;fs->last_grid=grid;fs->same_err=1;}
-                if(fs->same_err>=2){
-                    if(!fs->failed_grids)fs->failed_grids=[NSMutableSet set];
-                    [fs->failed_grids addObject:grid];
-                    MLOG("[write-domain-auto] stop retrying %.16s at grid=[%u,%u,%u] after %d identical failures (%s)",sh->key,[grid[0] unsignedIntValue],[grid[1] unsignedIntValue],[grid[2] unsignedIntValue],fs->same_err,err.UTF8String);
-                }
-            }
+            int blocked=raw_write_auto_note_result(sh,0,err,grid);
+            if(blocked)MLOG("[write-domain-auto] stop retrying %.16s at grid=[%u,%u,%u] after %d identical failures (%s)",sh->key,[grid[0] unsignedIntValue],[grid[1] unsignedIntValue],[grid[2] unsignedIntValue],blocked,err.UTF8String);
             continue;
         }
-        { NvRawWriteAutoFail *fs=g_raw_write_auto_fails?[g_raw_write_auto_fails objectForKey:sh]:nil; if(fs){fs->same_err=0;fs->last_err=nil;fs->last_grid=nil;} }
+        (void)raw_write_auto_note_result(sh,1,nil,grid);
         if(!sh->raw_write_auto_domains)sh->raw_write_auto_domains=[NSMutableArray array];[sh->raw_write_auto_domains addObject:result];
         MLOG("[write-domain-auto] proved %.16s attempt=%d calls=%lu guards=%lu ranges=%s (background, %.0f ms)",sh->key,[e[2] intValue],(unsigned long)[result[@"calls"] count],(unsigned long)[result[@"guards"] count],[result[@"high_intervals"] description].UTF8String,ms);
     }
@@ -71,7 +85,7 @@ static NSDictionary *raw_write_auto_prove(NvShader *sh,int stage,const uint64_t 
        up the 16 attempts (2026-11-10: 12 analyses for 2 distinct guard sets). The identity is not marked attempted. */
     if(!prove||sh->raw_write_auto_attempts>=16||sh->raw_write_auto_pending)return nil;
     NSArray *grid_key=@[@(g_dispatch_grid[0]),@(g_dispatch_grid[1]),@(g_dispatch_grid[2])];
-    { NvRawWriteAutoFail *fs=g_raw_write_auto_fails?[g_raw_write_auto_fails objectForKey:sh]:nil; if(fs&&[fs->failed_grids containsObject:grid_key])return nil; }
+    if(raw_write_auto_grid_blocked(sh,grid_key))return nil;
     NSMutableArray *inputs=[NSMutableArray array];CC_SHA256_CTX digest;CC_SHA256_Init(&digest);
     CC_SHA256_Update(&digest,g_dispatch_grid,sizeof g_dispatch_grid);CC_SHA256_Update(&digest,sh->rf.tg,sizeof sh->rf.tg);
     int have_c0=0;
@@ -95,7 +109,7 @@ static NSDictionary *raw_write_auto_prove(NvShader *sh,int stage,const uint64_t 
     if(!have_c0&&!g_dispatch_indirect.buffer){
         for(int i=0;i<resolved;i++){
             const nvn_rbind *b=&sh->rf.b[i];
-            if(b->kind!=NVN_RB_DRV0||b->aid<0||b->aid>=NVN_REFL_MAXB)continue;
+            if(b->kind!=NVN_RB_DRV0||b->aid<0||b->aid>=NVN_REFL_MAXB||!raw_write_unique_aid(sh,b->aid))continue;
             const uint8_t *bytes=bound_uniform_bytes(slots[b->aid],0xA00,nil);if(!bytes)continue;
             int tag=-2,aid=b->aid;size_t size=0xA00;
             CC_SHA256_Update(&digest,&tag,sizeof tag);CC_SHA256_Update(&digest,&aid,sizeof aid);CC_SHA256_Update(&digest,&size,sizeof size);CC_SHA256_Update(&digest,bytes,(CC_LONG)size);

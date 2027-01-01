@@ -9,6 +9,13 @@ static int raw_write_domain_on(void) {
     if(v<0){const char *s=getenv("OOT_RAW_WRITE_DOMAIN");v=!TARGET_OS_IPHONE&&s&&atoi(s)!=0;atomic_store(&g_raw_write_domain,v);}
     return !TARGET_OS_IPHONE&&v;
 }
+/* Verify arg_id appears exactly once across all shader bindings (including any
+   after NVN_RB_GMEML), so a later binding cannot overwrite slots[aid]. */
+static int raw_write_unique_aid(NvShader *sh,int aid) {
+    int count=0;
+    for(int i=0;i<sh->rf.nb;i++)if(sh->rf.b[i].aid==aid&&++count>1)return 0;
+    return count==1;
+}
 /* Every guard word equals the immutable uniform bytes bound to this dispatch. */
 static int raw_write_guards_match(NvShader *sh,NSArray *guards,int stage,const uint64_t *slots,int resolved) {
     for(NSDictionary *g in guards){
@@ -23,7 +30,7 @@ static int raw_write_guards_match(NvShader *sh,NSArray *guards,int stage,const u
             if(arg){
                 if(b->aid!=arg.unsignedLongLongValue)continue;
                 if(b->kind==NVN_RB_DRV0){
-                    if(stage!=5||!g_dispatch_domain_direct||g_dispatch_indirect.buffer||reg!=0||off+4>0xA00)continue;
+                    if(stage!=5||!g_dispatch_domain_direct||g_dispatch_indirect.buffer||reg!=0||off+4>0xA00||!raw_write_unique_aid(sh,b->aid))continue;
                     const uint8_t *bytes=bound_uniform_bytes(slots[b->aid],0xA00,nil);
                     uint32_t actual=0;if(!bytes)return 0;memcpy(&actual,bytes+off,4);if(actual!=word)return 0;matched=1;continue;
                 }
@@ -108,6 +115,9 @@ static int raw_write_domain_probe(void) {
             dslots[1]=live.gpuAddress;
             if(raw_write_domain_match(dsh,drv,5,dslots,1))MDIE("write-domain accepted non-arena drv0 binding");
             dslots[1]=dgpu;
+            dsh->rf.nb=2;dsh->rf.b[1]=(nvn_rbind){.kind=NVN_RB_CBUF,.reg=0,.aid=1}; // duplicate arg_id after resolved must reject drv0
+            if(raw_write_domain_match(dsh,drv,5,dslots,1))MDIE("write-domain accepted drv0 with duplicate arg_id");
+            dsh->rf.nb=1;
             drv[@"guards"]=@[@{@"reg":@0,@"offset":@0x314,@"word":@123}]; // missing arg_id must not match drv0
             if(raw_write_domain_match(dsh,drv,5,dslots,1))MDIE("write-domain matched drv0 without arg_id");
         }

@@ -1,15 +1,15 @@
-"""Direct-dispatch driver-bank c0 (NVN_RB_DRV0) raw-write proofs and same-grid retry cap.
+"""Direct-dispatch driver-bank c0 (NVN_RB_DRV0) raw-write proofs and per-grid retry cap.
 
-Covers:
-1. nvn_raw_write_auto.inc passes the immutable 0xA00 arena copy of NVN_RB_DRV0 ("cp_c0")
-   for direct compute dispatches, keyed by its unique arg_id, allowing oot_write_proof.dylib
-   to prove storage-table-backed raw-write shaders without shader retranslation.
-2. nvn_raw_write_domain.inc raw_write_guards_match validates NVN_RB_DRV0 guards strictly
-   when stage==5, g_dispatch_domain_direct, !g_dispatch_indirect.buffer, arg_id matches,
-   reg==0, off+4<=0xA00, and slots[aid] is arena-frozen.
-3. nvn_raw_write_auto.inc stops retrying a shader at the same dispatch grid after 2
-   consecutive identical failure reasons (eliminating 16x background CPU retry storms on
-   frame-varying uniform blocks), while still allowing distinct grids to be attempted.
+Extracts and compiles the production guard/uniqueness/retry-tracking functions directly
+from shared/third_party/d2r_gfx/gfx/nvn/nvn_raw_write_domain.inc and nvn_raw_write_auto.inc
+under ASan+UBSan (-Wall -Wextra -Werror -fobjc-arc) to test:
+1. NVN_RB_DRV0 guard matching: arena-frozen 0xA00 bank, strict arg_id match, direct-dispatch
+   only, no collision with user cbuf reg==0, rejection of non-arena/indirect/OOB/missing-arg_id,
+   and full-table arg_id uniqueness (rejecting duplicate arg_id bindings after NVN_RB_GMEML).
+2. Per-grid consecutive identical-error retry cap backed by NSMapTable weakToStrongObjectsMapTable:
+   interleaved Grid A / Grid B failures track independently without resetting each other,
+   distinct errors reset only that grid's streak, success clears the streak, and shader
+   deallocation drops the weak entry cleanly.
 """
 from pathlib import Path
 import platform
@@ -19,24 +19,33 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-NVN = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn'
+NVN = ROOT / 'shared/third_party/d2r_gfx/gfx/nvn'
 AUTO = NVN / 'nvn_raw_write_auto.inc'
 DOMAIN = NVN / 'nvn_raw_write_domain.inc'
-MTL = NVN / 'nvn_mtl.m'
 
-PROBE_OBJC = r'''
+
+def _slice(src: str, start_marker: str, end_marker: str) -> str:
+    start = src.index(start_marker)
+    end = src.index(end_marker, start)
+    return src[start:end]
+
+
+PROBE_HEADER = r'''
 #import <Foundation/Foundation.h>
 #include <assert.h>
 #include <stdint.h>
 #include <string.h>
 
 enum { NVN_RB_CBUF = 1, NVN_RB_UBOP = 2, NVN_RB_DRV0 = 3, NVN_REFL_MAXB = 64 };
-typedef struct { int kind, reg, aid; } nvn_rbind;
+typedef struct { uint8_t kind, reg, aid; } nvn_rbind;
+typedef struct { int nb; nvn_rbind b[NVN_REFL_MAXB]; } nvn_refl;
 typedef struct { uint64_t addr, size; } p_bind_buf;
+typedef struct { p_bind_buf ubo[6][16]; } state_t;
+typedef struct { id buffer; } indirect_t;
 
-static p_bind_buf S_ubo[6][16];
+static state_t S;
 static int g_dispatch_domain_direct = 1;
-static void *g_dispatch_indirect_buf = NULL;
+static indirect_t g_dispatch_indirect;
 
 static uint8_t g_arena[0x2000];
 static const uint64_t ARENA_GPU = 0x10000000ull;
@@ -48,53 +57,11 @@ static const uint8_t *bound_uniform_bytes(uint64_t gpu, size_t size, id original
     return NULL;
 }
 
-@interface FakeShader : NSObject { @public
-    int nb;
-    nvn_rbind b[NVN_REFL_MAXB];
-    NSString *last_err;
-    NSArray *last_grid;
-    int same_err;
-    NSMutableSet *failed_grids;
-} @end
-@implementation FakeShader @end
+@interface NvShader : NSObject { @public nvn_refl rf; } @end
+@implementation NvShader @end
+'''
 
-static int raw_write_guards_match(FakeShader *sh, NSArray *guards, int stage, const uint64_t *slots, int resolved) {
-    for (NSDictionary *g in guards) {
-        uint64_t reg = [g[@"reg"] unsignedLongLongValue], off = [g[@"offset"] unsignedLongLongValue], word = [g[@"word"] unsignedLongLongValue];
-        if (reg >= 16 || off > 65532 || off % 4 || word > UINT32_MAX) return 0;
-        int matched = 0;
-        NSNumber *arg = g[@"arg_id"];
-        if (arg && arg.unsignedLongLongValue >= NVN_REFL_MAXB) return 0;
-        for (int i = 0; i < resolved; i++) {
-            const nvn_rbind *b = &sh->b[i];
-            if (b->aid >= NVN_REFL_MAXB) continue;
-            if (arg) {
-                if ((uint64_t)b->aid != arg.unsignedLongLongValue) continue;
-                if (b->kind == NVN_RB_DRV0) {
-                    if (stage != 5 || !g_dispatch_domain_direct || g_dispatch_indirect_buf || reg != 0 || off + 4 > 0xA00) continue;
-                    const uint8_t *bytes = bound_uniform_bytes(slots[b->aid], 0xA00, nil);
-                    uint32_t actual = 0; if (!bytes) return 0; memcpy(&actual, bytes + off, 4); if (actual != word) return 0; matched = 1; continue;
-                }
-                if (b->kind != NVN_RB_CBUF || (uint64_t)b->reg != reg) continue;
-            } else if ((uint64_t)b->reg != reg || (b->kind != NVN_RB_CBUF && b->kind != NVN_RB_UBOP)) continue;
-            const p_bind_buf *u = &S_ubo[stage][reg]; if (u->size < off + 4 || u->size > 65536) return 0;
-            const uint8_t *bytes = bound_uniform_bytes(slots[b->aid], (size_t)u->size, nil);
-            uint32_t actual = 0; if (!bytes) return 0; memcpy(&actual, bytes + off, 4); if (actual != word) return 0; matched = 1;
-        }
-        if (!matched) return 0;
-    }
-    return 1;
-}
-
-static void record_failure(FakeShader *sh, NSString *err, NSArray *grid) {
-    if ([err isEqualToString:sh->last_err] && [grid isEqualToArray:sh->last_grid]) sh->same_err++;
-    else { sh->last_err = err; sh->last_grid = grid; sh->same_err = 1; }
-    if (sh->same_err >= 2) {
-        if (!sh->failed_grids) sh->failed_grids = [NSMutableSet set];
-        [sh->failed_grids addObject:grid];
-    }
-}
-
+PROBE_MAIN = r'''
 int main(void) {
     @autoreleasepool {
         memset(g_arena, 0, sizeof(g_arena));
@@ -102,11 +69,11 @@ int main(void) {
         memcpy(g_arena + 0x000, &ubo_val, 4);        // cbuf reg=0 at offset 0
         memcpy(g_arena + 0x400 + 0x314, &drv_hi, 4); // drv0 bank at offset 0x400, word at 0x314
 
-        FakeShader *sh = [FakeShader new];
-        sh->nb = 2;
-        sh->b[0] = (nvn_rbind){.kind = NVN_RB_CBUF, .reg = 0, .aid = 1};
-        sh->b[1] = (nvn_rbind){.kind = NVN_RB_DRV0, .reg = 0, .aid = 5};
-        S_ubo[5][0] = (p_bind_buf){.addr = 0x1000, .size = 64};
+        NvShader *sh = [NvShader new];
+        sh->rf.nb = 2;
+        sh->rf.b[0] = (nvn_rbind){.kind = NVN_RB_CBUF, .reg = 0, .aid = 1};
+        sh->rf.b[1] = (nvn_rbind){.kind = NVN_RB_DRV0, .reg = 0, .aid = 5};
+        S.ubo[5][0] = (p_bind_buf){.addr = 0x1000, .size = 64};
         uint64_t slots[NVN_REFL_MAXB] = {0};
         slots[1] = ARENA_GPU + 0x000;
         slots[5] = ARENA_GPU + 0x400;
@@ -116,48 +83,77 @@ int main(void) {
             @{@"reg": @0, @"arg_id": @1, @"offset": @0, @"word": @(ubo_val)},
             @{@"reg": @0, @"arg_id": @5, @"offset": @0x314, @"word": @(drv_hi)},
         ];
+        assert(raw_write_unique_aid(sh, 5) == 1);
         assert(raw_write_guards_match(sh, guards, 5, slots, 2) == 1);
 
-        /* 2. Mutating drv0 word rejects */
+        /* 2. Duplicate arg_id AFTER resolved (e.g. after NVN_RB_GMEML) MUST reject DRV0 */
+        sh->rf.nb = 3;
+        sh->rf.b[2] = (nvn_rbind){.kind = NVN_RB_CBUF, .reg = 2, .aid = 5};
+        assert(raw_write_unique_aid(sh, 5) == 0);
+        assert(raw_write_guards_match(sh, guards, 5, slots, 2) == 0);
+        sh->rf.nb = 2;
+        assert(raw_write_guards_match(sh, guards, 5, slots, 2) == 1);
+
+        /* 3. Mutating drv0 word rejects */
         uint32_t bad = 124u; memcpy(g_arena + 0x400 + 0x314, &bad, 4);
         assert(raw_write_guards_match(sh, guards, 5, slots, 2) == 0);
         memcpy(g_arena + 0x400 + 0x314, &drv_hi, 4);
 
-        /* 3. Indirect dispatch rejects drv0 */
+        /* 4. Indirect dispatch rejects drv0 */
         g_dispatch_domain_direct = 0;
         assert(raw_write_guards_match(sh, guards, 5, slots, 2) == 0);
         g_dispatch_domain_direct = 1;
-        g_dispatch_indirect_buf = (void *)1;
+        g_dispatch_indirect.buffer = [NSObject new];
         assert(raw_write_guards_match(sh, guards, 5, slots, 2) == 0);
-        g_dispatch_indirect_buf = NULL;
+        g_dispatch_indirect.buffer = nil;
 
-        /* 4. Non-arena drv0 address (e.g. zero_bank / live pool) fails closed */
+        /* 5. Non-arena drv0 address (e.g. zero_bank / live pool) fails closed */
         slots[5] = 0x99990000ull;
         assert(raw_write_guards_match(sh, guards, 5, slots, 2) == 0);
         slots[5] = ARENA_GPU + 0x400;
 
-        /* 5. Missing arg_id must never match drv0 */
+        /* 6. Missing arg_id must never match drv0 */
         NSArray *no_arg = @[@{@"reg": @0, @"offset": @0x314, @"word": @(drv_hi)}];
         assert(raw_write_guards_match(sh, no_arg, 5, slots, 2) == 0);
 
-        /* 6. Out-of-bounds offset (> 0xA00) rejects drv0 */
+        /* 7. Out-of-bounds offset (>= 0xA00) rejects drv0 */
         NSArray *oob = @[@{@"reg": @0, @"arg_id": @5, @"offset": @0xA00, @"word": @0}];
         assert(raw_write_guards_match(sh, oob, 5, slots, 2) == 0);
 
-        /* 7. Same-grid consecutive identical failure cap stops retries on that grid but allows other grids */
-        NSArray *g1 = @[@292, @1, @1], *g2 = @[@512, @1, @1];
-        record_failure(sh, @"unbounded write address at call 19604 high=6855", g1);
-        assert(![sh->failed_grids containsObject:g1]);
-        record_failure(sh, @"unbounded write address at call 19604 high=6855", g1);
-        assert([sh->failed_grids containsObject:g1]);
-        assert(![sh->failed_grids containsObject:g2]);
-        // Distinct error on g2 resets streak to 1 and does not immediately block g2
-        record_failure(sh, @"unbounded write address at call 19604 high=6855", g2);
-        assert(![sh->failed_grids containsObject:g2]);
-        record_failure(sh, @"other error", g2);
-        assert(![sh->failed_grids containsObject:g2]);
-        record_failure(sh, @"other error", g2);
-        assert([sh->failed_grids containsObject:g2]);
+        /* 8. Real NSMapTable per-grid tracking: interleaved A/B/A/B blocks BOTH grids on their 2nd failure */
+        NSArray *gA = @[@292, @1, @1], *gB = @[@512, @1, @1], *gC = @[@64, @1, @1];
+        NSString *err1 = @"unbounded write address at call 19604 high=6855";
+        NSString *err2 = @"other error";
+        assert(raw_write_auto_grid_blocked(sh, gA) == 0);
+        assert(raw_write_auto_note_result(sh, 0, err1, gA) == 0);
+        assert(raw_write_auto_note_result(sh, 0, err1, gB) == 0);
+        assert(raw_write_auto_grid_blocked(sh, gA) == 0 && raw_write_auto_grid_blocked(sh, gB) == 0);
+        // Interleaved second failure for A blocks A without resetting B
+        assert(raw_write_auto_note_result(sh, 0, err1, gA) == 2);
+        assert(raw_write_auto_grid_blocked(sh, gA) == 1 && raw_write_auto_grid_blocked(sh, gB) == 0);
+        // Interleaved second failure for B immediately blocks B too
+        assert(raw_write_auto_note_result(sh, 0, err1, gB) == 2);
+        assert(raw_write_auto_grid_blocked(sh, gB) == 1);
+
+        /* 9. Distinct error or success resets only that grid's streak */
+        assert(raw_write_auto_note_result(sh, 0, err1, gC) == 0);
+        assert(raw_write_auto_note_result(sh, 0, err2, gC) == 0);
+        assert(raw_write_auto_grid_blocked(sh, gC) == 0);
+        assert(raw_write_auto_note_result(sh, 1, nil, gC) == 0);
+        assert(raw_write_auto_note_result(sh, 0, err2, gC) == 0);
+        assert(raw_write_auto_grid_blocked(sh, gC) == 0);
+        assert(raw_write_auto_note_result(sh, 0, err2, gC) == 2);
+        assert(raw_write_auto_grid_blocked(sh, gC) == 1);
+
+        /* 10. Weak map drops deallocated shader cleanly */
+        @autoreleasepool {
+            NvShader *temp = [NvShader new];
+            assert(raw_write_auto_note_result(temp, 0, err1, gA) == 0);
+            assert(raw_write_auto_note_result(temp, 0, err1, gA) == 2);
+            assert(raw_write_auto_grid_blocked(temp, gA) == 1);
+            temp = nil;
+        }
+        assert([g_raw_write_auto_fails objectForKey:sh] != nil);
     }
     return 0;
 }
@@ -168,29 +164,38 @@ class OotRawWriteDrv0(unittest.TestCase):
     def test_drv0_input_and_retry_cap_in_auto(self):
         src = AUTO.read_text()
         self.assertIn('if(!have_c0&&!g_dispatch_indirect.buffer){', src)
-        self.assertIn('if(b->kind!=NVN_RB_DRV0||b->aid<0||b->aid>=NVN_REFL_MAXB)continue;', src)
+        self.assertIn('if(b->kind!=NVN_RB_DRV0||b->aid<0||b->aid>=NVN_REFL_MAXB||!raw_write_unique_aid(sh,b->aid))continue;', src)
         self.assertIn('bound_uniform_bytes(slots[b->aid],0xA00,nil)', src)
         self.assertIn('[NSMapTable weakToStrongObjectsMapTable]', src)
-        self.assertIn('if(fs&&[fs->failed_grids containsObject:grid_key])return nil;', src)
-        self.assertIn('if(fs->same_err>=2){', src)
+        self.assertIn('if(raw_write_auto_grid_blocked(sh,grid_key))return nil;', src)
+        self.assertIn('int blocked=raw_write_auto_note_result(sh,0,err,grid);', src)
 
     def test_drv0_guard_matching_in_domain(self):
         src = DOMAIN.read_text()
+        self.assertIn('static int raw_write_unique_aid(NvShader *sh,int aid)', src)
         self.assertIn('if(b->kind==NVN_RB_DRV0){', src)
-        self.assertIn('if(stage!=5||!g_dispatch_domain_direct||g_dispatch_indirect.buffer||reg!=0||off+4>0xA00)continue;', src)
+        self.assertIn('if(stage!=5||!g_dispatch_domain_direct||g_dispatch_indirect.buffer||reg!=0||off+4>0xA00||!raw_write_unique_aid(sh,b->aid))continue;', src)
         self.assertIn('bound_uniform_bytes(slots[b->aid],0xA00,nil)', src)
 
-    def test_auto_fail_state_uses_weak_map_no_mtl_struct_coupling(self):
-        src = AUTO.read_text()
-        self.assertIn('@interface NvRawWriteAutoFail : NSObject', src)
-        self.assertIn('NSMapTable<NvShader *, NvRawWriteAutoFail *> *g_raw_write_auto_fails;', src)
-
     @unittest.skipUnless(platform.system() == 'Darwin' and shutil.which('xcrun'), 'macOS with clang')
-    def test_compiled_behavioral_probe_asan_ubsan(self):
+    def test_compiled_production_functions_asan_ubsan(self):
+        domain_src = DOMAIN.read_text()
+        auto_src = AUTO.read_text()
+        guard_fns = _slice(
+            domain_src,
+            'static int raw_write_unique_aid(',
+            'static int raw_write_domain_match(',
+        )
+        fail_fns = _slice(
+            auto_src,
+            '@interface NvRawWriteAutoFail : NSObject',
+            'static dispatch_queue_t raw_write_auto_queue(',
+        )
+        probe_src = PROBE_HEADER + '\n' + guard_fns + '\n' + fail_fns + '\n' + PROBE_MAIN
         with tempfile.TemporaryDirectory() as folder:
             src_path = Path(folder) / 'probe.m'
             bin_path = Path(folder) / 'probe'
-            src_path.write_text(PROBE_OBJC)
+            src_path.write_text(probe_src)
             subprocess.run(
                 [
                     'xcrun', 'clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
