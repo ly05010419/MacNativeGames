@@ -11,7 +11,9 @@
 typedef struct { const char *bid, *name, *zh; } CheatNameZh;
 
 #define V143 "277178B7DBA1B6D4"   /* 1.4.3 (MyNXCheats 277178B7DBA1B6D4.txt) */
+#define TK2 "6FC84352F8FF2990"   /* NS2 Edition 1.4.3 (NicolasV15/Switch2-cheats cheats/totk2/6FC84352F8FF2990.txt) */
 static const CheatNameZh cheat_names_zh[] = {
+    {TK2, "The Legend of Zelda: Tears of the Kingdom NS2 v1.4.3 TID=0400F2C0115B6001 BID=6FC84352F8FF2990", "塞尔达传说 王国之泪 NS2 版 1.4.3"},
     {V143, "The Legend of Zelda: Tears of the Kingdom v720896 TID=0100F2C0115B6000 BID=277178B7DBA1B6D4", "塞尔达传说 王国之泪 1.4.3"},
     {V143, "Restore Code (Use after unchecking any cheats below)", "恢复代码（关掉下面的金手指之后用）"},
     {V143, "Link", "林克"},
@@ -96,6 +98,7 @@ static const CheatNameZh cheat_names_zh[] = {
     {V143, "This set of cheats is created by All Credited, enjoy!", "这套金手指由各位作者制作，玩得开心！"},
 };
 #undef V143
+#undef TK2
 
 /* "№ 1. Inf. Health", "№17. Hold (X) Moon Jump": the name after "№<digits>." and its spaces; any other name as it is. */
 static inline const char *cheat_name_unnumbered(const char *name) {
@@ -115,5 +118,8 @@ static inline const char *cheat_name_zh(const char *bid, const char *name) {
     const char *bare = cheat_name_unnumbered(name);
     for (size_t i = 0; i < sizeof cheat_names_zh / sizeof *cheat_names_zh; i++)
         if (!strcmp(cheat_names_zh[i].bid, bid) && !strcmp(cheat_names_zh[i].name, bare)) return cheat_names_zh[i].zh;
+    if (!strcmp(bid, "6FC84352F8FF2990"))
+        for (size_t i = 0; i < sizeof cheat_names_zh / sizeof *cheat_names_zh; i++)
+            if (!strcmp(cheat_names_zh[i].bid, "277178B7DBA1B6D4") && !strcmp(cheat_names_zh[i].name, bare)) return cheat_names_zh[i].zh;
     return NULL;
 }
