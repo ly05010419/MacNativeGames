@@ -377,7 +377,7 @@ void nvn_pool_mark_addressed(const pool_t *p) { totk_vpool_note_taken(p); pool_m
 NVN(nvnMemoryPoolGetBufferAddress, NVNbufferAddress, const NVNmemoryPool *p) {
     const pool_t *o=(const void *)p;
     totk_vpool_note_taken(o);   // the address of a virtual pool's own storage: it cannot move to the physical pool's any more
-#if defined(GAME_OOT)   // Ocarina of Time only for now: the other games keep every addressed pool in the table until each is checked
+#if defined(GAME_OOT) || (TARGET_OS_IPHONE && defined(GAME_TOTK_RT))
     if((o->flags&(NVN_MEMORY_POOL_FLAGS_SHADER_CODE|NVN_MEMORY_POOL_FLAGS_VIRTUAL))==NVN_MEMORY_POOL_FLAGS_SHADER_CODE)mtl_pool_code_address(o->mem,o->size);
     else
 #endif
