@@ -34,7 +34,7 @@ from tools.builder_jobs.tabs import TabError
 from tools.builder_jobs.text import t
 
 FOLDERS = ('work', 'shader')
-FALLBACK = {'totk': 'TOTK_build', 'botw': 'BotW_build'}   # update_runtime.py: an app that records no work folder
+FALLBACK = {'totk': 'TOTK_build', 'botw': 'BotW_build', 'bw2': 'BotW2_build'}   # update_runtime.py: an app that records no work folder
 BUILDS = re.compile(r'(^|[/\s])(build_app|update_runtime)\.py(\s|$)')
 
 
