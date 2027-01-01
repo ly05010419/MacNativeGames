@@ -90,7 +90,7 @@ class TheTwoZeldaGames(unittest.TestCase):
         self.assertIn('v1.9.0_', sources[1])
         self.assertIn('v1.6.0_', sources[2])
         self.assertEqual(sources[3], sources[0])   # the TotK NS2 Edition asks the same collection for its own build
-        self.assertEqual(sources[4], sources[1])   # the BotW NS2 Edition asks the same collection as 1.9.0 for its own build
+        self.assertEqual(sources[4], 'https://raw.githubusercontent.com/NicolasV15/Switch2-cheats/main/cheats/botw2/%s.txt')   # the BotW NS2 Edition fetches the ported NS2 collection
 
     def test_built_into_the_zelda_binaries_only(self):
         lines = [l for l in game_text(MAKEFILE).splitlines() if l.startswith('\txcrun clang') and '$(RUNTIME_SRC)' in l]

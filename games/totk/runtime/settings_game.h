@@ -159,11 +159,11 @@
 #define SETTINGS_HAS_BLUEPRINTS 1
 #endif
 #if defined(GAME_BOTW2) && !TARGET_OS_IPHONE
-/* the 金手指 page on Breath of the Wild NS2 Edition: the app's own durability cheat for its build (417ADA05F4C747CD,
-   cheats_mng.h under GAME_BOTW2, scripts/make_mng_cheats.py BUILDS['bw2']); 下载 asks the same collection as 1.9.0 for
-   this build's file, which it has none of yet (the page says so cleanly) */
+/* the 金手指 page on Breath of the Wild NS2 Edition: the app's own cheats for its build (417ADA05F4C747CD,
+   cheats_mng.h under GAME_BOTW2, scripts/make_mng_cheats.py BUILDS['bw2']); 下载 fetches the ported NS2
+   collection from NicolasV15/Switch2-cheats (cheats/botw2/<build id>.txt). */
 #define SETTINGS_HAS_CHEATS 1
-#define SETTINGS_CHEATS_SOURCE "https://raw.githubusercontent.com/banwe1/Switch1-cheats/main/%%E9%%87%%91%%E6%%89%%8B%%E6%%8C%%87%%20AI%%E6%%95%%B4%%E7%%90%%86/cheats/%%E5%%A1%%9E%%E5%%B0%%94%%E8%%BE%%BE%%E4%%BC%%A0%%E8%%AF%%B4%%E6%%97%%B7%%E9%%87%%8E%%E4%%B9%%8B%%E6%%81%%AF_%%E7%%BE%%8E%%E7%%89%%88v1.9.0_%%E9%%87%%91%%E6%%89%%8B%%E6%%8C%%87_01007EF00011E000_%s.txt"
+#define SETTINGS_CHEATS_SOURCE "https://raw.githubusercontent.com/NicolasV15/Switch2-cheats/main/cheats/botw2/%s.txt"
 /* Breath of the Wild NS2 Edition: the 角色替换 page (GameBanana 6386, the Switch 1 game's Skins > Link and Skins;
    its base RomFS is 1.9.0 and aoc_romfs.c overlays TOTK_ROMFS_MODS onto aocup: too). */
 #define SETTINGS_HAS_CHARACTERS 1
