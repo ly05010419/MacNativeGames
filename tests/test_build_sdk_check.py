@@ -24,7 +24,7 @@ from tools.builder_jobs import build_job, checks, classify  # noqa: E402
 from tools.builder_jobs.events import Emitter  # noqa: E402
 
 
-def xcrun(versions, macosx=None, others=False, unreadable=()):
+def xcrun(versions, macosx=None, others=False, unreadable=(), headerless=()):
     """A subprocess.run for xcrun's SDK queries: versions maps the DEVELOPER_DIR it runs with (None: not set, the folder
     xcode-select names) to what a bare `xcrun --show-sdk-version` answers there; macosx to what `xcrun --sdk macosx`
     answers there, (version, path). Any other command fails the test, or answers 0 with others; the folders of the
@@ -44,6 +44,8 @@ def xcrun(versions, macosx=None, others=False, unreadable=()):
             out = (macosx or {}).get(folder, ('', ''))[1]
         elif cmd[:2] == ['xcrun', 'clang']:   # macos_sdk.links; unreadable: the folders whose linker is older than their SDK
             return subprocess.CompletedProcess(cmd, int(folder in unreadable), stdout='', stderr='ld: multiple errors: tapi error: malformed file\n/S/libobjc.A.tbd:4:54: error: unknown architecture' if folder in unreadable else '')
+        elif cmd[:2] == ['xcrun', 'clang++']:   # macos_sdk.headers; headerless: the folders without the C++ library's headers
+            return subprocess.CompletedProcess(cmd, int(folder in headerless), stdout='', stderr="<stdin>:1:10: fatal error: 'string' file not found" if folder in headerless else '')
         elif not others:
             raise AssertionError(f'unexpected command {cmd}')
         if out is None:
@@ -64,8 +66,8 @@ class BuildSdk(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def sdk(self, versions, env=None, macosx=None, unreadable=()):
-        run, calls = xcrun(versions, macosx, unreadable=unreadable)
+    def sdk(self, versions, env=None, macosx=None, unreadable=(), headerless=()):
+        run, calls = xcrun(versions, macosx, unreadable=unreadable, headerless=headerless)
         with mock.patch.object(checks.subprocess, 'run', side_effect=run):
             return checks.build_sdk(env or {}), calls
 
@@ -92,6 +94,16 @@ class BuildSdk(unittest.TestCase):
         (changes, problem), _ = self.sdk({None: '27.3', str(self.clt): '27.3'}, unreadable=(None, str(self.clt)))
         self.assertEqual(changes, {})
         self.assertIn('27.3', problem)
+        self.assertNotIn('no Metal 4', problem)
+
+    def test_tools_without_the_cxx_headers_are_not_built_with(self):
+        """Report 2426 (Persona 5 Royal, 2027-01-01): "'string' file not found" in the middle of the build. Only the Zelda
+        games' build asked for these headers first (#41)."""
+        (changes, problem), _ = self.sdk({None: '26.2', str(self.clt): '26.2'}, headerless=(None,))
+        self.assertEqual((changes, problem), ({'DEVELOPER_DIR': str(self.clt)}, None))
+        (changes, problem), _ = self.sdk({None: '26.2', str(self.clt): '26.2'}, headerless=(None, str(self.clt)))
+        self.assertEqual(changes, {})
+        self.assertIn('C++', problem)
         self.assertNotIn('no Metal 4', problem)
         self.assertIn('xcode-select --install', problem)
 

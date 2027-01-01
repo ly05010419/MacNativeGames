@@ -369,11 +369,25 @@ class CheckInstalled(unittest.TestCase):
         lines = ('Timestamp  Ty Process\n2026-12-30 19:25:01 Df syspolicyd: reading Refused\n'
                  '2026-12-30 19:25:02 Df kernel: AMFI: Refused rejected\n')
         with mock.patch.object(first_start, 'REPORTS', self.root), mock.patch.object(first_start, 'REPORT_WAIT_S', 0), \
-                mock.patch.object(first_start.subprocess, 'run', return_value=mock.Mock(stdout=lines)) as run:
+                mock.patch.object(first_start.subprocess, 'run', return_value=mock.Mock(stdout=lines, stderr='', returncode=0)) as run:
             self.assertEqual(first_start.macos_reason('Refused', 0), ', macOS log: 2026-12-30 19:25:02 Df kernel: AMFI: Refused rejected')
             self.assertEqual(run.call_args.args[0][:2], ['/usr/bin/log', 'show'])
             run.side_effect = first_start.subprocess.TimeoutExpired('log', 60)
             self.assertEqual(first_start.macos_reason('Refused', 0), '')
+
+    def test_the_words_macos_refuses_a_program_with_are_kept(self):
+        """Reports 2394 and 2403 had SIGKILL twice and nothing of the log: these two lines, from macOS 27.2, were left out."""
+        policy = 'kernel: (AppleSystemPolicy) ASP: Security policy would not allow process: 148, /A.app/Contents/MacOS/Game'
+        limits = 'kernel: (AppleMobileFileIntegrity) AMFI: Launch Constraint Violation (enforcing), /A.app/Contents/MacOS/Game'
+        for lines, said in ((f'Timestamp\n{policy}\nkernel: Game exited\n', f', macOS log: {policy}'),
+                            (f'Timestamp\n{limits}\n', f', macOS log: {limits}'),
+                            ('Timestamp\nkernel: Game exited\n', ', macOS log: kernel: Game exited'),   # no such word: its last lines
+                            ('Timestamp\n', ', macOS log: nothing about it')):
+            with mock.patch.object(first_start.subprocess, 'run', return_value=mock.Mock(stdout=lines, stderr='', returncode=0)):
+                self.assertEqual(first_start.macos_log('Game', 0), said)
+        with mock.patch.object(first_start.subprocess, 'run',
+                               return_value=mock.Mock(stdout='', stderr='log: Could not open local log store', returncode=64)):
+            self.assertEqual(first_start.macos_log('Game', 0), ', macOS log: log: Could not open local log store')
 
     def test_an_app_whose_check_is_ended_twice_stops_the_build(self):
         app = answering(self.root / 'ended.app', 'kill -KILL $$')

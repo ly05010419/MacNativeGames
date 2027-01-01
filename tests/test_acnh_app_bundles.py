@@ -275,6 +275,17 @@ class Digests(Temp):
         with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch for romfs.bin'):
             self.verify(prepared, work, fonts, expected)
 
+    def test_a_failed_compilation_says_the_compiler_s_words(self):
+        """Report 2377 (2027-01-01): "Host compilation failed; see …/build.log", and nobody sent that log."""
+        host = load('acnh_build_host_words', 'games/acnh/build_host.py')
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / 'build.log'
+            log.write_text('x.m:3:1: error: no type named Y\n' + 'clang -c a.c\n' * 400 + 'make: *** [a.o] Error 1\n')
+            said = host.compiler_said(log)
+        self.assertIn('error: no type named Y', said)
+        self.assertIn('make: *** [a.o] Error 1', said)
+        self.assertLess(len(said.splitlines()), 30)
+
     def test_build_host_keeps_the_image_s_digest_in_the_same_record(self):
         prepared, work, fonts, expected = self.fixture()
         host = load('acnh_build_host_bundles', 'games/acnh/build_host.py')

@@ -143,8 +143,9 @@ def seal_valid(app):
 
 def _unsealed(app):
     """The error for a new app whose seal does not verify, in codesign's words (build_app.install_app says the same)."""
-    return ValueError(f"{app}: the new app's signature does not verify (codesign --verify --strict: "
-                      f"{seal_problem(app) or 'it verified when asked again'}); the installed app is unchanged")
+    said = seal_problem(app) or 'it verified when asked again'
+    return ValueError(f"{app}: the new app's signature does not verify (codesign --verify --strict: {said}); "
+                      f"the installed app is unchanged{finder_marks.advice(said)}")
 
 
 @contextmanager

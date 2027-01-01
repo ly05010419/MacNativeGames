@@ -8,15 +8,22 @@ nothing the app needs: it is taken off before signing and checking, and once mor
 import ctypes
 import os
 from pathlib import Path
+import time
 
 MARKS = (b'com.apple.FinderInfo', b'com.apple.ResourceFork')
-TRIES = 3
+PAUSES_S = (0, 0, 0.5, 1, 2, 4)   # before each try: the mark came back three times at once in report 2387 (2027-01-01)
 XATTR_NOFOLLOW = 1
 
 
 def refused(said):
     """Whether codesign's words are about such a mark."""
     return 'detritus not allowed' in said
+
+
+def advice(said):
+    """What to do when the marks keep coming back, for the error's end."""
+    return ('. macOS keeps marking the files there, as it does in a folder iCloud Drive syncs (the Desktop, Documents): choose a '
+            'folder outside iCloud Drive for the app') if refused(said) else ''
 
 
 def clear(package):
@@ -31,7 +38,8 @@ def clear(package):
 
 def without(package, attempt):
     """attempt() -> (done, what codesign said), with the marks cleared before it; again while they are what it refused."""
-    for _ in range(TRIES):
+    for pause in PAUSES_S:
+        time.sleep(pause)
         clear(package)
         done, said = attempt()
         if not refused(said):

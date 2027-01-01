@@ -48,9 +48,10 @@ def macos_reason(launcher, since):
 
 
 def macos_log(launcher, since):
-    """What the parts of macOS that end programs wrote about this one: '' when nothing, or when this user may not read the log.
+    """What the parts of macOS that end programs wrote about this one, or that they wrote nothing; '' when the log did not answer.
     Report 2215 said SIGKILL twice and macOS had made no report of it: a refused app, too little memory and a kill command
-    look the same without this."""
+    look the same without this. macOS 27.2 refuses a program with "Security policy would not allow process" and "Launch
+    Constraint Violation": the first words looked for had neither, and reports 2394 and 2403 came without a reason again."""
     who = ' OR '.join(f'process == "{p}"' for p in ('syspolicyd', 'amfid', 'XProtectService', 'kernel', 'runningboardd'))
     start = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(since))
     try:
@@ -59,9 +60,12 @@ def macos_log(launcher, since):
                              capture_output=True, text=True, errors='replace', timeout=LOG_WAIT_S)
     except (OSError, subprocess.TimeoutExpired):
         return ''
-    words = ('kill', 'den', 'reject', 'terminat', 'jetsam', 'invalid', 'malware', 'not allowed')
-    lines = [l.strip()[:300] for l in log.stdout.splitlines()[1:] if any(w in l.lower() for w in words)]
-    return ', macOS log: ' + ' | '.join(lines[-LOG_LINES:]) if lines else ''
+    if log.returncode:
+        return ', macOS log: ' + (log.stderr.strip()[:300] or f'log show exit {log.returncode}')
+    words = ('kill', 'den', 'reject', 'terminat', 'jetsam', 'invalid', 'malware', 'not allow', 'violation')
+    every = [line.strip()[:300] for line in log.stdout.splitlines()[1:] if line.strip()]
+    lines = [line for line in every if any(w in line.lower() for w in words)] or every
+    return ', macOS log: ' + (' | '.join(lines[-LOG_LINES:]) or 'nothing about it')
 
 
 def ask_launcher(app):

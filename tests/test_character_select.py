@@ -122,6 +122,9 @@ class Sources(Base):
         (romfs / 'romfs.bin').write_bytes(b'DICT')
         with self.assertRaisesRegex(cs.Failed, 'not the checked one'):
             cs.take_sources(romfs, ['Pack/ZsDic.pack.zs'], self.tmp / 'out', self.tmp / 's.log')
+        (romfs / 'romfs.bin').unlink()   # report 2421 (2027-01-01): "[Errno 2]" and a path
+        with self.assertRaisesRegex(cs.Failed, 'Build Ocarina of Time once more'):
+            cs.take_sources(romfs, ['Pack/ZsDic.pack.zs'], self.tmp / 'out', self.tmp / 's.log')
 
 
 class Models(Base):

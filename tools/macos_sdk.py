@@ -48,11 +48,28 @@ def links(env):
     return not (done.returncode and re.search(r'tapi error|\.tbd:\d+:\d+: error', done.stderr or ''))
 
 
+def headers(env):
+    """False when clang++ finds no C++ standard library with env: developer tools that are not whole. Report 2426 (2027-01-01,
+    Persona 5 Royal): "'string' file not found", minutes into the build. Any other failure is not judged here."""
+    try:
+        done = subprocess.run(['xcrun', 'clang++', '-std=c++11', '-x', 'c++', '-fsyntax-only', '-'], input='#include <string>\n',
+                              capture_output=True, text=True, errors='replace', env=env, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return not (done.returncode and "'string' file not found" in (done.stderr or ''))
+
+
+def whole(env):
+    """Whether the developer tools the build gets with env can compile and link with their SDK."""
+    return links(env) and headers(env)
+
+
 def unusable(version):
     """What is wrong with the SDK sdk() refused, in English and Chinese."""
     if major(version) >= NEEDED:
-        return (f'have the macOS {version} SDK, but their linker is older than it and cannot read it (an update of the tools that '
-                'did not finish)', f'里是 macOS {version} 的 SDK，但链接器比它旧、读不了它（开发工具的更新没有装完整）')
+        return (f'have the macOS {version} SDK, but are not whole: their linker is older than it and cannot read it, or the C++ headers '
+                'are missing (an update of the tools that did not finish)',
+                f'里是 macOS {version} 的 SDK，但没有装完整：链接器比它旧、读不了它，或者缺 C++ 头文件（开发工具的更新没有装完）')
     return (f'have the macOS {version or "?"} SDK, which has no Metal 4 (the build needs the macOS 26 SDK or later)',
             f'里是 macOS {version or "?"} 的 SDK，没有 Metal 4（打包要 macOS 26 或更新的 SDK）')
 
@@ -71,16 +88,16 @@ def _in_folder(env):
 def sdk(env, folders=None):
     """(version, changes): the macOS SDK a build run with env compiles with, and the environment entries it needs to
     compile with that SDK (empty when env is right as it is). changes is None when no folder has an SDK of 26 or later
-    that its linker reads (unusable() says which);
+    that its tools can use (whole(); unusable() says which);
     version is then the SDK of env's folder ('' when xcrun names none). folders: those tried after env's own,
     DEVELOPER_FOLDERS when None; () for a build for iPhone or iPad, which needs the folder xcode-select names (its iOS
     SDK)."""
     version, changes = _in_folder(env)
-    if major(version) >= NEEDED and links({**env, **changes}):
+    if major(version) >= NEEDED and whole({**env, **changes}):
         return version, changes
     for folder in DEVELOPER_FOLDERS if folders is None else folders:
         if str(folder) != env.get('DEVELOPER_DIR') and (Path(folder) / 'usr/bin').is_dir():
             other, extra = _in_folder({**env, 'DEVELOPER_DIR': str(folder)})
-            if major(other) >= NEEDED and links({**env, 'DEVELOPER_DIR': str(folder), **extra}):
+            if major(other) >= NEEDED and whole({**env, 'DEVELOPER_DIR': str(folder), **extra}):
                 return other, {'DEVELOPER_DIR': str(folder), **extra}
     return version, None

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -201,6 +202,14 @@ def prepare_host(prepared, work, fonts, fps_mod=None, dlc=None, forget=()):
     (work / "host-info.json").write_text(json.dumps(info, indent=2) + "\n")
 
 
+def compiler_said(log):
+    """The compiler's first errors and the log's last lines. The report of a failed build carries what this program prints,
+    not the log it names: report 2377 (2027-01-01) said only that the compilation had failed."""
+    lines = log.read_text(errors="replace").splitlines()
+    errors = [line for line in lines if re.search(r"error:|Error \d+|Undefined symbols|ld: ", line)][:12]
+    return "\n".join([*errors, *(line for line in lines[-12:] if line not in errors)])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("prepared", "work", "shared-fonts"):
@@ -220,7 +229,7 @@ def main():
         prepare_host(args.prepared, work, args.shared_fonts, args.fps_mod, args.dlc, forget)
         with (work / "logs/build.log").open("w") as log:
             result = subprocess.run(["make", f"-j{args.jobs}", f"WORK={make_path(work, 'acnh')}"], cwd=HERE, stdout=log, stderr=subprocess.STDOUT)
-        require(result.returncode == 0, f"Host compilation failed; see {work / 'logs/build.log'}")
+        require(result.returncode == 0, f"Host compilation failed; see {work / 'logs/build.log'}\n{compiler_said(work / 'logs/build.log')}")
         print(work / "build/acnh-native")
     except (OSError, ValueError, KeyError) as error:
         print(f"ACNH host build failed: {error}", file=sys.stderr)

@@ -168,6 +168,10 @@ def sources_wanted(recipes):
 
 def take_sources(romfs, wanted, target, log):
     """Each wanted file out of the work folder's romfs.bin into target, checked against index.json's SHA-256."""
+    gone = next((romfs / name for name in ('index.json', 'romfs.bin') if not (romfs / name).is_file()), None)
+    if gone:
+        raise Failed(f"the game data this needs is not in the app's work folder any more ({gone}): it was moved or deleted. "
+                     'Build Ocarina of Time once more from your game files, then install the mod')
     index = json.loads((romfs / 'index.json').read_text())
     files = {f['path']: f for f in index['files']}
     missing = [p for p in wanted if p not in files]

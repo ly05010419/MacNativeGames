@@ -82,6 +82,25 @@ class FinderMarks(unittest.TestCase):
             self.assertEqual(finder_marks.without(self.app, lambda: next(said)), 'second')
         self.assertEqual(clear.call_count, 2)
 
+    def test_marks_that_keep_coming_back(self):
+        """Report 2387 (2027-01-01, an app on the Desktop): three tries at once were all refused. The later ones wait, and
+        when none helps the error says where to put the app."""
+        said = 'x: resource fork, Finder information, or similar detritus not allowed'
+        waits = []
+        with mock.patch.object(finder_marks.time, 'sleep', waits.append):
+            self.assertEqual(finder_marks.without(self.app, lambda: ('failed', said)), 'failed')
+        self.assertEqual(waits[:2], [0, 0])
+        self.assertGreater(sum(waits), 5)
+        for problem, name in ((build_app, 'build_app'), (port_bundle, 'port_app')):
+            with self.subTest(packager=name), mock.patch.object(problem, 'seal_problem', return_value=said):
+                new = self.root / f'{name}3.app.partial'
+                shutil.copytree(self.app, new)
+                install = (lambda out: build_app.install_app(new, out, verify=lambda app: False)) if name == 'build_app' else (
+                    lambda out: port_bundle.install_app(new, out, check=True, verify=lambda app: False))
+                with self.assertRaisesRegex((build_app.BuildError, ValueError), 'outside iCloud Drive'):
+                    install(self.root / f'{name}3.app')
+        self.assertEqual(finder_marks.advice('a sealed resource is missing or invalid'), '')
+
     def test_another_failure_is_not_tried_again(self):
         attempt = mock.Mock(return_value=('failed', 'no identity found'))
         self.assertEqual(finder_marks.without(self.app, attempt), 'failed')

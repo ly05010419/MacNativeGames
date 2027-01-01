@@ -59,7 +59,20 @@ def logs():
     return folder
 
 
+SYSTEM_FOLDERS = ('/usr/bin', '/bin', '/usr/sbin', '/sbin')
+
+
+def build_env(tools=None, **more):
+    """The environment a pinned source is built with: tools' folder, then macOS's own programs, then the caller's PATH; no
+    shell function or start file of the caller's shell. Report 2381 (2027-01-01): the build ran in a shell where another
+    program stood in for rm and refused to delete, so libogg's configure read its words as the size of an int and stopped."""
+    kept = {k: v for k, v in os.environ.items() if not k.startswith('BASH_FUNC_') and k not in ('BASH_ENV', 'ENV')}
+    folders = [str(tools)] if tools else []
+    return {**kept, 'PATH': os.pathsep.join([*folders, *SYSTEM_FOLDERS, os.environ.get('PATH', '')]), **more}
+
+
 def run(args, log_name, cwd=None, env=None):
+    env = build_env() if env is None else env
     log = logs() / log_name
     with open(log, 'w') as f:
         done = subprocess.run([str(a) for a in args], cwd=cwd, env=env, stdout=f, stderr=subprocess.STDOUT)

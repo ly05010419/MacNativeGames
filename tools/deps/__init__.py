@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .core import DepsError, cache, fetch, git_fetch, install, jobs, locked, run, say, unpack
+from .core import DepsError, build_env, cache, fetch, git_fetch, install, jobs, locked, run, say, unpack
 from .offline import activate as _offline
 from .pins import BUILD_TOOLS, SOURCES
 
@@ -277,7 +277,7 @@ def _dav1d(stage):
     build = cache() / 'build' / 'dav1d-build'
     if build.exists():
         shutil.rmtree(build)
-    env = dict(os.environ, PATH=f'{tools}{os.pathsep}{os.environ.get("PATH", "")}', CC='clang')
+    env = build_env(tools, CC='clang')
     run([tools / 'meson', 'setup', build, src, f'--prefix={stage}', '--libdir=lib', '--buildtype=release',
          '--default-library=static', '-Db_ndebug=true', '-Denable_tools=false', '-Denable_tests=false',
          '-Denable_examples=false', '-Denable_docs=false'], 'dav1d-meson.log', env=env)
@@ -312,7 +312,7 @@ def _cmake_install(name, src, stage, *options, extra_env=None):
     build = cache() / 'build' / f'{name}-build'
     if build.exists():
         shutil.rmtree(build)
-    env = dict(os.environ, PATH=f'{tools}{os.pathsep}{os.environ.get("PATH", "")}', **(extra_env or {}))
+    env = build_env(tools, **(extra_env or {}))
     run([tools / 'cmake', '-S', src, '-B', build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', f'-DCMAKE_INSTALL_PREFIX={stage}',
          '-DCMAKE_C_COMPILER=clang', '-DCMAKE_CXX_COMPILER=clang++', *options], f'{name}-cmake.log', env=env)
     run([tools / 'cmake', '--build', build, '--parallel', jobs()], f'{name}-build.log', env=env)

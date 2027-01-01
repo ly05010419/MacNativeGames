@@ -49,6 +49,24 @@ class Pins(unittest.TestCase):
         self.assertEqual(key(('cmake', 'meson', 'ninja')), 'd27b3914577e')
 
 
+class Environment(Cache):
+    def test_a_source_is_built_with_the_systems_programs(self):
+        """Report 2381 (2027-01-01): another program stood in for rm in the caller's shell, by its PATH or as a function, and
+        libogg's configure stopped at "No 16 bit type found on this platform!"."""
+        mine = self.cache / 'mine'
+        mine.mkdir()
+        (mine / 'rm').write_text('#!/bin/sh\necho refused\n')
+        (mine / 'rm').chmod(0o755)
+        junk = self.cache / 'junk'
+        junk.write_text('')
+        caller = {'PATH': f'{mine}{os.pathsep}{os.environ["PATH"]}', 'BASH_FUNC_rm%%': '() { echo refused; }'}
+        with mock.patch.dict(os.environ, caller):
+            core.run(['/bin/bash', '-c', f'rm {junk}; command -v rm'], 'rm.log')
+            self.assertEqual(core.build_env('/t')['PATH'].split(os.pathsep)[:2], ['/t', '/usr/bin'])
+        self.assertFalse(junk.exists())
+        self.assertEqual((core.logs() / 'rm.log').read_text().strip(), '/bin/rm')
+
+
 class Downloads(Cache):
     def test_a_download_is_kept_only_when_its_digest_matches(self):
         payload = b'pinned bytes'

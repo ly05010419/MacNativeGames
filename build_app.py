@@ -2418,8 +2418,9 @@ def install_app(new, out, *, verify=None, remove=None):
     with _AppMoves() as moves:
         kept = out.exists() and keep_game_data(new, out, verify=verify, _moves=moves)
         if not kept and not verify(new):
-            raise BuildError(f'{new}: the new app\'s signature does not verify (codesign --verify --strict: '
-                             f'{seal_problem(new) or "it verified when asked again"}); the installed app is unchanged')
+            said = seal_problem(new) or 'it verified when asked again'
+            raise BuildError(f'{new}: the new app\'s signature does not verify (codesign --verify --strict: {said}); '
+                             f'the installed app is unchanged{finder_marks.advice(said)}')
         leftovers = sorted(out.parent.glob(f'{glob.escape(out.name)}.replaced-*'))
         if out.exists():
             # The .app folder itself stays: macOS keeps its first-run check of an app (Gatekeeper / XProtect read the whole
