@@ -317,7 +317,17 @@ static void settings_window_res_view(void){
  unsigned g=++settingsWindowResGen;
  dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{if(g==settingsWindowResGen)settings_window_res_apply();});
 }
+#if defined(TOTK_GAME_V143) && TARGET_OS_OSX
+static void layouts_follow(void);   /* settings_layouts.h */
+#endif
+static void settings_window_res_choose(int on);
 static void settings_window_res_set(int on){
+ settings_window_res_choose(on);
+#if defined(TOTK_GAME_V143) && TARGET_OS_OSX
+ layouts_follow();
+#endif
+}
+static void settings_window_res_choose(int on){
  settingsWindowRes=on!=0;settingsPendingWindowRes=0;
  runtime_setting_save("graphics-window-res.txt",settingsWindowRes?"on":"off","window resolution");
  if(settingsWindowRes){settings_window_res_apply();return;}
@@ -469,9 +479,17 @@ static void settings_restore_begin(void) {
 static void settings_restore_ready(void) {
  if(settingsPendingAspect>0&&runtime_aspect_ratio()>0){
   float r=settingsPendingAspect;settingsPendingAspect=0;
-  if(runtime_aspect_set_ratio(r))runtime_front_resize_aspect(r);
+  if(runtime_aspect_set_ratio(r)){runtime_front_resize_aspect(r);
+#if defined(TOTK_GAME_V143) && TARGET_OS_OSX
+   layouts_follow_auto();
+#endif
+  }
  }
- if(settingsPendingAuto&&runtime_aspect_ratio()>0){settingsPendingAuto=0;runtime_aspect_set_auto();}   /* 0 where there is no Auto */
+ if(settingsPendingAuto&&runtime_aspect_ratio()>0){settingsPendingAuto=0;if(runtime_aspect_set_auto()){
+#if defined(TOTK_GAME_V143) && TARGET_OS_OSX
+  layouts_follow_auto();
+#endif
+ }}   /* 0 where there is no Auto */
  int outputModes=runtime_output_modes();
 #ifdef GAME_BOTW
  /* BotW advertises 1080p / MetalFX before its patches are installed. Wait for those patches before deciding whether
@@ -913,6 +931,9 @@ static TOTKSettingRow *settings_botw_fov_row(void) {
 #if SETTINGS_HAS_CLARITY
 #include "settings_clarity.h"   /* the 画面清晰度 page's rows */
 #endif
+#if defined(TOTK_GAME_V143) && TARGET_OS_OSX
+#include "settings_layouts.h"   /* the picked ratio's UI layouts */
+#endif
 #if SETTINGS_HAS_BLUEPRINTS
 #include "settings_blueprints.h"   /* the 蓝图 page's save reading and import (blueprint_tab.h draws the page) */
 #endif
@@ -1009,12 +1030,19 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
     if(runtime_aspect_auto())return SETTINGS_ASPECT_AUTO;
     float now=runtime_aspect_ratio();for(NSUInteger i=0;i<ratios.count;i++)if(aspect_near(now,ratios[i].doubleValue))return (int)i;return -1;},
    ^(int v){settingsPendingAspect=0;settingsPendingAuto=0;
-   if(v==SETTINGS_ASPECT_AUTO){if(runtime_aspect_set_auto())runtime_setting_save("graphics-aspect.txt","auto","aspect ratio");return;}
+   if(v==SETTINGS_ASPECT_AUTO){if(runtime_aspect_set_auto()){runtime_setting_save("graphics-aspect.txt","auto","aspect ratio");
+#if defined(TOTK_GAME_V143) && TARGET_OS_OSX
+    layouts_follow();
+#endif
+   }return;}
    float r=ratios[(NSUInteger)v].floatValue;if(runtime_aspect_set_ratio(r)){
 #if defined(GAME_DKB) || defined(GAME_POKOPIA)
     settings_ns2_save_size();dispatch_async(dispatch_get_main_queue(),^{settings_rebuild();});
 #else
     runtime_front_resize_aspect(r);char word[32];snprintf(word,sizeof word,"%.8g",r);runtime_setting_save("graphics-aspect.txt",word,"aspect ratio");
+#endif
+#if defined(TOTK_GAME_V143) && TARGET_OS_OSX
+    layouts_follow();
 #endif
    }})];
 #if !defined(GAME_DKB) && !defined(GAME_POKOPIA) && !defined(GAME_SPLR)

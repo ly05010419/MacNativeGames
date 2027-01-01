@@ -64,6 +64,8 @@ void runtime_front_text_test(const char *op, const char *text);   /* diagnostics
 int runtime_core_away(void);          /* runtime/threads.c: a guest thread gives its virtual core up around a long host wait */
 void runtime_core_back(int *away);
 void runtime_spin_wait(unsigned module, uint64_t head);   // threads.c: a pass of a gated spin wait (loader.c runtime_dispatch)
+int runtime_guest_freeze_begin(unsigned *ports, int max) __attribute__((weak_import));   /* threads.c: seal guest-thread start + suspend active guest threads (lock memory_lock first) */
+void runtime_guest_freeze_end(const unsigned *ports, int nports) __attribute__((weak_import));
 void runtime_save_probe(void);
 int runtime_fs_save_busy(void);   /* runtime/fs_host.c: the game is writing save data (window close waits) */
 /* This game's fs_host.c mounts an external launcher's DM_SAVE folder as the save (and DM_SAVE_device as the device
