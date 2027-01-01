@@ -15338,7 +15338,8 @@ static uint64_t descriptor_pool_gpu_need_c(const nvn_rbind *binding,const uint64
       else{for(size_t w=0;w<words;w++)slot->valid_mask[w]=UINT64_MAX;if(n%64)slot->valid_mask[words-1]=(UINT64_C(1)<<(n%64))-1;} }
     free(changed);
     if(h&&need){h->cover_slot=slot;h->cover_epoch=slot->cover_epoch;}   // the mask now holds this bitmap (valid_mask ⊇ need)
-    slot->reg=reg;slot->ser=ser;if(!same||!once)slot->dirty=dirty;slot->sub=g_sub_serial;
+    int dirty_fresh=!once||replace||(!need?(full||slot->sub!=g_sub_serial):!same);
+    slot->reg=reg;slot->ser=ser;if(dirty_fresh)slot->dirty=dirty;slot->sub=g_sub_serial;
     slot->partial=need!=NULL&&!(same&&!slot->partial);slot->revision=revision;slot->memory=memory;slot->cpu_mask=cpu_mask;slot->dead_mask=dead_mask;slot->trans_mask=trans_mask;slot->base=base;slot->n=n;slot->kind=binding->kind;slot->tt=binding->dtt;slot->pf=binding->dpf;
     return slot->buffer.gpuAddress;
 }
@@ -15432,7 +15433,7 @@ static void pool_input_ids(pool_input *p,const p_bind_buf *u,int n) {
     if(pool_ids_incremental_on())for(int i=0;i<16;i++){pool_ids_memo *e=&g_pool_ids_memo[i];if(e->ids&&e->lo==u->addr&&e->size==u->size&&e->n==n){m=e;break;}if(e->used<victim->used)victim=e;}
     if(m&&m->epoch==p->epoch&&m->hostwrite==p->hostwrite&&m->stamp<=p->stamp&&!exact){
         pool_ids_ctx c={p,m->ids.mutableBytes,(uint32_t)n};
-        if(nvn_dirty_runs_since((const void *)(uintptr_t)u->addr,(size_t)u->size,m->stamp,pool_ids_run,&c)){m->stamp=p->stamp;m->used=++g_pool_ids_use;m->ids_hint=pool_hint_whole_new();p->ids=m->ids;p->ids_hint=m->ids_hint;p->n=n;return;}
+        if(nvn_dirty_runs_since((const void *)(uintptr_t)u->addr,(size_t)u->size,m->stamp,pool_ids_run,&c)){m->stamp=p->stamp;m->used=++g_pool_ids_use;m->ids_hint=nil;p->ids=m->ids;p->ids_hint=nil;p->n=n;return;}
     }
     if(m&&m->epoch==p->epoch&&m->hostwrite==p->hostwrite&&m->stamp<=p->stamp&&exact&&m->shadow&&m->counts){
         pool_ids_runs r={.p=p};
@@ -15463,8 +15464,8 @@ static void pool_input_ids(pool_input *p,const p_bind_buf *u,int n) {
     NSMutableData *d=[NSMutableData dataWithLength:words*8];g_pool_ids_full++;
     if(!exact||!pool_ids_incremental_on()){
         pool_ids_scan(p->cpu,nw,d.mutableBytes,(uint32_t)n);
-        p->ids=d;p->ids_hint=pool_hint_whole_new();p->n=n;
-        if(pool_ids_incremental_on()){if(!m)m=victim;*m=(pool_ids_memo){u->addr,u->size,p->epoch,p->hostwrite,p->stamp,++g_pool_ids_use,n,[d mutableCopy],nil,nil,pool_hint_whole_new()};p->ids=m->ids;p->ids_hint=m->ids_hint;}
+        p->ids=d;p->ids_hint=exact?pool_hint_whole_new():nil;p->n=n;
+        if(pool_ids_incremental_on()){if(!m)m=victim;*m=(pool_ids_memo){u->addr,u->size,p->epoch,p->hostwrite,p->stamp,++g_pool_ids_use,n,[d mutableCopy],nil,nil,nil};p->ids=m->ids;p->ids_hint=nil;}
         return;
     }
     NSMutableData *shadow=[NSMutableData dataWithBytes:p->cpu length:nw*4],*counts=[NSMutableData dataWithLength:(size_t)n*4];

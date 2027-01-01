@@ -101,9 +101,10 @@ static int sim_need_pass(sim_slot *slot, const uint64_t *need, size_t words, poo
             return 2; // covered hit
         }
     }
+    int replace = slot->valid_mask == NULL;
     int once = g_once;
     uint64_t reg = g_reg, ser = g_ser, dirty = g_dirty, revision = g_rev, memory = g_mem;
-    int same = slot->valid_mask != NULL && slot->reg == reg && slot->ser == ser &&
+    int same = !replace && slot->reg == reg && slot->ser == ser &&
                (once || slot->dirty == dirty) && slot->sub == g_sub &&
                slot->revision == revision && slot->memory == memory;
     int use_hint = need && h && h->nnz >= 0;
@@ -130,10 +131,14 @@ static int sim_need_pass(sim_slot *slot, const uint64_t *need, size_t words, poo
     if (need) {
         if (use_hint) for (int k = 0; k < h->nnz; k++) slot->valid_mask[h->w[k]] |= need[h->w[k]];
         else for (size_t w = 0; w < words; w++) slot->valid_mask[w] |= need[w];
+    } else {
+        for (size_t w = 0; w < words; w++) slot->valid_mask[w] = UINT64_MAX;
     }
     if (h && need) { h->cover_slot = slot; h->cover_epoch = slot->cover_epoch; }
+    int full = replace || (!need && slot->partial);
+    int dirty_fresh = !once || replace || (!need ? (full || slot->sub != g_sub) : !same);
     slot->reg = reg; slot->ser = ser;
-    if (!same || !once) slot->dirty = dirty;
+    if (dirty_fresh) slot->dirty = dirty;
     slot->sub = g_sub; slot->partial = need != NULL && !(same && !slot->partial);
     slot->revision = revision; slot->memory = memory;
     return 0; // miss / validated
@@ -187,8 +192,22 @@ int main(void) {
         assert(slot.cover_epoch == ep0 + 1);
         assert(slot.dirty == 25);
 
+        /* 2b. Whole-table incremental refresh (!need, !full, same sub) with once=1 + unrelated reg bump
+           must NOT advance slot.dirty (cpu_mask was skipped), so once 1->0 later still invalidates! */
+        g_once = 1; g_sub++; g_dirty = 40;
+        assert(sim_need_pass(&slot, NULL, WORDS, NULL, 0) == 0); // full refresh at sub+1 -> dirty=40
+        assert(slot.dirty == 40 && !slot.partial);
+        g_rev++; g_dirty = 55; // unrelated registration + CPU dirty in same submission
+        assert(sim_need_pass(&slot, NULL, WORDS, NULL, 0) == 0); // incremental (!full, !need, same sub)
+        assert(slot.dirty == 40); // MUST retain older dirty=40!
+        g_once = 0;
+        assert(!sim_valid(&slot)); // once 1->0 immediately sees dirty 40 != 55!
+        assert(sim_need_pass(&slot, NULL, WORDS, NULL, 0) == 0);
+        assert(slot.dirty == 55);
+
         /* 3. storage_revision retry resets slot->ser=0 so all bits are rechecked */
-        g_once = 1;
+        g_once = 1; g_sub++;
+        assert(sim_need_pass(&slot, need1, WORDS, &h1, 0) == 0);
         g_checked_bits_total = 0;
         assert(sim_need_pass(&slot, need2, WORDS, &h2, 1) == 0);
         // First pass checked 2 new bits, retry cleared slot->ser=0 and checked all 4 bits -> 6 total
@@ -269,7 +288,8 @@ class OotPoolHotpath(unittest.TestCase):
         self.assertIn('int same=!replace&&slot->reg==reg&&slot->ser==ser&&(once||slot->dirty==dirty)', fn)
         self.assertIn('g_descriptor_pool_reasons[4]+=!replace&&!samp&&!once&&slot->dirty!=dirty;', fn)
         self.assertIn('need?(same&&slot->valid_mask?(need[w]&~slot->valid_mask[w]):need[w]):changed[w]', fn)
-        self.assertIn('if(!same||!once)slot->dirty=dirty;', fn)
+        self.assertIn('int dirty_fresh=!once||replace||(!need?(full||slot->sub!=g_sub_serial):!same);', fn)
+        self.assertIn('if(dirty_fresh)slot->dirty=dirty;', fn)
         self.assertIn('slot->partial=need!=NULL&&!(same&&!slot->partial);', fn)
         self.assertIn('int use_hint=need&&h&&h->nnz>=0;', fn)
 
@@ -294,8 +314,10 @@ class OotPoolHotpath(unittest.TestCase):
             '/* OOT (2026-11-08): captures of a handle table',
         )
         self.assertIn('if(changed)m->ids_hint=pool_hint_whole_new();', fn)
-        # Union (!exact) in-place update must also rotate ids_hint
-        self.assertGreaterEqual(fn.count('pool_hint_whole_new()'), 5)
+        # Union (!exact) in-place update must NOT attach a shared NvPoolHint (mutable bitmap)
+        self.assertIn('m->ids_hint=nil;p->ids=m->ids;p->ids_hint=nil;', fn)
+        self.assertIn('p->ids=d;p->ids_hint=exact?pool_hint_whole_new():nil;p->n=n;', fn)
+        self.assertIn(',[d mutableCopy],nil,nil,nil};p->ids=m->ids;p->ids_hint=nil;', fn)
 
     @unittest.skipUnless(platform.system() == 'Darwin' and shutil.which('xcrun'), 'macOS with clang')
     def test_compiled_behavioral_probe_asan_ubsan(self):
