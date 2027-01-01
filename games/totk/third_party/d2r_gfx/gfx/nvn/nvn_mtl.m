@@ -24331,7 +24331,7 @@ int mtl_display_hz(void) {
    display that can hold a picture for 12.5 ms (nvn_pair_link_hz). */
 int mtl_link_hz(void) {
     int hz = mtl_display_hz();
-#if TARGET_OS_OSX
+#if TARGET_OS_OSX && (defined(GAME_OOT) || defined(GAME_BOTW2))
     return nvn_pair_link_hz(hz, mfx_enabled() == MFX_40 ? 40 : 0, front_display_holds_80());
 #else
     return hz;
@@ -24898,7 +24898,7 @@ static int g_pring_last = -1, g_repeat_run; static uint64_t g_pring_last_tk, g_r
 #define REPEAT_MAX_S 0.05   // in a row; a game that stopped presenting is left alone
 static nvn_give_back g_give_back; static uint64_t g_give_back_n;   // g_pq_mu
 __attribute__((weak)) int front_display_variable(void) { return 0; }   // runtime/frontend.m: the window's display can vary its refresh
-#ifdef GAME_OOT
+#if defined(GAME_OOT) || (defined(GAME_BOTW2) && !TARGET_OS_IPHONE)
 enum { PRESENT_REPEAT_DEFAULT = 1 };
 #else
 enum { PRESENT_REPEAT_DEFAULT = 0 };
