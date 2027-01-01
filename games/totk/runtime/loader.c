@@ -5,6 +5,7 @@
 #include <TargetConditionals.h>
 #include <dlfcn.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <fcntl.h>
@@ -475,7 +476,68 @@ static void thread_cleanup(void) {
  ThreadEnvironment *e=pthread_getspecific(environment_key);pthread_setspecific(environment_key,NULL);
  for(unsigned i=0;i<4;i++)pthread_setspecific(runtime_keys[i],NULL);environment_destroy(e);
 }
-uint64_t runtime_now_ns(void) {mach_timebase_info_data_t tb;mach_timebase_info(&tb);return (uint64_t)((__uint128_t)mach_absolute_time()*tb.numer/tb.denom);}
+static mach_timebase_info_data_t g_host_tb;
+static pthread_once_t g_host_tb_once = PTHREAD_ONCE_INIT;
+static void host_tb_init(void) { mach_timebase_info(&g_host_tb); }
+static uint64_t host_abs_ns(void) {
+ pthread_once(&g_host_tb_once, host_tb_init);
+#ifdef __aarch64__
+ __asm__ volatile("isb" ::: "memory");
+#endif
+ uint64_t t = mach_absolute_time();
+#ifdef __aarch64__
+ __asm__ volatile("isb" ::: "memory");
+#endif
+ return (uint64_t)((__uint128_t)t * g_host_tb.numer / g_host_tb.denom);
+}
+static pthread_mutex_t g_guest_clock_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uint64_t g_guest_pause_seq = 0;
+static _Atomic uint64_t g_guest_pause_accum_ns = 0;
+static _Atomic uint64_t g_guest_pause_start_ns = 0;
+static _Atomic int g_guest_clock_paused = 0;
+
+uint64_t runtime_guest_time_ns(void) {
+ for (;;) {
+  uint64_t s1 = atomic_load_explicit(&g_guest_pause_seq, memory_order_acquire);
+  if (s1 & 1) continue;
+  int paused = atomic_load_explicit(&g_guest_clock_paused, memory_order_relaxed);
+  uint64_t start = atomic_load_explicit(&g_guest_pause_start_ns, memory_order_relaxed);
+  uint64_t accum = atomic_load_explicit(&g_guest_pause_accum_ns, memory_order_relaxed);
+  uint64_t raw = paused ? start : host_abs_ns();
+  atomic_thread_fence(memory_order_acquire);
+  uint64_t s2 = atomic_load_explicit(&g_guest_pause_seq, memory_order_relaxed);
+  if (s1 == s2) return raw > accum ? raw - accum : 0;
+ }
+}
+
+void runtime_guest_time_pause(void) {
+ pthread_mutex_lock(&g_guest_clock_mu);
+ if (!atomic_load_explicit(&g_guest_clock_paused, memory_order_relaxed)) {
+  /* Publish odd seq BEFORE sampling host_abs_ns so any reader that finished with the prior
+     even seq must have sampled an earlier counter value; prevents backward steps on pause. */
+  atomic_fetch_add_explicit(&g_guest_pause_seq, 1, memory_order_seq_cst);
+  uint64_t now = host_abs_ns();
+  atomic_store_explicit(&g_guest_pause_start_ns, now, memory_order_relaxed);
+  atomic_store_explicit(&g_guest_clock_paused, 1, memory_order_relaxed);
+  atomic_fetch_add_explicit(&g_guest_pause_seq, 1, memory_order_release);
+ }
+ pthread_mutex_unlock(&g_guest_clock_mu);
+}
+
+void runtime_guest_time_resume(void) {
+ pthread_mutex_lock(&g_guest_clock_mu);
+ if (atomic_load_explicit(&g_guest_clock_paused, memory_order_relaxed)) {
+  uint64_t start = atomic_load_explicit(&g_guest_pause_start_ns, memory_order_relaxed);
+  atomic_fetch_add_explicit(&g_guest_pause_seq, 1, memory_order_seq_cst);
+  uint64_t now = host_abs_ns();
+  if (now > start) atomic_fetch_add_explicit(&g_guest_pause_accum_ns, now - start, memory_order_relaxed);
+  atomic_store_explicit(&g_guest_clock_paused, 0, memory_order_relaxed);
+  atomic_fetch_add_explicit(&g_guest_pause_seq, 1, memory_order_release);
+ }
+ pthread_mutex_unlock(&g_guest_clock_mu);
+}
+
+uint64_t runtime_now_ns(void) { return host_abs_ns(); }
 /* The system counter (cntpct / cntvct) at the rate the game's SDK converts it with: the Switch's 19.2 MHz, or the Switch 2's
    31.25 MHz (32 ns a tick; its nn::os::GetSystemTickFrequency answers 0x1dcd650). At 19.2 MHz a Switch 2 game measured every
    span 1.63 times too short and its frame-rate controller held 20 fps: seedds/nxnative c4b0618c (MIT). */
@@ -492,7 +554,7 @@ void runtime_dispatch(uint64_t ret,uint64_t *regs) {
   if(lo==modules[i].ngate||b+modules[i].gates[lo].ret!=ret)continue;
   const Gate *g=&modules[i].gates[lo];
   if(g->timer==2){runtime_spin_wait(i,g->original);return;}   // spin wait (patch_nso.py "Spin waits"): no register changes
-  if(g->timer){mach_timebase_info_data_t tb;mach_timebase_info(&tb);__uint128_t ns=(__uint128_t)mach_absolute_time()*tb.numer/tb.denom;
+  if(g->timer){__uint128_t ns=(__uint128_t)runtime_guest_time_ns();
    need(g->arg<31&&g->arg!=18,"timer target register");regs[g->arg]=(uint64_t)GUEST_TICKS(ns);__atomic_fetch_add(&timer_calls,1,__ATOMIC_RELAXED);return;}
   __atomic_fetch_add(&svc_calls,1,__ATOMIC_RELAXED);runtime_svc(g->arg,regs,modules[i].name,g->original);return;
  }
