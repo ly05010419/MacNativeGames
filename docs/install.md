@@ -203,6 +203,28 @@ Two limits:
 - A phone cannot translate shaders while you play: objects whose shader variant the app does not carry are skipped, so a few things can be missing in places no player has reported yet.
 - On an iPhone 14, iOS can close the game when memory runs out in busy areas.
 
+### Ocarina of Time (iPhone and iPad)
+
+Requires an Apple silicon Mac with full Xcode (iOS platform + Metal Toolchain) and an **iOS / iPadOS 26.0** device (primary target: **iPad Pro 11" M5**; iPhone landscape safe areas are also supported).
+
+**1. Build** from your dump or `.nup` (internally runs `games/oot/ios/tools/build_ipa.py --version oot --listed-shaders-only --image-outside --app-name OcarinaOfTime --bundle-id <your-id>`):
+
+```sh
+python3.14 build_app.py "<Ocarina of Time.nup>" --platform ios --ios-game-data documents -o "<folder>/OcarinaOfTime.app"
+```
+
+Keep the device connected by USB-C so device pipelines are compiled during the build (or pass `--device-gpu <arch>`). To repackage an existing prepared work tree directly, call `games/oot/ios/tools/build_ipa.py` with `--tree "<work folder>/oot" --out "<folder>/OcarinaOfTime.app" --version oot --listed-shaders-only --image-outside --app-name OcarinaOfTime --bundle-id "<your-id>" --logs "<work folder>/logs"`.
+
+**2. Install and update** over USB-C:
+
+```sh
+python3.14 games/oot/ios/tools/install_device.py "<folder>/OcarinaOfTime.app" --device "<device name as in Finder>" --game-data "<work folder>/oot/extracted/oot/romfs/romfs.bin"
+```
+
+The first install signs `OcarinaOfTime.app`, installs it, and pushes `Documents/GameData` once over USB-C (`romfs.bin` plus the precompiled `OcarinaOfTime-shader-seed` folder next to the app). Subsequent incremental updates reinstall only the lightweight `.app` while preserving `Documents/GameData` and saves.
+
+Ocarina of Time on iOS includes the unified Start Screen and Advanced View (`480p`–`1440p` decoupled 3D × MetalFX canvas inside the `2560×1440` / `305 MiB` render-target pool, Handheld vs Docked, Fill vs 16:9, 5-level Performance HUD), ProMotion `30 / 40 / 60 / 120 fps` with static W^X VFR, on-device `totk_xlate` (`ios-arm64`) shader translation, Ocarina `Off / Songs / Mic` input, and the `mng-oot://` launcher URL scheme. Code mods (`--mod`) must be merged on macOS before `export-ios`, and the `4K (3840×2160)` / `686 MiB` render-target pool remains macOS-only. See [games/oot/README.md](../games/oot/README.md#iphone--ipad-ios) for full details.
+
 ## Apple Vision Pro
 
 Tears of the Kingdom only, windowed 16:9 play with a controller. Install the visionOS platform in Xcode › Settings › Components, pair the headset with Xcode and turn on Developer Mode, then:
