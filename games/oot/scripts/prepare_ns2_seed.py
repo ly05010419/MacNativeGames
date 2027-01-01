@@ -120,6 +120,79 @@ def adopt_legacy_cache(root, translator, depth_mode):
     return best
 
 
+def writes_uniform_vote(low, high):
+    """VOTEU (0x886) with a result predicate of its own (bits 81..83, 7 = none)."""
+    return low & 0xfff == 0x886 and high >> 17 & 7 != 7
+
+
+# A translator change that can reach only some shaders: (the code before, the code after, whether an instruction, its two
+# 64-bit words, is one the change translates in another way). carry_translations keeps the translations of every shader
+# without such an instruction. An entry is a promise that the two programs give the same files for all of those: compare
+# the whole game's translations of both before adding one, and say so in tools/translator_changes.json.
+TRANSLATOR_CARRIES = (
+    ('fc53f9da008eb9ea116a6350a6c9467e148c3dc288bbc698a1903c4ed0260fa0',
+     'b5bf15da40d7537b915c5cabe6768bc8243a242acdc013668d6a916b6402a429', writes_uniform_vote),   # issue #2718
+)
+CACHE_FILE = re.compile(r'^([0-9a-f]{64})[-.]')   # <shader>.variants, <shader>-<bind state>_b.metal ...
+
+
+def unaffected_shaders(corpus, affects):
+    """The corpus shaders with no instruction the change translates in another way (Ampere: 16 bytes each)."""
+    keys = set()
+    with Path(corpus).open('rb') as stream:
+        header = stream.read(12)
+        if len(header) != 12 or header[:8] != CORPUS_MAGIC:
+            raise ValueError('invalid shader corpus')
+        for _ in range(struct.unpack('<I', header[8:])[0]):
+            _, cn, kn, ln = struct.unpack('<IIIH', stream.read(14))
+            stream.seek(ln, 1)
+            control, code = stream.read(cn), stream.read(kn)
+            if len(control) != cn or len(code) != kn:
+                raise ValueError('truncated shader corpus')
+            if not any(affects(low, high) for low, high in struct.iter_unpack('<QQ', code[:len(code) // 16 * 16])):
+                keys.add(shader_key(control, code))
+    return keys
+
+
+def carry_translations(root, translator, depth_mode, corpus, carries=TRANSLATOR_CARRIES):
+    """The cache folder of translation_context(translator) does not exist yet, and an earlier translator's does whose
+    difference from this one is known (TRANSLATOR_CARRIES): start the new folder with the earlier translations the change
+    cannot reach, so the seed run makes only the others. Without this a fix for 393 of Ocarina of Time's 42,848 shaders
+    has every player translate all of them again. The files are linked, not copied, and the old folder stays as it is
+    (the runtime writes a cache file whole, as a new one; work_prune.py removes the folder after the update). A shader
+    the corpus does not hold is not carried. The folder gets its name last: an interrupted run starts over.
+    Returns (the earlier folder, shaders carried, shaders left to translate), or None."""
+    want, code = root / translation_context(translator, depth_mode), code_sha256(translator)
+    if want.exists() or not root.is_dir():
+        return None
+    rules = {before: affects for before, after, affects in carries if after == code}
+    found = []
+    for folder in root.iterdir() if rules else ():
+        tool = folder / 'tool/build/shader-service/totk_xlate'
+        if folder.is_dir() and tool.is_file() and code_sha256(tool) in rules and folder.name in (
+                translation_context(tool, depth_mode), legacy_translation_context(tool, depth_mode)):
+            found.append(folder)
+    if not found:
+        return None
+    best = max(found, key=lambda f: f.stat().st_mtime)
+    keep = unaffected_shaders(corpus, rules[code_sha256(best / 'tool/build/shader-service/totk_xlate')])
+    names, carried, left = [], set(), set()
+    with os.scandir(best) as entries:
+        for entry in entries:
+            match = CACHE_FILE.match(entry.name)
+            if match:
+                (carried if match[1] in keep else left).add(match[1])
+                if match[1] in keep:
+                    names.append(entry.name)
+    staging = new_staging(want)
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(min(16, (os.cpu_count() or 4) * 2)) as pool:
+        for _ in pool.map(lambda name: os.link(best / name, staging / name), names, chunksize=512):
+            pass
+    staging.rename(want)
+    return best, len(carried), len(left)
+
+
 def run(cmd, log, env=None):
     with open(log, 'w') as out:
         r = subprocess.run([str(c) for c in cmd], stdout=out, stderr=subprocess.STDOUT, env=env)
@@ -371,6 +444,10 @@ def main():
     if adopted:
         print(f'translation cache {adopted.name[:12]} taken over as {context[:12]}: the same translator code (another '
               f'signature, or the cache was named by the whole file before 2026-11-18); nothing is translated again', flush=True)
+    carried = carry_translations(cache, prebuilt, a.depth_mode, full_corpus)
+    if carried:
+        print(f'translation cache {carried[0].name[:12]} carried over as {context[:12]}: the new translator changes only '
+              f'some shaders; {carried[1]} kept, {carried[2]} translated again', flush=True)
     cache = cache / context
     cache.mkdir(parents=True, exist_ok=True)
     # A concurrent App package may replace the shared build/shader-service binary.

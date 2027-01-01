@@ -805,7 +805,8 @@ def update_blocker(work, mode='full', remake=False, code=False, app=None):
     translation chain is needed for it: only the game files and this repository's rewritten modules.
     remake (the fast update, update_runtime.py --seed; user 2026-11-17: "oot 加上"): every shader is translated again
     from the work folder's game files, as the full build does, so a changed chain or translator does not stop it either.
-    The seed's cache is a folder per translation context (prepare_ns2_seed.py), so nothing of the old chain is reused.
+    The seed's cache is a folder per translation context (prepare_ns2_seed.py), so nothing of the old chain is reused,
+    except after a translator change known to reach only some shaders (carry_translations).
     code: the update rewrites main itself (code_steps), so main need not be the rewrite the work folder has.
     app: the App to update; its own game data stands in for a work folder's that is gone (build_app.py image_blocker)."""
     work=Path(work);tree=work/'oot';seed,libraries,_=shader_dirs(tree,'title' if mode=='title' else 'full')
@@ -854,7 +855,7 @@ def update_runtime(app,work=None,remake=False,shared=None,code=False,mod=None):
     if mode=='none':mode='full'   # an update always carries shaders, as before (an App of OOT_BUNDLE_SHADERS=0 gets them all)
     blocker=update_blocker(work,mode,remake=remake,code=code,app=app)
     if blocker:raise ValueError(blocker)
-    if remake and mode!='title':print('fast update: every shader is translated again from the work folder (a new translation chain or translator)',flush=True)
+    if remake and mode!='title':print('fast update: the shaders are translated again from the work folder (a new translation chain or translator), except those the change is known not to reach',flush=True)
     told=False
     while app_running(app):
         if not told:print('waiting for the game to close',flush=True);told=True
