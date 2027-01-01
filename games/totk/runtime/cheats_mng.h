@@ -2035,6 +2035,22 @@ static const char mng_cheats_text[] =
     "007B09F8 2A0003F5 04000000 007B09E4\n"
     "910023E1 04000000 007B09F8 2A1F03F5\n"
     "20000000 20000000\n"
+    "\n"
+    "[MNG: Invincible (Including Ice Water)]\n"
+    "14050000 00CC7174 B9000013 04000000\n"
+    "00CC7174 D503201F 20000000 14050000\n"
+    "00CC4E70 B90002B9 04000000 00CC4E70\n"
+    "D503201F 20000000 14050000 00CC4E50\n"
+    "97FB411A 04000000 00CC4E50 D503201F\n"
+    "20000000\n"
+    "\n"
+    "[MNG: Infinite Stamina]\n"
+    "14050000 00CC7430 BD00A668 04000000\n"
+    "00CC7430 D503201F 20000000\n"
+    "\n"
+    "[MNG: Infinite Arrows]\n"
+    "14050000 00D939C0 4B160128 04000000\n"
+    "00D939C0 51000128 20000000\n"
     "\n";
 #elif defined(GAME_BOTW2)
 #define MNG_CHEATS_BID "417ADA05F4C747CD"
@@ -4170,10 +4186,7 @@ static const char mng_cheats_text[] =
 #endif
 /* Their Chinese names (shown when the UI is Chinese). */
 static const struct { const char *name, *zh; } mng_cheat_names_zh[] = {
-#if defined(GAME_BOTW190)
-    {"MacNativeGames", "MacNativeGames 自带"},
-    {"MNG: Equipment Never Wears Out", "武器、弓和盾的耐久不减"},
-#elif defined(GAME_BOTW2)
+#if defined(GAME_BOTW190) || defined(GAME_BOTW2)
     {"MacNativeGames", "MacNativeGames 自带"},
     {"MNG: Equipment Never Wears Out", "武器、弓和盾的耐久不减"},
     {"MNG: Invincible (Including Ice Water)", "生命不减（含冰水）"},

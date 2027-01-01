@@ -213,7 +213,15 @@ BUILDS = {
 # on the app's own code, one past main), and a felled tree's trunk is a weapon with that -1 too, so it could not be cut
 # into wood any more (2026-12-27, the running game).
 BOTW190_DURABILITY = [(0x7b09e4, 0xaa0003e1, 0x910023e1), (0x7b09f8, 0x2a0003f5, 0x2a1f03f5)]
-BUILDS['botw190'] = dict(bid='CD57B23FA4BBAD65', game='Breath of the Wild 1.9.0', define='GAME_BOTW190', durability=BOTW190_DURABILITY)
+# The downloaded 1.9.0 file has "生命不减" (0xcc7174, 0xcc4e70) and a separate "生命锁定（第二部分）" (0xcc4e50, the
+# ice-water damage), "无限耐力" (0xcc7430) and "箭矢不减" (0xd939c0). The app's own versions write the same words, but
+# each behind its retail-word check, and the health cheat covers the ice-water site in the same switch.
+BOTW190_INVINCIBLE = [(0xcc7174, 0xb9000013, NOP), (0xcc4e70, 0xb90002b9, NOP), (0xcc4e50, 0x97fb411a, NOP)]
+BOTW190_STAMINA = [(0xcc7430, 0xbd00a668, NOP)]
+BOTW190_ARROWS = [(0xd939c0, 0x4b160128, 0x51000128)]   # SUB W8, W9, #0: the count is left as it is
+BUILDS['botw190'] = dict(bid='CD57B23FA4BBAD65', game='Breath of the Wild 1.9.0', define='GAME_BOTW190',
+                         durability=BOTW190_DURABILITY, invincible=BOTW190_INVINCIBLE, stamina=BOTW190_STAMINA,
+                         arrows=BOTW190_ARROWS)
 
 # Breath of the Wild Nintendo Switch 2 Edition 1.9.0 (build id 417ADA05F4C747CD): main+0x428a94 is the same equipment wear
 # function (the identical seven words at main+0x428b80..0x428b98 around the damage-subtract virtual call, spare stack slot
