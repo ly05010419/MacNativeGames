@@ -41,16 +41,18 @@ __attribute__((unused)) static NSArray<NSString *> *totk_rt_siblings(NSString *d
    Metal takes a pipeline from it only with the very functions it was made from. */
 static NSArray<NSString *> *totk_rt_archive_folders(void) { return @[@"pipelines", @"pipelines-mtl4"]; }
 
-/* For `dir` (a folder named rt-...): each archive folder (totk_rt_archive_folders) and pso_collected.tsv it lacks is moved
-   (renamed, the same volume) from the sibling rt-* folder whose copy changed last. Returns the paths moved from; nothing
+/* For `dir` (a folder named rt-...): each archive folder (totk_rt_archive_folders), pso_collected.tsv and pso_played.tsv
+   (the memory saver's played list: Ocarina of Time) it lacks is moved (renamed, the same volume) from the sibling rt-*
+   folder whose copy changed last. Returns the paths moved from; nothing
    for another folder name. Until 2026-12-13 pipelines-mtl4 stayed behind: Ocarina of Time's folder of 11-25 began an
-   empty one beside the old folders' 3.4 GB and 3.7 GB. */
+   empty one beside the old folders' 3.4 GB and 3.7 GB. Until 2027-01-01 the played list did: after the chain went v28
+   -> v30 the first start made 357 pipelines in play (10 frames over 50 ms), every one of them in the old folder's list. */
 static NSArray<NSString *> *totk_rt_carry_over(NSString *dir) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSMutableArray<NSString *> *moved = [NSMutableArray array];
     NSString *own = dir.lastPathComponent, *parent = dir.stringByDeletingLastPathComponent;
     if (![own hasPrefix:@"rt-"]) return moved;
-    for (NSString *item in [totk_rt_archive_folders() arrayByAddingObject:@"pso_collected.tsv"]) {
+    for (NSString *item in [totk_rt_archive_folders() arrayByAddingObjectsFromArray:@[@"pso_collected.tsv", @"pso_played.tsv"]]) {
         NSString *target = [dir stringByAppendingPathComponent:item];
         if ([fm fileExistsAtPath:target]) continue;
         NSString *best = nil; NSDate *latest = nil;

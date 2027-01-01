@@ -99,6 +99,14 @@ class CarryOver(unittest.TestCase):
         self.assertFalse((new / 'old-translation_b.metal').exists())
         self.assertEqual(self.run_carry(new), [])                                # once only
 
+    def test_the_played_list_comes_too(self):
+        """Without it the first start after a new chain made in play what the player had already played (2027-01-01)."""
+        old = self.folder('rt-v28-bbb', ['b.metalarchive'], age=100)
+        (old / 'pso_played.tsv').write_text('R\tplayed\n')
+        new = self.cache / 'rt-v30-ccc'; new.mkdir()
+        self.assertEqual([Path(m).name for m in self.run_carry(new)], ['pipelines', 'pso_played.tsv'])
+        self.assertEqual((new / 'pso_played.tsv').read_text(), 'R\tplayed\n')
+
     def test_a_folder_with_its_own_archive_keeps_it(self):
         self.folder('rt-v28-bbb', ['b.metalarchive'], 'R\tnewer\n', age=100)
         new = self.folder('rt-v29-ccc', ['own.metalarchive'])
