@@ -46,12 +46,21 @@ BOTW190 = (Option('picture', FILE, ('auto', 'metalfx', 'native-2k')),   # native
 # The Nintendo Switch 2 Edition (2026-12-12): 1.4.3's options. Its panel offers the same files and words: picture 0 / 1 / 2
 # (runtime/tk2_canvas.h runtime_output_modes: the game's own size, with MetalFX, 2560x1440), interpolation and edge smoothing
 # (totk_mfx.m, totk_taa.m, shared), the shape (settings_game.h graphics-aspect.txt), the ground (TOTK_ANISO).
-OPTIONS = {'v143': V143, 'botw190': BOTW190, 'tk2': V143}
+# Breath of the Wild NS2 (bw2): EDITION_OWN_IS_2K=1 (runtime/bw2_canvas.h, ns2_edition_output.h): mode 0 is already native
+# 2560x1440 (mode 2 / OUTPUT_MODE_NATIVE is not offered); 1080p is mode 11 (OUTPUT_MODE_1080P), 1080p + MetalFX is mode 12
+# (OUTPUT_MODE_1080P_METALFX), 2K + MetalFX is mode 1 (OUTPUT_MODE_METALFX), Native 4K is mode 5 (OUTPUT_MODE_NATIVE_4K).
+BW2 = (Option('picture', FILE, ('auto', '1080p', '1080p-metalfx', 'metalfx', 'native-4k')),
+       Option('interpolation', FILE, ('auto', 'interp30', 'interp', 'interpmax')),
+       Option('smoothing', FILE, ('auto', 'on')),
+       Option('ground', PLAY, ('auto', '16')),
+       Option('aspect', FILE, ('auto', '21:9')))
+OPTIONS = {'v143': V143, 'botw190': BOTW190, 'tk2': V143, 'bw2': BW2}
 ENV = {('ground', '16'): {'TOTK_ANISO': '16'}}
 HOLD_ENV = {'interpolation': {'TOTK_MFX': '0'}}   # a held choice: this start without it, the panel's file kept
 # The panel's file and the word it holds for each choice (settings_panel.h: graphics-output.txt the OUTPUT_MODE_*
 # number, graphics-frame.txt interp-<MFX_*> / lock-<fps> / off, graphics-taa.txt 0 / 1, graphics-aspect.txt the ratio).
-PANEL = {'picture': ('graphics-output.txt', {'metalfx': '1', 'native-2k': '2'}),
+PANEL = {'picture': ('graphics-output.txt', {'metalfx': '1', 'native-2k': '2', 'native-4k': '5',
+                                             '1080p': '11', '1080p-metalfx': '12'}),
          'interpolation': ('graphics-frame.txt', {'interp30': 'interp-1', 'interp': 'interp-3', 'interpmax': 'interp-4'}),
          'smoothing': ('graphics-taa.txt', {'on': '1'}),
          'aspect': ('graphics-aspect.txt', {'21:9': '2.3333333'})}

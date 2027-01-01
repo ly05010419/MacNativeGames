@@ -371,7 +371,7 @@ PAGE_GAMES = {**GAMES, OOT.id: OOT, TK2.id: TK2, BW2.id: BW2, SPLR.id: SPLR, FEF
 PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'botw': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'tk2': ('settings', 'mods', 'controls', 'storage', 'saves'),   # the Switch 1 game's pages (2026-12-12)
-         'bw2': ('mods', 'controls', 'storage', 'saves'),   # Mods (2026-12-28); Settings once its panel has been checked in play
+         'bw2': ('settings', 'mods', 'controls', 'storage', 'saves'),   # Settings (EDITION_OWN_IS_2K) + Mods (aocup: overlay)
          'oot': ('mods', 'controls', 'storage', 'saves'),   # Mods: RomFS mods and code patches (2026-12-04)
          'fefw': ('controls', 'storage', 'saves'),
          'acnh': ('mods', 'controls', 'storage', 'saves'),   # Mods: RomFS mods on the Mods page (acnh303)

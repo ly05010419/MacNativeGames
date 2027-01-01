@@ -373,7 +373,7 @@ class Merge:
                     pass                                    # a Wii U table some Switch packages carry: no Switch sizes
                 continue
             if self.game.version == 'bw2':
-                _check_ns2_archive(path, data)
+                _check_ns2_diff(path, data, self.game.read(path))
             self.files[path] = merge_file(self.current(path), data)
 
     def add_logs(self, logs):

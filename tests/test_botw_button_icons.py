@@ -243,6 +243,108 @@ class Script(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(yaz0((self.mod/'Font/Font_EU.sbfarc').read_bytes()), ARCHIVE)
 
+    def test_bw2_uses_aocup_overlay_over_base_romfs_for_fonts_and_bootup(self):
+        """bw2 Upgrade Pack (aoc/3) overrides Font/Font_*.sbfarc and Pack/Bootup.pack: the script must read them from
+        aocup: first (preserving NS2 assets) and support bw2's code points (U+E056/E057, U+E060-E065, U+E08F)."""
+        root = Path(self.tmp.name)
+        app = root / 'Breath of the Wild NS2.app'
+        extracted = app / 'Contents/Resources/totk/extracted/bw2'
+
+        def bffnt_range(lo, hi, tag=b''):
+            finf = b'FINF' + struct.pack('<I', 0x20) + bytes(0x18)
+            table = struct.pack(f'<{hi - lo + 1}H', *range(hi - lo + 1))
+            cmap = b'CMAP' + struct.pack('<IIIHHI', 24 + len(table), lo, hi, 1, 0, 0) + table
+            return b'FFNT\xfe\xff' + struct.pack('<HIIHH', 0x14, 0x04010000, 0x14 + len(finf) + len(cmap) + len(tag), 2, 0) + finf + cmap + tag
+
+        base_font = sarc({'Ancient_00.bffnt': b'sw1_base', icons.MEMBER: bffnt_range(0xE040, 0xE091)})
+        aocup_font = sarc({'Ancient_00.bffnt': b'ns2_highres', icons.MEMBER: bffnt_range(0xE040, 0xE091)})
+        base_blarc = sarc({**{p: flyt() for p in icons.PARTS.values()}, 'marker.txt': b'sw1'})
+        aocup_blarc = sarc({**{p: flyt() for p in icons.PARTS.values()}, 'marker.txt': b'ns2'})
+        base_pack = sarc({icons.LAYOUT: icons.yaz0_stored(base_blarc, 0x1000), 'pack_src.txt': b'sw1_pack'})
+        aocup_pack = sarc({icons.LAYOUT: icons.yaz0_stored(aocup_blarc, 0x1000), 'pack_src.txt': b'ns2_pack'})
+
+        fake_romfs(extracted / 'romfs', {
+            'Font/Font_US.sbfarc': icons.yaz0_stored(base_font, 0x1000),
+            icons.LAYOUT_PACK: base_pack,
+        })
+        fake_romfs(extracted / 'aoc/3', {
+            'Font/Font_US.sbfarc': icons.yaz0_stored(aocup_font, 0x1000),
+            icons.LAYOUT_PACK: aocup_pack,
+        })
+        controls = root / 'controls.txt'
+        controls.write_text('north = none\n')   # forces U+E08F cross (bw2/1.6.0 table, not U+E070)
+        mod = root / 'bw2_mod'
+        done = run(mod, '--app', app, '--controls', controls)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        out_sarc = yaz0((mod / 'Font/Font_US.sbfarc').read_bytes())
+        # Proves font came from aocup: (ns2_highres), not base romfs (sw1_base)
+        self.assertEqual(out_sarc[slice(*icons.sarc_member(out_sarc, 'Ancient_00.bffnt'))], b'ns2_highres')
+        a, b = icons.sarc_member(out_sarc, icons.MEMBER)
+        table, lo, _ = icons.cmap_table(out_sarc[a:b])
+        # U+E042 (X, driven by none) points at U+E08F's glyph index (0xE08F - 0xE040 = 0x4F)
+        x_idx = struct.unpack_from('<H', out_sarc, a + table + (0xE042 - lo) * 2)[0]
+        self.assertEqual(x_idx, 0xE08F - lo)
+        # Proves Bootup.pack came from aocup: (ns2_pack) and was remapped
+        out_pack = (mod / icons.LAYOUT_PACK).read_bytes()
+        self.assertEqual(out_pack[slice(*icons.sarc_member(out_pack, 'pack_src.txt'))], b'ns2_pack')
+        self.assertTrue(icons.own(mod / 'Font/Font_US.sbfarc', aocup_font))
+        self.assertTrue(icons.own_pack(mod / icons.LAYOUT_PACK, aocup_pack, aocup_blarc))
+
+    def test_default_controls_resolves_botw2_for_bw2_and_botw_for_switch1(self):
+        """Standalone CLI without --controls uses BotW2/controls.txt (+ BotW2/controller-type.txt) for bw2
+        and BotW/controls.txt (+ BotW/controller-type.txt) for botw190/botw160."""
+        self.assertEqual(icons.default_controls('bw2').parts[-2:], ('BotW2', 'controls.txt'))
+        self.assertEqual(icons.default_controls('botw190').parts[-2:], ('BotW', 'controls.txt'))
+        self.assertEqual(icons.default_controls('botw160').parts[-2:], ('BotW', 'controls.txt'))
+
+        root = Path(self.tmp.name)
+        fake_home = root / 'home'
+        botw_dir = fake_home / 'Library/Application Support/MacNativeGames/BotW'
+        botw2_dir = fake_home / 'Library/Application Support/MacNativeGames/BotW2'
+        botw_dir.mkdir(parents=True)
+        botw2_dir.mkdir(parents=True)
+        # Put 'switch' in BotW/controller-type.txt so bw2 would fail if it mistakenly read BotW/
+        (botw_dir / 'controller-type.txt').write_text('switch\n')
+        (botw_dir / 'controls.txt').write_text('east = A\n')
+        (botw2_dir / 'controller-type.txt').write_text('xbox\n')
+        (botw2_dir / 'controls.txt').write_text('north = none\n')
+
+        def bffnt_range(lo, hi):
+            finf = b'FINF' + struct.pack('<I', 0x20) + bytes(0x18)
+            table = struct.pack(f'<{hi - lo + 1}H', *range(hi - lo + 1))
+            cmap = b'CMAP' + struct.pack('<IIIHHI', 24 + len(table), lo, hi, 1, 0, 0) + table
+            return b'FFNT\xfe\xff' + struct.pack('<HIIHH', 0x14, 0x04010000, 0x14 + len(finf) + len(cmap), 2, 0) + finf + cmap
+
+        font = sarc({icons.MEMBER: bffnt_range(0xE040, 0xE091)})
+        blarc = sarc({p: flyt() for p in icons.PARTS.values()})
+        pack = sarc({icons.LAYOUT: icons.yaz0_stored(blarc, 0x1000)})
+        bw2_app = root / 'Breath of the Wild NS2.app'
+        fake_romfs(bw2_app / 'Contents/Resources/totk/extracted/bw2/romfs', {
+            'Font/Font_US.sbfarc': icons.yaz0_stored(font, 0x1000),
+            icons.LAYOUT_PACK: pack,
+        })
+        env = {'HOME': str(fake_home), 'PATH': '/usr/bin:/bin'}
+        mod = root / 'bw2_default_controls_mod'
+        done = subprocess.run([sys.executable, '-I', str(SCRIPT), str(mod), '--app', str(bw2_app)],
+                              capture_output=True, text=True, env=env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        out_sarc = yaz0((mod / 'Font/Font_US.sbfarc').read_bytes())
+        a, b = icons.sarc_member(out_sarc, icons.MEMBER)
+        table, lo, _ = icons.cmap_table(out_sarc[a:b])
+        # Proves BotW2/controls.txt ('north = none') was used (U+E042 -> U+E08F)
+        self.assertEqual(struct.unpack_from('<H', out_sarc, a + table + (0xE042 - lo) * 2)[0], 0xE08F - lo)
+
+        # Conversely, botw190 without --controls reads BotW/controller-type.txt ('switch') and exits with that message
+        botw_app = root / 'Breath of the Wild.app'
+        fake_romfs(botw_app / 'Contents/Resources/totk/extracted/botw190/romfs', {
+            'Font/Font_US.sbfarc': icons.yaz0_stored(font, 0x1000),
+            icons.LAYOUT_PACK: pack,
+        })
+        refused = subprocess.run([sys.executable, '-I', str(SCRIPT), str(root / 'botw190_mod'), '--app', str(botw_app)],
+                                 capture_output=True, text=True, env=env)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('BotW/controller-type.txt says switch', refused.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

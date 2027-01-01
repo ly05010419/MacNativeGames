@@ -1055,7 +1055,7 @@ class Bw2CharactersAndBuilderMods(unittest.TestCase):
             self.assertTrue(mod_tools.supported(ROOT, games.BW2, 'bw2'))
 
     def test_icons_mod_guards_bw2_away_from_totk_generator(self):
-        """Fix 7 [P2]: icons_mod treats bw2 as BotW (no TotK .rsizetable.zs / icons_generate.py) and refuses build cleanly."""
+        """icons_mod treats bw2 as BotW (no TotK .rsizetable.zs / icons_generate.py) and invokes make_botw_button_icons.py."""
         tmp = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, tmp)
         app = self._make_bw2_app(tmp)
@@ -1067,9 +1067,21 @@ class Bw2CharactersAndBuilderMods(unittest.TestCase):
         (lib.path('bootup-mod') / 'romfs/Pack/Bootup.pack').write_bytes(b'x')
         lib.state['enabled'] = ['bootup-mod']
         self.assertEqual(icons_mod.font_mods(lib, 'bw2'), ['bootup-mod'])
-        with self.assertRaises(icons_mod.BuildError) as caught:
-            icons_mod.build(ROOT, app, 'bw2', lib, (), tmp / 'Builder')
-        self.assertEqual(caught.exception.reason, 'unsupported')
+        seen = {}
+        def fake_run(argv, cancel, timeout_s, env=None):
+            argv = [str(a) for a in argv]
+            seen['argv'] = argv
+            romfs = Path(argv[4])
+            (romfs / 'Font').mkdir(parents=True, exist_ok=True)
+            (romfs / 'Font/Font_US.sbfarc').write_bytes(b'remapped')
+            return 0, b'', ''
+        with patch.object(icons_mod.cancellable, 'run', side_effect=fake_run):
+            work, table = icons_mod.build(ROOT, app, 'bw2', lib, {}, tmp / 'Builder', style='playstation')
+        self.assertEqual(seen['argv'][3], str(icons_mod.BOTW_SCRIPT))
+        self.assertIn('--version', seen['argv'])
+        self.assertEqual(seen['argv'][seen['argv'].index('--version') + 1], 'bw2')
+        self.assertIsNone(table)
+        self.assertTrue((work / 'romfs/Font/Font_US.sbfarc').is_file())
 
     def _make_bw2_app(self, root: Path, extra_aocup: dict[str, bytes] | None = None) -> Path:
         app = root / 'Breath of the Wild NS2.app'

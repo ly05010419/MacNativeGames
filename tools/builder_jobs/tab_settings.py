@@ -19,6 +19,8 @@ OPTIONS = {
     'aspect': (t('Picture shape', '画面比例'), t('21:9, or the shape of the window, instead of 16:9.', '21:9 或窗口的形状，代替 16:9。')),
 }
 CHOICES = {'metalfx': 'MetalFX 2K', 'native-2k': t('Native 2K', '原生 2K'),
+           '1080p': '1080p', '1080p-metalfx': t('1080p + MetalFX', '1080p + MetalFX 放大'),
+           'native-4k': t('Native 4K', '原生 4K'),
            'interp30': '30+30', 'interp': '50+50', 'interpmax': t('Uncapped', '不限帧'),   # interp-3 is MFX_50 (totk_mfx_mode.h)
            'on': t('On', '开'), '16': '16x', '21:9': '21:9'}
 OFF = t('Off', '关')
@@ -27,16 +29,25 @@ OFF = t('Off', '关')
 PICTURE = {'0': '1080p', '1': t('1080p + MetalFX upscaling', '1080p + MetalFX 放大'), '2': t('Native 2K', '原生 2K'),
            '3': t('2K + MetalFX upscaling (4K screens)', '2K + MetalFX 放大（4K 屏）'), '4': '720p',
            '5': t('Native 4K (3840×2160)', '原生 4K（3840×2160）'), '6': t('Native 5K (5120×2880)', '原生 5K（5120×2880）'),
-           '7': '4K + MetalFX 8K', '8': t('Native 6K', '原生 6K'), '9': t('720p + MetalFX upscaling', '720p + MetalFX 放大')}
+           '7': '4K + MetalFX 8K', '8': t('Native 6K', '原生 6K'), '9': t('720p + MetalFX upscaling', '720p + MetalFX 放大'),
+           '10': t('4K + MetalFX to 5K', '4K + MetalFX 放大到 5K'), '11': '1080p',
+           '12': t('1080p + MetalFX upscaling', '1080p + MetalFX 放大')}
 # The Nintendo Switch 2 Edition's picture (runtime/tk2_canvas.h tk2_mode_size): 0 and 1 keep the size the game sets itself
-# (not 1080p), 2 is 2560x1440; its own texts where 1.4.3's name sizes it does not have.
+# (not 1080p), 2 is 2560x1440; Breath of the Wild NS2 (bw2_canvas.h, EDITION_OWN_IS_2K=1): 0 is 2560x1440, 1 is 2560x1440 +
+# MetalFX, 11/12 are 1080p / 1080p + MetalFX, 5 is Native 4K.
 PICTURE_BY_GAME = {'tk2': {'0': t("The game's own size", '游戏自己的大小'),
                            '1': t("The game's own size + MetalFX upscaling", '游戏自己的大小 + MetalFX 放大'),
-                           '2': t('Native 2K (2560×1440)', '原生 2K（2560×1440）')}}
+                           '2': t('Native 2K (2560×1440)', '原生 2K（2560×1440）')},
+                   'bw2': {'0': t("The game's own (2560×1440)", '游戏原尺寸（2560×1440）'),
+                           '1': t('2560×1440 + MetalFX upscaling', '2560×1440 + MetalFX 放大')}}
 OPTIONS_BY_GAME = {'tk2': {'picture': (OPTIONS['picture'][0],
                                        t("The game starts at its own size without MetalFX; MetalFX upscales it; Native 2K renders 2560×1440.",
-                                         '游戏默认用自己的大小，不用 MetalFX；MetalFX：放大；原生 2K：直接渲染 2560×1440。'))}}
-CHOICES_BY_GAME = {'tk2': {'metalfx': 'MetalFX'}}
+                                         '游戏默认用自己的大小，不用 MetalFX；MetalFX：放大；原生 2K：直接渲染 2560×1440。'))},
+                   'bw2': {'picture': (OPTIONS['picture'][0],
+                                       t("The game starts at 2K (2560×1440) without MetalFX; 1080p lowers render cost; MetalFX upscales; Native 4K renders 3840×2160.",
+                                         '游戏默认原生 2K（2560×1440），不用 MetalFX；1080p 更省性能；MetalFX 负责放大；原生 4K 直接渲染 3840×2160。'))}}
+CHOICES_BY_GAME = {'tk2': {'metalfx': 'MetalFX'},
+                   'bw2': {'metalfx': t('2K + MetalFX', '2K + MetalFX 放大')}}
 INTERP = {'1': '30+30', '2': '40+40', '3': '50+50', '4': t('Uncapped', '不限帧'), '5': '60+60'}
 ASPECTS = (('16:9', 16 / 9), ('16:10', 16 / 10), ('21:9', 21 / 9), ('32:9', 32 / 9))
 
@@ -57,6 +68,8 @@ def word_label(option, word, game=''):
     if option == 'smoothing':
         return {'0': OFF, '1': t('On', '开')}.get(word, word)
     if option == 'aspect':
+        if word == 'auto':
+            return t('Auto', '自动')
         try:
             ratio = float(word)
         except ValueError:
@@ -73,8 +86,8 @@ def choice_label(option, choice, game=''):
     return CHOICES_BY_GAME.get(game, {}).get(choice) or CHOICES.get(choice, choice)
 REASONS = {'no_game_file': t('No app chosen.', '没有选 App。'),
            'no_app': t('No built app here: build it first.', '这里没有打好的 App：先打包。'),
-           'unknown_version': t('These settings are for Tears of the Kingdom 1.4.3 (and its Nintendo Switch 2 Edition) and Breath of the Wild 1.9.0.',
-                                '这些设置只对王国之泪 1.4.3（和它的 Nintendo Switch 2 Edition）和旷野之息 1.9.0 有效。'),
+           'unknown_version': t('These settings are for Tears of the Kingdom 1.4.3 and Breath of the Wild 1.9.0 (and their Nintendo Switch 2 Editions).',
+                                '这些设置只对王国之泪 1.4.3 和旷野之息 1.9.0（以及它们的 Nintendo Switch 2 Edition）有效。'),
            'running': t('The game is running: close it first (or use its settings panel, key 1).',
                         '游戏开着：先关掉游戏（或在游戏里按 1 打开设置面板改）。'),
            'open_failed': t('The game could not be started.', '游戏没能启动。')}

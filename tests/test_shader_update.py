@@ -121,7 +121,7 @@ class ExpressUpdateBringsTheNewestList(unittest.TestCase):
         self.assertIn('offline', where)   # the log says why the code's own list was used
         self.assertEqual(self.ur.newest_shader_list('oot', self.tmp, self.tmp / 'mine.tsv'),
                          ((self.tmp / 'mine.tsv').resolve(), 'given with --list'))
-        self.assertEqual(self.ur.shared_list_games(), {'totk', 'botw', 'oot', 'fefw'})
+        self.assertEqual(self.ur.shared_list_games(), {'totk', 'botw', 'bw2', 'oot', 'fefw'})
 
     def test_new_shaders_are_translated_when_the_work_folder_can(self):
         app, listfile = fake_app(self.tmp), make_list(self.tmp)   # KEY_A's depth state is new
@@ -198,6 +198,159 @@ class Job(unittest.TestCase):
         # user 2026-11-22: "launcher里 把 检查着色器 按钮去掉"; the express update takes the newest list by itself
         self.assertFalse((REPO / 'tools/builder_jobs/shaders.py').exists())
         self.assertNotIn("'shaders'", (REPO / 'tools/builder_jobs/__main__.py').read_text())
+
+
+class Bw2ShaderUpdate(unittest.TestCase):
+    """Breath of the Wild NS2 (bw2) incremental shader updates in shader_update.py."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def _fake_bw2_app(self):
+        app = self.tmp / 'Breath of the Wild NS2.app'
+        res = app / 'Contents/Resources/totk'
+        (res / 'rewritten/bw2').mkdir(parents=True)
+        (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
+            'CFBundleExecutable': 'BotW2',
+            'CFBundleIdentifier': 'org.macnativegames.botw2',
+        }))
+        seed = res / 'build/shader-seed'
+        seed.mkdir(parents=True)
+        (seed / 'shader-keys.json').write_text(json.dumps({'keys': [KEY_A]}))
+        (seed / f'{KEY_A}.variants').write_text(json.dumps([
+            {'variant': f'{KEY_A}-{sl.DEFAULT_SUFFIX}', 'deps': {'tex': {'0': '*'}}},
+        ]))
+        (seed / 'seed-manifest.json').write_text(json.dumps({
+            'chain': 'test-chain',
+            'shader_key_rule': 'nvn2-test-rule',
+            'translator_code_sha256': 'x' * 64,
+        }))
+        (res / 'build/pso_manifest.tsv').write_text('# exported\n')
+        (res / 'build/pso_title.tsv').write_text('# exported\n')
+        (res / 'build/totk-native').write_bytes(b'fake-binary')
+        return app
+
+    def test_bw2_is_registered_and_downloads_from_botw2_assets(self):
+        self.assertEqual(su.LISTS['bw2'], 'games/botw2/assets/shader_list.tsv')
+        seen = []
+        def fake(cmd, **kw):
+            seen.append(cmd); Path(cmd[cmd.index('-o') + 1]).write_text('# list\n')
+            return mock.Mock(returncode=0, stderr='')
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(su.subprocess, 'run', fake):
+            out = su.download('bw2', d)
+            self.assertTrue(out.is_file())
+        self.assertEqual(seen[0][-1], 'https://raw.githubusercontent.com/ly05010419/MacNativeGames/main/games/botw2/assets/shader_list.tsv')
+
+    def test_bw2_check_and_can_translate_validate_ns2_inputs(self):
+        app = self._fake_bw2_app()
+        listfile = make_list(self.tmp, warm=(('S', f'{KEY_A}-{sl.DEFAULT_SUFFIX}_b', '0'),))
+        r = su.check(app, listfile)
+        self.assertEqual((r['game'], r['version'], r['new_shaders'], r['new_pipelines']), ('bw2', 'bw2', 1, 1))
+        work = self.tmp / 'work'
+        tree = work / 'totk'
+        (tree / 'third_party/d2r_gfx/gfx/nvn').mkdir(parents=True)
+        (tree / 'third_party/d2r_gfx/gfx/nvn/dmsh_chain.h').write_text('#define DMSH_CHAIN "test-chain" /* game: totk */\n')
+        (tree / 'third_party/d2r_gfx/gfx/nvn/nvn_ctl.h').write_text('#define NVN2_KEY_RULE "nvn2-test-rule" /* game: totk */\n')
+        xlate = work / 'botw2/prebuilt/macos-arm64/totk_xlate'
+        xlate.parent.mkdir(parents=True)
+        xlate.write_bytes(b'fake-xlate')
+        ba, ur = su.tools()
+        with mock.patch.object(ur, 'check_work_files'), \
+             mock.patch.object(ba.translator_code, 'code_sha256', return_value='x' * 64):
+            self.assertIn('main.elf', su.can_translate(app, 'bw2', tree))
+            (tree / 'extracted/bw2/elf').mkdir(parents=True)
+            (tree / 'extracted/bw2/elf/main.elf').write_bytes(b'elf')
+            # Missing Upgrade Pack (aoc/3) must be caught before entering translation
+            missing_reason = su.can_translate(app, 'bw2', tree)
+            self.assertIn('aoc/3', missing_reason)
+            # Invalid aoc/3 (failed/unverified report or non-object JSON like null / []) must also be rejected cleanly
+            aoc3 = tree / 'extracted/bw2/aoc/3'
+            aoc3.mkdir(parents=True)
+            for bad in (json.dumps({'status': 'fail', 'romfs_sha256': 'wrong'}), 'null', '[]'):
+                (aoc3 / 'index.json').write_text(bad)
+                self.assertIn('aoc/3', su.can_translate(app, 'bw2', tree))
+            # Verified aoc/3 passes dlc_pack_valid and allows translation
+            fake_pin = {'title_id': 'test-upgrade', 'size': 4, 'sha256': 'abcd' * 16, 'required': True}
+            (aoc3 / 'index.json').write_text(json.dumps({'status': 'pass', 'romfs_sha256': fake_pin['sha256']}))
+            (aoc3 / 'runtime-index.bin').write_bytes(b'idx')
+            (aoc3 / 'romfs.bin').write_bytes(b'1234')
+            with mock.patch.dict(ba.VERSIONS['bw2']['aoc'], {'3': fake_pin}):
+                self.assertEqual(su.can_translate(app, 'bw2', tree), '')
+
+    def test_bw2_express_make_seed_forwards_shader_list_to_step_shaders_ns2(self):
+        """update_runtime.make_seed() forwards a newer detected shader_list to build_app.step_shaders_ns2(),
+        which passes it via --list to scripts/prepare_ns2_seed.py (and defaults to the repo copy when omitted)."""
+        ba, ur = su.tools()
+        work = self.tmp / 'work'
+        tree = work / 'totk'
+        logs = self.tmp / 'logs'
+        (tree / 'build/spirv-cross').mkdir(parents=True)
+        (tree / 'build/spirv-cross/spirv-cross').write_bytes(b'sc')
+        custom_list = self.tmp / 'downloaded/shader_list.tsv'
+        custom_list.parent.mkdir(parents=True)
+        custom_list.write_text('# newest\n')
+
+        with mock.patch.object(ba, 'step_shaders_ns2') as ns2_step, \
+             mock.patch.object(ba, 'step_shader_libs'), \
+             mock.patch.object(ba, 'build_warm_tool'):
+            ur.make_seed(tree, work, 'bw2', 'bw2', logs, {}, shader_list=custom_list)
+        ns2_step.assert_called_once()
+        self.assertEqual(ns2_step.call_args.kwargs['shader_list'], custom_list)
+
+        ns2 = ba.ns2_game('bw2')
+        calls = []
+        with mock.patch.object(ba, 'check_translator', return_value=work / 'botw2/prebuilt/macos-arm64/totk_xlate'), \
+             mock.patch.object(ba, 'run', side_effect=lambda cmd, log, **kw: calls.append([str(c) for c in cmd])):
+            ba.step_shaders_ns2(tree, ns2, logs, shader_list=custom_list)
+            ba.step_shaders_ns2(tree, ns2, logs)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][calls[0].index('--list') + 1], str(custom_list.resolve()))
+        self.assertEqual(calls[1][calls[1].index('--list') + 1], str(work / 'botw2/assets/shader_list.tsv'))
+
+    def test_bw2_update_invokes_ns2_translation_not_switch1_botw(self):
+        app = self._fake_bw2_app()
+        listfile = make_list(self.tmp, warm=(('S', f'{KEY_A}-{sl.DEFAULT_SUFFIX}_b', '0'),))
+        work = self.tmp / 'work'
+        tree = work / 'totk'
+        (tree / 'build/spirv-cross').mkdir(parents=True)
+        (tree / 'build/spirv-cross/spirv-cross').write_bytes(b'sc')
+        ba, ur = su.tools()
+        calls = []
+
+        class _FakeOutside:
+            def __init__(self, prog):
+                self.prog = prog
+            def __enter__(self):
+                return self.prog
+            def __exit__(self, *a):
+                return False
+
+        def fake_run(cmd, log, cwd=None, **kw):
+            calls.append([str(c) for c in cmd])
+
+        with mock.patch.object(su, 'can_translate', return_value=''), \
+             mock.patch.object(ba, 'check_translator', return_value=work / 'botw2/prebuilt/macos-arm64/totk_xlate'), \
+             mock.patch.object(ba, 'run_outside_bundle', side_effect=lambda src, *a: _FakeOutside(src)), \
+             mock.patch.object(ba, 'run', side_effect=fake_run), \
+             mock.patch.object(ba, 'step_shaders', side_effect=AssertionError('must not call Switch 1 step_shaders')), \
+             mock.patch.object(ba, 'step_shaders_botw', side_effect=AssertionError('must not call Switch 1 step_shaders_botw')), \
+             mock.patch.object(ba, 'step_shader_libs'), \
+             mock.patch.object(ur, 'replace_seed'), \
+             mock.patch.object(ba, 'mac_pipelines'), \
+             mock.patch.object(ba, 'sign_app'), \
+             mock.patch.object(ba, 'wait_until_closed'), \
+             mock.patch.object(ba, 'install_app'), \
+             mock.patch.object(ba, 'check_installed'), \
+             mock.patch.object(ba, 'step_warm_metal'):
+            res = su.update(app, listfile, work=work)
+        self.assertEqual(res['done'], 'shaders and pipelines')
+        ns2_cmds = [c for c in calls if 'scripts/prepare_ns2_seed.py' in c]
+        self.assertEqual(len(ns2_cmds), 1, calls)
+        cmd = ns2_cmds[0]
+        self.assertEqual(cmd[cmd.index('--version') + 1], 'bw2')
+        self.assertEqual(cmd[cmd.index('--depth-mode') + 1], 'minus-w')
+        self.assertEqual(cmd[cmd.index('--list') + 1], str(listfile.resolve()))
 
 
 if __name__ == '__main__':
