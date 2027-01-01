@@ -54,7 +54,8 @@ class Bw2Patches(unittest.TestCase):
     def run_mode(self, *arguments, cwd=None, **env):
         environment = {k: v for k, v in os.environ.items()
                        if k not in SWITCHES and k not in ('TOTK_REALTIME', 'TOTK_FOV_SCALE', 'TEST_FOV_FILE',
-                                                          'TOTK_SHADOW_RES', 'TEST_SHADOW_FILE', 'TOTK_MOVIE_30')}
+                                                          'TOTK_SHADOW_RES', 'TEST_SHADOW_FILE', 'TOTK_MOVIE_30',
+                                                          'TOTK_EXPORT_IOS')}
         environment['TOTK_MOUSE_DIRECT'] = '0'   # non-mouse patch fixture; mouse camera is tested in test_bw2_mouse_camera.py
         environment['TOTK_PICKED'] = '0'   # non-picked patch fixture; picked object is tested in test_bw2_picked.py
         environment['TOTK_FONT_RES'] = '0'       # non-font/capture fixture; tested in test_bw2_font_capture.py
@@ -167,6 +168,19 @@ class Bw2Patches(unittest.TestCase):
                 result = self.run_mode('tail-in-use', str(at))
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
                 self.assertIn('veneer space in use', result.stdout)
+
+    def test_ios_export_guards_shadow_res_and_fov(self):
+        shadow_res = self.run_mode('shadow-off', TOTK_EXPORT_IOS='1', TOTK_SHADOW_RES='2048',
+                                   TEST_SHADOW_FILE='2048\n', TOTK_FOV_SCALE='1.4', TEST_FOV_FILE='140\n')
+        self.assertEqual(shadow_res.returncode, 0, shadow_res.stdout + shadow_res.stderr)
+        self.assertIn('sun shadow map as shipped (iOS:', shadow_res.stderr)
+        self.assertIn('field of view x1 ', shadow_res.stderr)
+        self.assertIn('shadow-off changed=42 locked=1 saved=0', shadow_res.stdout)
+
+        fov_res = self.run_mode('fov-start', TOTK_EXPORT_IOS='1', TOTK_FOV_SCALE='1.4', TEST_FOV_FILE='140\n')
+        self.assertEqual(fov_res.returncode, 0, fov_res.stdout + fov_res.stderr)
+        self.assertIn('sun shadow map as shipped (iOS:', fov_res.stderr)
+        self.assertIn('fov-start scale=1 locked=1', fov_res.stdout)
 
 
 if __name__ == '__main__':

@@ -69,6 +69,14 @@ _Static_assert(BW2_MOUSE >= BW2_VENEERS && (BW2_MOUSE & 15) == 0 &&
 #define BW2_COUNT(a) ((unsigned)(sizeof(a) / sizeof *(a)))
 #define BW2_NOP 0xd503201fu
 
+static int bw2_ios_code(void) {
+#if TARGET_OS_IPHONE
+    return 1;
+#else
+    return getenv("TOTK_EXPORT_IOS") != NULL;
+#endif
+}
+
 static int bw2_off(const char *name) { const char *e = getenv(name); return e && !strcmp(e, "0"); }
 
 /* The real-time step: ksys::VFR::calc (1.9.0 main+0x151d484) joins its ratio paths at main+0x13cc988, where x9 is free
@@ -290,6 +298,11 @@ static struct shadow_res_state g_bw2_shadow;
 static _Atomic int g_bw2_shadow_saved;
 static pthread_once_t g_bw2_shadow_once = PTHREAD_ONCE_INIT;
 static void bw2_shadow_res_init(void) {
+    if (bw2_ios_code()) {
+        g_bw2_shadow = (struct shadow_res_state){0};
+        atomic_store_explicit(&g_bw2_shadow_saved, 0, memory_order_release);
+        return;
+    }
     char word[32];
     int have = runtime_setting_word("shadows.txt", word, sizeof word);
     g_bw2_shadow = shadow_res_start(getenv("TOTK_SHADOW_RES"), have ? word : NULL);
@@ -298,6 +311,10 @@ static void bw2_shadow_res_init(void) {
 static void bw2_shadow_res_read(void) { pthread_once(&g_bw2_shadow_once, bw2_shadow_res_init); }
 static int bw2_shadow_res_wanted(void) { bw2_shadow_res_read(); return g_bw2_shadow.applied != 0; }
 static void bw2_patch_shadow_res(Module *m) {
+    if (bw2_ios_code()) {
+        fprintf(stderr, "[totk] " EDITION_NAME " sun shadow map as shipped (iOS: 480/1080/1080/1440 per level; the game's own heaps)\n");
+        return;
+    }
     const char *env = getenv("TOTK_SHADOW_RES");
     bw2_shadow_res_read();
     if (g_bw2_shadow.bad && g_bw2_shadow.from == SHADOW_FROM_ENV)
@@ -432,15 +449,22 @@ static _Atomic int g_bw2_fov_available;
 
 static void bw2_patch_fov(Module *m, uint64_t page, uint64_t stub) {
     double init_k = 1.0;
-    const char *env = getenv("TOTK_FOV_SCALE"); char word[32];
-    if (env && *env) {
-        double k = fov_parse_env(env);
-        if (k) init_k = k;
-        else fprintf(stderr, "[totk] " EDITION_NAME " TOTK_FOV_SCALE=%s: not 0.5 to 2; the game's field of view\n", env);
-    } else if (runtime_setting_word("graphics-fov.txt", word, sizeof word)) {
-        int v = fov_parse_file(word);
-        if (v > 0) init_k = v / 100.0;
-        else fprintf(stderr, "[totk] " EDITION_NAME " graphics-fov.txt: not 50 to 200; the game's field of view\n");
+#if TARGET_OS_IPHONE
+    const int exporting = 0;
+#else
+    const int exporting = getenv("TOTK_EXPORT_IOS") != NULL;
+#endif
+    if (!exporting) {
+        const char *env = getenv("TOTK_FOV_SCALE"); char word[32];
+        if (env && *env) {
+            double k = fov_parse_env(env);
+            if (k) init_k = k;
+            else fprintf(stderr, "[totk] " EDITION_NAME " TOTK_FOV_SCALE=%s: not 0.5 to 2; the game's field of view\n", env);
+        } else if (runtime_setting_word("graphics-fov.txt", word, sizeof word)) {
+            int v = fov_parse_file(word);
+            if (v > 0) init_k = v / 100.0;
+            else fprintf(stderr, "[totk] " EDITION_NAME " graphics-fov.txt: not 50 to 200; the game's field of view\n");
+        }
     }
     uint32_t bits;
     if (!fov_factor_bits(init_k, &bits)) { init_k = 1.0; fov_factor_bits(1.0, &bits); }
