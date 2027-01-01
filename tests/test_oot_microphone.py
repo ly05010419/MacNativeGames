@@ -1,7 +1,7 @@
-"""Ocarina of Time on the Mac: the microphone as the game's virtual input device, so its "Ocarina Mic Input" option can play
-the ocarina from it (after seedds/nxnative c25d4011, PR #1822, MIT; user 2026-11-20: "只做 mac"). Off unless the settings
-panel's switch (microphone.txt) or OOT_MIC=1 turns it on; the iPhone / iPad keep no input. probe-audio checks the streams
-themselves, off and on (fed a 440 Hz tone through OOT_MIC_FILE); these check what holds it together."""
+"""Ocarina of Time: the microphone as the game's virtual input device, so its "Ocarina Mic Input" option can play
+the ocarina from it (after seedds/nxnative c25d4011, PR #1822, MIT). Off unless the settings panel / OOT_MIC turns it on;
+supported on macOS and iOS (visionOS / non-Apple keep inline stubs). probe-audio checks the streams themselves, off and on
+(fed a 440 Hz tone through OOT_MIC_FILE); these check what holds it together."""
 from pathlib import Path
 import re
 import subprocess
@@ -34,10 +34,10 @@ class Microphone(unittest.TestCase):
         self.assertIn('settings_read_int("microphone.txt",&v)&&v==1', SETTINGS)
 
     def test_the_mac_only(self):
-        self.assertTrue(MAC.split('\n#if TARGET_OS_OSX\n', 1)[0].count('#include') == 1)   # the whole file is the Mac's
+        self.assertTrue(MAC.split('\n#if TARGET_OS_OSX || TARGET_OS_IOS\n', 1)[0].count('#include') == 1)   # macOS and iOS only; visionOS stays empty
         self.assertTrue(MAC.rstrip().endswith('#endif'))
-        phone = HEADER[HEADER.index('#else'):HEADER.index('#endif')]
-        self.assertIn('device_available(void) { return 0; }', phone)   # the iPhone / iPad list nothing
+        fallback = HEADER[HEADER.index('#else'):HEADER.index('#endif')]
+        self.assertIn('device_available(void) { return 0; }', fallback)   # visionOS / non-Apple list nothing
         # the switch heads the 陶笛 page (user 2026-11-20), the Mac's only (SETTINGS_HAS_OCARINA under !TARGET_OS_IPHONE)
         ocarina = SETTINGS[SETTINGS.index('static void settings_oot_ocarina_rows('):]
         self.assertTrue(ocarina.split('\n')[1].strip().startswith('[rows addObject:settings_oot_mic_row()];'))

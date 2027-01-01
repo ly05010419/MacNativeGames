@@ -412,7 +412,8 @@ class IosMacPipelineCache(unittest.TestCase):
     BUILDS = [p for p in sorted((ROOT / 'games').glob('*/ios/tools/build_ipa.py')) if "'pipeline-archive'" in p.read_text()]
 
     def test_every_build_checks_instead_of_throwing_away(self):
-        self.assertTrue(self.BUILDS, 'no iOS build makes pipelines on the Mac')
+        # Any build with an inline pipeline-archive run checks its cache; totk, oot and the ports share device_pipelines.make
+        # (checked in test_the_shared_steps_check_instead_of_throwing_away below).
         for path in self.BUILDS:
             with self.subTest(path=str(path.relative_to(ROOT))):
                 text = path.read_text()
@@ -421,8 +422,8 @@ class IosMacPipelineCache(unittest.TestCase):
                 self.assertNotRegex(text, r'rmtree\(folder\b', 'the cache folder is never thrown away')
 
     def test_the_shared_steps_check_instead_of_throwing_away(self):
-        # Tears of the Kingdom's build_ipa.py and the ports' build_port_ipa.py run the steps of device_pipelines.make
-        # (user 2026-11-21: "统一 … 用测试保证"), which therefore keeps and checks the cache as the builds above do
+        # Tears of the Kingdom's and Ocarina of Time's build_ipa.py and the ports' build_port_ipa.py run the steps of
+        # device_pipelines.make (user 2026-11-21: "统一 … 用测试保证"), which therefore keeps and checks the cache.
         tools = ROOT / 'games/totk/ios/tools'
         text = (tools / 'device_pipelines.py').read_text()
         text = text[text.index('def make('):].split('\ndef ')[0].replace(' ', '')
@@ -430,8 +431,8 @@ class IosMacPipelineCache(unittest.TestCase):
         self.assertIn('mac_cache(folder,want)', text)
         self.assertIn('**recheck', text, 'the run gets TOTK_PAR_RECHECK')
         self.assertNotRegex(text, r'rmtree\(folder\b', 'the cache folder is never thrown away')
-        for build in ('build_ipa.py', 'build_port_ipa.py'):
-            self.assertIn('make as make_device_pipelines', (tools / build).read_text(), build)
+        for build in (tools / 'build_ipa.py', ROOT / 'games/oot/ios/tools/build_ipa.py', tools / 'build_port_ipa.py'):
+            self.assertIn('make as make_device_pipelines', build.read_text(), str(build.relative_to(ROOT)))
 
 
 if __name__ == '__main__':

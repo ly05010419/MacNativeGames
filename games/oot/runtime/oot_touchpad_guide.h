@@ -1,44 +1,18 @@
 /* The Mac Ocarina tab. The same note IDs drive touch hit testing, the map,
    the song fingerings and microphone playback. */
 #pragma once
-#include "oot_touchpad.h"
+#include "oot_songs.h"
 #include "oot_pad_shapes.h"
-
-static const struct {
-    int button;  /* DualSense physical indices, as in the default in-game prompts */
-    const char *symbol, *pitch, *zh, *en;
-    double hz;
-    unsigned color;
-} oot_notes[] = {
-    [OOT_B4] = { 2, "□",  "B4", "左上", "Top left",     493.88, 0xc3b3ff },
-    [OOT_D5] = { 3, "△",  "D5", "中上", "Top middle",   587.33, 0xffa9c1 },
-    [OOT_A4] = { 1, "○",  "A4", "右上", "Top right",    440.00, 0xffc48b },
-    [OOT_D4] = { 6, "L1", "D4", "左下", "Bottom left",  293.66, 0x9bd2ff },
-    [OOT_F4] = { 7, "R1", "F4", "右下", "Bottom right", 349.23, 0x80e5ce },
-};
 
 static NSString *oot_position(int zone) {
     return settings_text(oot_notes[zone].zh, oot_notes[zone].en);
 }
 
-/* All six songs on this page repeat a three-note phrase twice. */
-typedef struct { const char *zh, *en; int phrase[3]; } OotSong;
-static const OotSong oot_songs[] = {
-    {"塞尔达摇篮曲", "Zelda's Lullaby", {OOT_B4, OOT_D5, OOT_A4}},
-    {"艾波娜之歌", "Epona's Song",     {OOT_D5, OOT_B4, OOT_A4}},
-    {"萨里亚之歌", "Saria's Song",     {OOT_F4, OOT_A4, OOT_B4}},
-    {"太阳之歌", "Sun's Song",        {OOT_A4, OOT_F4, OOT_D5}},
-    {"时之歌", "Song of Time",        {OOT_A4, OOT_D4, OOT_F4}},
-    {"暴风雨之歌", "Song of Storms",  {OOT_D4, OOT_F4, OOT_D5}},
-};
-
 /* Without a DualSense, keep the original six-note A / C-button score. */
 static NSString *oot_score(const OotSong *song) {
-    static NSString *const keys[OOT_NOTE_COUNT] = {
-        [OOT_D4] = @"A", [OOT_F4] = @"↓", [OOT_A4] = @"→", [OOT_B4] = @"←", [OOT_D5] = @"↑"
-    };
     const int *p = song->phrase;
-    NSString *phrase = [NSString stringWithFormat:@"%@ %@ %@", keys[p[0]], keys[p[1]], keys[p[2]]];
+    NSString *phrase = [NSString stringWithFormat:@"%@ %@ %@",
+                        @(oot_notes[p[0]].key), @(oot_notes[p[1]].key), @(oot_notes[p[2]].key)];
     return [NSString stringWithFormat:@"%@ %@", phrase, phrase];
 }
 

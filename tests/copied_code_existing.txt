@@ -40,8 +40,6 @@ mvdk/third_party/d2r/patch_nso.py
 mvdk/third_party/d2r/structck.py
 odyssey/third_party/d2r_gfx/gfx/nvn/totk_shader_rt.h
 odyssey/third_party/totk-scripts/prepare_shader_seed.py
-oot/ios/tools/device_pipelines.py
-oot/ios/tools/install_device.py
 oot/scripts/extract_app_icon.py
 oot/scripts/extract_shared_fonts.py
 oot/scripts/locate_shaders.py
@@ -79,8 +77,6 @@ tomodachi/third_party/d2r/structck.py
 tomodachi/third_party/d2r_gfx/gfx/nvn/totk_shader_rt.h
 tomodachi/tools/rewrite_modules.py
 tomodachi/tools/runtime_preflight.py
-totk/ios/tools/device_pipelines.py
-totk/ios/tools/install_device.py
 totk/scripts/locate_shaders.py
 totk/third_party/d2r/equiv.py
 totk/third_party/d2r/structck.py
