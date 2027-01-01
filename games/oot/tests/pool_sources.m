@@ -74,6 +74,18 @@ int main(int argc,const char **argv) { @autoreleasepool {
         assert(!nvn_pool_sources_decode(&r,@"a7 (literal t0 b0 v1)"));checks++;      // a program outside a source
         assert(!nvn_pool_sources_decode(&r,@"a7 s0 (literal t0 b0 v1"));checks++;    // cut short
     }
+    {   // nvn_refl_mark_stores: single-pass detection of direct stores, nested index stores, swizzles, atomics, and non-stores
+        nvn_refl r={.nb=5};
+        for(int i=0;i<5;i++)r.b[i].kind=i==4?NVN_RB_SBUFU:NVN_RB_SBUFP;
+        NSArray *b=@[@{@"msl_name":@"s0"},@{@"msl_name":@"s1"},@{@"msl_name":@"s2"},@{@"msl_name":@"s3"},@{@"msl_name":@"s4"}];
+        NSString *msl=@"uint a = (*spvDescriptorSet0.s0)._m0[0];\n"
+                       "if ((*spvDescriptorSet0.s0)._m0[1] == 0u) {}\n"
+                       "(*spvDescriptorSet0.s1)._m0[(*spvDescriptorSet0.s0)._m0[2]].xy = float2(1.0);\n"
+                       "atomic_fetch_add_explicit(&(*spvDescriptorSet0.s2)._m0[0], 1u, memory_order_relaxed);\n"
+                       "uint c = (*spvDescriptorSet0.s3)._m0[(*spvDescriptorSet0.s4)._m0[0] = 7u];\n";
+        nvn_refl_mark_stores(&r,b,msl);
+        assert(!r.b[0].rw&&r.b[1].rw&&r.b[2].rw&&!r.b[3].rw&&r.b[4].rw);checks++;
+    }
     assert(round_trips>=30);   // every check() and index_program() (2026-11-18: 30 of them)
     printf("pool-sources: PASS %d proof and rejection checks, %d proofs written as a row and read back\n",checks,round_trips);
     if(argc>1){NSUInteger shaders=0,pools=0,proven=0;NSString *root=@(argv[1]);
