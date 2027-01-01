@@ -1,8 +1,8 @@
-/* The Mac's microphone as the game's virtual input device: Ocarina of Time's ocarina can be played into it (the game's own
+/* The microphone as the game's virtual input device: Ocarina of Time's ocarina can be played into it (the game's own
    "Ocarina Mic Input" option). After seedds/nxnative c25d4011 (PR #1822, dm/host/audio_input.h, MIT, Copyright (c) 2026
-   seedds; co-authored by Felipe Parra). Off unless OOT_MIC=1 (the launcher sets it from microphone.txt, the settings
-   panel's switch); the Mac only (user 2026-11-20: "只做 mac"): on the iPhone / iPad the list stays empty and opens fail.
-   OOT_MIC_FILE=tone:<hz> or a raw 48 kHz mono PCM16 file feeds the streams instead of a device (probes, test runs). */
+   seedds; co-authored by Felipe Parra). Off unless OOT_MIC=1 (hardware microphone + built-in songs) or OOT_MIC=songs
+   (built-in songs virtual device, no hardware mic permission); supported on macOS and iOS (visionOS / non-Apple stay
+   stubbed). OOT_MIC_FILE=tone:<hz> or a raw 48 kHz mono PCM16 file feeds the streams instead of a device (probes, tests). */
 #ifndef OOT_AUDIO_INPUT_H
 #define OOT_AUDIO_INPUT_H
 
@@ -15,7 +15,7 @@ enum { DM_AUDIO_INPUT_PCM16 = 2, DM_AUDIO_INPUT_CHANNELS = 1, DM_AUDIO_INPUT_RAT
 
 #define DM_AUDIO_INPUT_DEVICE "AudioVirtualInput"
 
-#if TARGET_OS_OSX
+#if TARGET_OS_OSX || TARGET_OS_IOS
 int dm_audio_input_platform_device_available(void); /* a device (or the test feed) and granted permission; never prompts */
 int dm_audio_input_platform_prepare(void);
 int dm_audio_input_platform_start(void);
@@ -59,8 +59,10 @@ void dm_audio_input_route_changed(void);
 void dm_audio_input_inject_begin(void);
 void dm_audio_input_inject_end(void);
 void dm_audio_input_inject(const float *mono, uint32_t frames);
+int dm_audio_input_inject_for_gen(const float *mono, uint32_t frames, uint64_t expected_gen);
 int dm_audio_input_listening(void);
-#if TARGET_OS_OSX
+uint64_t dm_audio_input_listen_gen(void);
+#if TARGET_OS_OSX || TARGET_OS_IOS
 /* Plays notes (Hz, each note_s long with gap_s of silence after) into the game's microphone streams, in real time; 1: it
    started, 0: the game is not listening (no stream started), -1: a song is already playing. audio_input_mac.m. */
 int dm_audio_input_play_notes(const double *hz, int count, double note_s, double gap_s);

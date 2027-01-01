@@ -30,6 +30,8 @@ static _Atomic uint32_t input_writers;
 static _Atomic int input_ready;
 static pthread_mutex_t input_lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned input_started_count;
+static _Atomic int input_listening_count;
+static _Atomic uint64_t input_listen_gen;
 
 // Resampler state belongs to the single AUHAL producer callback.
 static double input_rate, input_next_output;
@@ -93,6 +95,9 @@ static float dbfs(uint32_t peak, uint64_t squares, uint64_t samples, int rms) {
 
 int dm_audio_input_available(void) {
     const char *enabled = getenv("OOT_MIC");
+#if TARGET_OS_OSX || TARGET_OS_IOS
+    if (enabled && !strcmp(enabled, "songs")) return 1;
+#endif
     return enabled && !strcmp(enabled, "1") && dm_audio_input_platform_device_available();
 }
 
@@ -163,7 +168,10 @@ void dm_audio_input_route_changed(void) {
 static void input_stop_locked(dm_audio_input_stream *s) {
     if (atomic_load_explicit(&s->state, memory_order_relaxed) != INPUT_STARTED) return;
     atomic_store_explicit(&s->state, INPUT_STOPPED, memory_order_release);
-    if (!--input_started_count) input_close_capture_locked();
+    --input_started_count;
+    atomic_store_explicit(&input_listening_count, (int)input_started_count, memory_order_release);
+    atomic_fetch_add_explicit(&input_listen_gen, 1, memory_order_release);
+    if (!input_started_count) input_close_capture_locked();
 }
 
 void dm_audio_input_close(dm_audio_input_stream *s) {
@@ -195,7 +203,11 @@ int dm_audio_input_start(dm_audio_input_stream *s) {
         result = input_start_capture_locked();
     if (!was_started) {
         if (result) atomic_store_explicit(&s->state, INPUT_STOPPED, memory_order_release);
-        else input_started_count++;
+        else {
+            input_started_count++;
+            atomic_store_explicit(&input_listening_count, (int)input_started_count, memory_order_release);
+            atomic_fetch_add_explicit(&input_listen_gen, 1, memory_order_release);
+        }
     }
     pthread_mutex_unlock(&input_lock);
     return result;
@@ -348,12 +360,36 @@ void dm_audio_input_inject(const float *mono, uint32_t frames) {
     }
     atomic_fetch_sub_explicit(&input_writers, 1, memory_order_seq_cst);
 }
-int dm_audio_input_listening(void) {   // a stream the game started: it is listening now (the ocarina is out)
-    for (int i = 0; i < INPUT_MAX; i++) {
-        dm_audio_input_stream *s = atomic_load_explicit(&input_streams[i], memory_order_seq_cst);
-        if (s && atomic_load_explicit(&s->state, memory_order_acquire) == INPUT_STARTED) return 1;
+int dm_audio_input_inject_for_gen(const float *mono, uint32_t frames, uint64_t expected_gen) {
+    if (!mono || !frames) return 0;
+    pthread_mutex_lock(&input_lock);
+    if (!input_started_count || atomic_load_explicit(&input_listen_gen, memory_order_acquire) != expected_gen) {
+        pthread_mutex_unlock(&input_lock);
+        return 0;
     }
-    return 0;
+    atomic_fetch_add_explicit(&input_writers, 1, memory_order_seq_cst);
+    dm_audio_input_stream *streams[INPUT_MAX];
+    input_level_window levels[INPUT_MAX] = {0};
+    for (int i = 0; i < INPUT_MAX; i++) streams[i] = atomic_load_explicit(&input_streams[i], memory_order_seq_cst);
+    for (uint32_t i = 0; i < frames; i++) input_push_sample(mono[i], streams, levels);
+    for (int i = 0; i < INPUT_MAX; i++) {
+        dm_audio_input_stream *s = streams[i];
+        if (!s || !levels[i].samples) continue;
+        atomic_fetch_add_explicit(&s->level_samples, levels[i].samples, memory_order_relaxed);
+        atomic_fetch_add_explicit(&s->pre_squares, levels[i].pre_squares, memory_order_relaxed);
+        atomic_fetch_add_explicit(&s->post_squares, levels[i].post_squares, memory_order_relaxed);
+        atomic_max_u32(&s->pre_peak, levels[i].pre_peak);
+        atomic_max_u32(&s->post_peak, levels[i].post_peak);
+    }
+    atomic_fetch_sub_explicit(&input_writers, 1, memory_order_seq_cst);
+    pthread_mutex_unlock(&input_lock);
+    return 1;
+}
+int dm_audio_input_listening(void) {   // a stream the game started: it is listening now (the ocarina is out)
+    return atomic_load_explicit(&input_listening_count, memory_order_acquire) > 0;
+}
+uint64_t dm_audio_input_listen_gen(void) {
+    return atomic_load_explicit(&input_listen_gen, memory_order_acquire);
 }
 
 void dm_audio_input_process(const float *const *channels, int channel_count, uint32_t frames, double sample_rate) {

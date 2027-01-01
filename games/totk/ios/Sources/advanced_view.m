@@ -5,6 +5,7 @@
 #include "totk_ui_lang.h"
 #include "fps_overlay.h"   /* the overlay modes (shared), as the Mac panel's "性能信息" row */
 #ifdef GAME_OOT
+#import <AVFAudio/AVFAudio.h>
 #include "settings_map.h"
 extern int runtime_ios_screen_max_hz(void);
 #endif
@@ -63,9 +64,9 @@ static NSString *oot_upscale_title(NSString *v) {
     UIButton *_scene, *_metalfx;
     UISwitch *_taa;
 #else
-    UISegmentedControl *_ootMode, *_ootAspect, *_ootFps;
+    UISegmentedControl *_ootMode, *_ootAspect, *_ootFps, *_ootMic;
     UIButton *_ootRender, *_ootUpscale;
-    NSString *_ootRenderVal, *_ootUpscaleVal, *_ootFpsVal;
+    NSString *_ootRenderVal, *_ootUpscaleVal, *_ootFpsVal, *_ootMicVal;
     NSArray<NSString *> *_ootFpsValues;
     BOOL _ootDocked, _ootAspect169;
 #endif
@@ -112,6 +113,7 @@ static NSString *oot_upscale_title(NSString *v) {
         if (!oot_ios_frame_env_build(savedFps.UTF8String, proMotion ? 120 : 60, &fenv))
             oot_ios_frame_env_build("60", proMotion ? 120 : 60, &fenv);
         _ootFpsVal = [NSString stringWithFormat:@"%d", fenv.effective_fps];
+        _ootMicVal = @(oot_ios_mic_env_value([d stringForKey:@"OOT_MIC"].UTF8String));
     }
 #endif
     _held = YES;   // the press that opened this screen is still down: wait for every button to be let go first
@@ -168,11 +170,14 @@ static NSString *oot_upscale_title(NSString *v) {
         : @[@"30 fps", @"60 fps"];
     _ootFps = [self segments:fpsTitles action:@selector(ootFpsChanged)];
     _ootFps.apportionsSegmentWidthsByContent = YES;
+    _ootMic = [self segments:@[T(@"关", @"Off"), T(@"内置曲目", @"Songs"), T(@"麦克风", @"Mic")] action:@selector(ootMicChanged)];
+    _ootMic.apportionsSegmentWidthsByContent = YES;
     [self add:T(@"模式", @"Mode") control:_ootMode rows:rows controls:controls];
     [self add:T(@"渲染分辨率", @"Render resolution") control:_ootRender rows:rows controls:controls];
     [self add:T(@"放大到 (MetalFX)", @"Upscale to (MetalFX)") control:_ootUpscale rows:rows controls:controls];
     [self add:T(@"画面比例", @"Aspect ratio") control:_ootAspect rows:rows controls:controls];
     [self add:T(@"帧率", @"Frame rate") control:_ootFps rows:rows controls:controls];
+    [self add:T(@"陶笛麦克风", @"Ocarina mic") control:_ootMic rows:rows controls:controls];
 #endif
 
     /* The overlay (user 2026-11-20: "进阶 可以选 fps格式 比如 关闭"): the Mac panel's five choices, saved where the Settings
@@ -337,6 +342,24 @@ static NSString *metalfx_title(pp_metalfx m) {
         fpsEffect = T(@"60 fps：流畅、均衡，按 60 Hz 驱动以节省电量与发热。",
                       @"60 fps: smooth and balanced, driven at 60 Hz to save power and heat.");
     [self effect:_ootFps text:fpsEffect];
+    _ootMic.selectedSegmentIndex = [_ootMicVal isEqualToString:@"songs"] ? 1 : [_ootMicVal isEqualToString:@"1"] ? 2 : 0;
+    NSString *micEffect;
+    if ([_ootMicVal isEqualToString:@"songs"]) {
+        micEffect = T(@"内置曲目：虚拟陶笛输入，仅用于内置曲目自动吹奏，无需麦克风权限，保持蓝牙 A2DP 立体声。",
+                      @"Songs: virtual ocarina input for built-in songs (no microphone permission; keeps Bluetooth A2DP stereo).");
+    } else if ([_ootMicVal isEqualToString:@"1"]) {
+        if (AVAudioApplication.sharedInstance.recordPermission == AVAudioApplicationRecordPermissionDenied) {
+            micEffect = T(@"麦克风权限已被拒绝：请在系统“设置”里允许麦克风访问，或改用“内置曲目”模式。",
+                          @"Microphone permission denied: allow microphone access in Settings, or switch to Songs mode.");
+        } else {
+            micEffect = T(@"麦克风：iPad / iPhone 实时麦克风＋内置曲目（吹陶笛时切换到 PlayAndRecord，支持扬声器与蓝牙 HFP，结束后恢复 Playback）。",
+                          @"Mic: live iPad / iPhone microphone + built-in songs (switches to PlayAndRecord with speaker/Bluetooth HFP when the ocarina is out, restores Playback when done).");
+        }
+    } else {
+        micEffect = T(@"关（默认）：关闭陶笛麦克风，保持纯播放音频会话。",
+                      @"Off (default): keeps a playback-only audio session.");
+    }
+    [self effect:_ootMic text:micEffect];
 #endif
     int hud = fps_overlay_hud_mode();
     NSMutableArray<UIAction *> *huds = [NSMutableArray array];
@@ -436,6 +459,20 @@ static NSString *metalfx_title(pp_metalfx m) {
     if (_ootFps.selectedSegmentIndex < 0 || (NSUInteger)_ootFps.selectedSegmentIndex >= _ootFpsValues.count) return;
     _ootFpsVal = _ootFpsValues[(NSUInteger)_ootFps.selectedSegmentIndex];
     [NSUserDefaults.standardUserDefaults setObject:_ootFpsVal forKey:@"TOTK_PHONE_FPS"];
+    [self show];
+}
+- (void)ootMicChanged {
+    NSInteger idx = _ootMic.selectedSegmentIndex;
+    _ootMicVal = idx == 1 ? @"songs" : idx == 2 ? @"1" : @"0";
+    [NSUserDefaults.standardUserDefaults setObject:_ootMicVal forKey:@"OOT_MIC"];
+    if ([_ootMicVal isEqualToString:@"1"] &&
+        AVAudioApplication.sharedInstance.recordPermission == AVAudioApplicationRecordPermissionUndetermined) {
+        __weak TOTKAdvancedView *weak = self;
+        [AVAudioApplication requestRecordPermissionWithCompletionHandler:^(BOOL granted) {
+            fprintf(stderr, "[ns2-audio] audio input (iOS): microphone access %s\n", granted ? "granted" : "refused");
+            dispatch_async(dispatch_get_main_queue(), ^{ [weak show]; });
+        }];
+    }
     [self show];
 }
 - (void)setOotRender:(NSString *)val { _ootRenderVal = val; [self saveOotSettings]; }

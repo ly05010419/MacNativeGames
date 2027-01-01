@@ -112,5 +112,11 @@
   "40 fps (ProMotion)": "40 i/s (ProMotion)",
   "60 fps (default)": "60 i/s (par défaut)",
   "120 fps (ProMotion)": "120 i/s (ProMotion)",
-  "30 fps saves battery; 40 fps runs at an even 120/3 cadence on ProMotion 120 Hz displays; 60 fps is balanced; 120 fps uses native real-time VFR on ProMotion displays. 60 Hz displays fall back to 60 fps automatically. Relaunch to apply.": "30 i/s économise la batterie ; 40 i/s tourne à une cadence régulière 120/3 sur les écrans ProMotion 120 Hz ; 60 i/s est équilibré ; 120 i/s active la fréquence variable en temps réel sur les écrans ProMotion. Les écrans 60 Hz reviennent automatiquement à 60 i/s. Relancez le jeu pour appliquer."
+  "30 fps saves battery; 40 fps runs at an even 120/3 cadence on ProMotion 120 Hz displays; 60 fps is balanced; 120 fps uses native real-time VFR on ProMotion displays. 60 Hz displays fall back to 60 fps automatically. Relaunch to apply.": "30 i/s économise la batterie ; 40 i/s tourne à une cadence régulière 120/3 sur les écrans ProMotion 120 Hz ; 60 i/s est équilibré ; 120 i/s active la fréquence variable en temps réel sur les écrans ProMotion. Les écrans 60 Hz reviennent automatiquement à 60 i/s. Relancez le jeu pour appliquer.",
+  "Ocarina microphone": "Microphone ocarina",
+  "Off (default) keeps a playback-only audio session; Songs provides virtual ocarina input with no microphone permission and preserves Bluetooth A2DP stereo; Mic enables live microphone capture plus built-in songs (switches to PlayAndRecord while playing the ocarina, then restores Playback). Also enable Ocarina Mic Input in the game. Relaunch to apply.": "Désactivé (par défaut) conserve une session audio en lecture seule ; Chansons fournit une entrée ocarina virtuelle sans autorisation micro et préserve la stéréo Bluetooth A2DP ; Micro active le microphone en direct et les chansons intégrées (passe en PlayAndRecord pendant l'ocarina, puis rétablit Playback). Activez aussi Ocarina Mic Input dans le jeu. Relancez le jeu pour appliquer.",
+  "Ocarina mic": "Micro ocarina",
+  "Off (default)": "Désactivé (par défaut)",
+  "Songs (no mic permission)": "Chansons (sans autorisation micro)",
+  "Mic + songs": "Micro + chansons"
 }

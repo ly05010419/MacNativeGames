@@ -36,6 +36,7 @@ extern void runtime_ios_set_link_hz(int hz);
 extern void nvn_fps_lock_set(int fps);
 static BOOL ootResolutionFromEnvironment;   /* OOT_RESOLUTION came from devicectl, not from the pane's handover */
 static BOOL ootOperationModeFromEnvironment; /* TOTK_OPERATION_MODE came from devicectl */
+static BOOL ootMicFromEnvironment;           /* OOT_MIC came from devicectl */
 static NSString *ootFpsFromEnvironment;     /* TOTK_PHONE_FPS came from devicectl */
 const char *oot_ios_env_fps(void) { return ootFpsFromEnvironment ? ootFpsFromEnvironment.UTF8String : NULL; }
 const char *oot_ios_env_resolution(void) { return ootResolutionFromEnvironment ? getenv("OOT_RESOLUTION") : NULL; }
@@ -452,6 +453,21 @@ static void contrib_settings_sync(NSString *contrib) {
     [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:a animated:YES completion:nil];
 }
+#if defined(GAME_OOT) && !TARGET_OS_VISION
+- (void)requestOotMicPermissionIfNeededThen:(void (^)(void))then {
+    const char *mic = getenv("OOT_MIC");
+    if (mic && !strcmp(mic, "1") && !getenv("OOT_MIC_FILE") &&
+        AVAudioApplication.sharedInstance.recordPermission == AVAudioApplicationRecordPermissionUndetermined) {
+        void (^done)(void) = [then copy];
+        [AVAudioApplication requestRecordPermissionWithCompletionHandler:^(BOOL granted) {
+            fprintf(stderr, "[ns2-audio] audio input (iOS): microphone access %s\n", granted ? "granted" : "refused");
+            dispatch_async(dispatch_get_main_queue(), ^{ if (done) done(); });
+        }];
+        return;
+    }
+    if (then) then();
+}
+#endif
 - (void)prepareAndStart {
 #if TARGET_OS_VISION
     [self boot];
@@ -462,7 +478,11 @@ static void contrib_settings_sync(NSString *contrib) {
         // The 60/30 button was drawn before Play; it shows the frame rate the picture holds now.
         for (UIView *v in weak.view.subviews) if ([v isKindOfClass:TOTKTouchPad.class]) [v setNeedsDisplay];
         runtime_ios_sync_drawable(weak.gameView);   // the drawable follows the chosen picture (TOTK_IOS_DRAWABLE_H)
+#if defined(GAME_OOT)
+        [weak requestOotMicPermissionIfNeededThen:^{ [weak boot]; }];
+#else
         [weak boot];
+#endif
     };
     /* A run started by a script skips the start screen, which would wait for a tap: devicectl ... --environment-variables
        '{"TOTK_START_SCREEN":"0"}'. The Settings app's choices apply as they are (after PR #1174). */
@@ -697,6 +717,11 @@ static void apply_display_settings(void) {
     nvn_fps_lock_set(ootFrame.fps_lock);
     fprintf(stderr, "[oot] frame rate: target %s -> effective %d fps (link %d Hz, lock %d, screen max %d Hz)\n",
             ootFps.UTF8String, ootFrame.effective_fps, ootFrame.link_hz, ootFrame.fps_lock, screenMaxHz);
+    if (!ootMicFromEnvironment) {
+        const char *micVal = oot_ios_mic_env_value([d stringForKey:@"OOT_MIC"].UTF8String);
+        setenv("OOT_MIC", micVal, 1);
+    }
+    fprintf(stderr, "[oot] ocarina mic: %s\n", getenv("OOT_MIC") ?: "0");
 #else
     totk_preset_env prenv;
     totk_preset_env_build([d boolForKey:@"TOTK_DOCKED"], &prenv);
@@ -872,6 +897,7 @@ static void apply_settings(void) {
 #ifdef GAME_OOT
     ootResolutionFromEnvironment=getenv("OOT_RESOLUTION")!=NULL;
     ootOperationModeFromEnvironment=getenv("TOTK_OPERATION_MODE")!=NULL;
+    ootMicFromEnvironment=getenv("OOT_MIC")!=NULL;
     const char *envFps=getenv("TOTK_PHONE_FPS");
     ootFpsFromEnvironment=envFps?@(envFps):nil;
 #endif

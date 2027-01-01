@@ -97,6 +97,20 @@ def oot_pane(root):
     ]
     specs[fps_at]['Values']=['30','40','60','120']
     specs[fps_at]['DefaultValue']='60'
+    specs[fps_at+1:fps_at+1]=[
+        {'Type':'PSGroupSpecifier','Title':'陶笛麦克风 · Ocarina microphone',
+         'FooterText':('关（默认）保持纯播放音频会话；内置曲目提供虚拟陶笛输入，无需麦克风权限并保持蓝牙 A2DP 立体声；'
+             '麦克风支持真实吹奏与内置曲目（吹陶笛时切换到 PlayAndRecord，收起后恢复 Playback）。'
+             '游戏内也需开启 Ocarina Mic Input。重新启动游戏后生效 · '
+             'Off (default) keeps a playback-only audio session; Songs provides virtual ocarina input with no microphone permission and preserves Bluetooth A2DP stereo; '
+             'Mic enables live microphone capture plus built-in songs (switches to PlayAndRecord while playing the ocarina, then restores Playback). '
+             'Also enable Ocarina Mic Input in the game. Relaunch to apply.')},
+        {'Type':'PSMultiValueSpecifier','Key':'OOT_MIC','Title':'陶笛麦克风 · Ocarina mic',
+         'Titles':['关（默认）· Off (default)',
+                   '内置曲目（无麦克风权限）· Songs (no mic permission)',
+                   '麦克风与内置曲目 · Mic + songs'],
+         'Values':['0','songs','1'],'DefaultValue':'0'},
+    ]
     return root
 
 # The icon at one size, drawn with the system's AppKit through osascript (as MNG Launcher's tools/builder_app/
@@ -226,6 +240,17 @@ def project_for_platform(project, platform):
         project=project.replace(old,new)
     return project
 
+OOT_MIC_USAGE_LINE = '        NSMicrophoneUsageDescription: Captures your voice or ocarina microphone input when Ocarina Mic Input is enabled.\n'
+
+def project_for_oot_mic(project, version):
+    """Inject NSMicrophoneUsageDescription into project.yml for Ocarina of Time only."""
+    if version != 'oot' or 'NSMicrophoneUsageDescription:' in project:
+        return project
+    anchor = '        NSPhotoLibraryAddUsageDescription: Saves the screenshots you take with a controller to your photo library.\n'
+    if anchor not in project:
+        raise RuntimeError('project.yml no longer has NSPhotoLibraryAddUsageDescription anchor')
+    return project.replace(anchor, anchor + OOT_MIC_USAGE_LINE, 1)
+
 def listed_names(lists, shader_list, seed_src, scripts_dir=None):
     """The shaders the pipeline lists use, as "<key>-<suffix>_b": the variants every resolved row names, and the listed
     variants of the shared list (its S rows) the seed carries. R / B / T / M rows carry their two stage names inside the
@@ -337,6 +362,7 @@ def main():
     if ns2:
         project=project.replace('          - game_patches_ns2.c','          - game_patches.c\n          - game_patches_v143.c')
         if a.version=='oot': project=project.replace(' -DGAME_TOTK_RT=1','')
+        project=project_for_oot_mic(project,a.version)
         define={'dkb':'GAME_DKB','pkp':'GAME_POKOPIA','oot':'GAME_OOT'}[a.version]
         project=project.replace('-I../build\n',f'-I../build -D{define}=1 -DGAME_NS2=1\n')
         root=plistlib.loads((settings/'Root.plist').read_bytes())

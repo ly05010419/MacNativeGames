@@ -72,4 +72,8 @@ typedef struct {
 /* Build OOT iOS frame pacing config from pick ("30", "40", "60", "120") and screen_max_hz (e.g. 60 or 120).
    Returns 1 on valid pick, 0 on unknown pick. Clamps 40/120 safely to 60 when screen_max_hz < 120. */
 int oot_ios_frame_env_build(const char *pick, int screen_max_hz, oot_ios_frame_env *out);
+
+/* OOT iOS ocarina microphone mode ("0" = off, "songs" = virtual songs-only input, "1" = hardware mic + songs).
+   Anything else or NULL maps to "0" (default OFF). */
+const char *oot_ios_mic_env_value(const char *pick);
 #endif

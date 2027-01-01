@@ -151,4 +151,11 @@ int oot_ios_frame_env_build(const char *pick, int screen_max_hz, oot_ios_frame_e
     }
     return 0;
 }
+
+const char *oot_ios_mic_env_value(const char *pick) {
+    if (!pick) return "0";
+    if (!strcmp(pick, "songs")) return "songs";
+    if (!strcmp(pick, "1")) return "1";
+    return "0";
+}
 #endif
