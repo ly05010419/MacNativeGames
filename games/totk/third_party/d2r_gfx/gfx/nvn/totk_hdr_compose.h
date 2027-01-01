@@ -1,5 +1,5 @@
-/* Exact shader layouts only: TOTK 1.4.3 and Breath of the Wild 1.9.0. Original SDR instructions remain in
- * the disabled branch. Algorithm references and license: LICENSE.renodx.
+/* Exact shader layouts only: TOTK 1.4.3, Breath of the Wild 1.9.0, and Breath of the Wild NS2. Original SDR
+ * instructions remain in the disabled branch. Algorithm references and license: LICENSE.renodx.
  * Scene grading controls follow the RenoDX neutral path; this is a Metal port.
  */
 #pragma once
@@ -7,6 +7,7 @@
 #define TOTK_HDR_COMPOSE_KEY "0ac9a54938974396134d911dc0f29c79ce43e3d8cd50b11ee8b85a48ead6d2a5-"
 #define TOTK_HDR_POST_KEY "ac58fc18eda5f3878b16074dc28cd441644a66710f1b73954d39e57ac357561b-"
 #define BOTW_HDR_COMPOSE_KEY "f7ee6fe10b925543e905dfc9437ce67dc21a118d465b03bb3c9eccafdf2e33c4-"   /* 1.9.0 (TAA_COMPOSE in nvn_obj.h) */
+#define BW2_HDR_COMPOSE_KEY "8df2e4b9effddb1f1a874a09914c37bac8e348df06315925efb3cecc1bddd15c-"    /* BotW NS2 (TAA_COMPOSE in nvn_obj.h) */
 static NSString *totk_hdr_scene_msl(void) {
     return @"\n"
         "// The HDR functions take relaxed math (fast, keeping NaN and infinity): with the folded\n"
@@ -147,6 +148,33 @@ static inline NSString *botw_hdr_compose_source(NSString *source) {
       "        out.m_34.xyz = hdr_scene_map(float3(_57*hdrConfig.color.y+_63,_59*hdrConfig.color.y+_65,_61*hdrConfig.color.y+_71), float3(0.2989000082,(*spvDescriptorSet0.fp_c1)._m0[0].x,(*spvDescriptorSet0.fp_c1)._m0[0].y), (*spvDescriptorSet0.fp_c1)._m0[0].z, (*spvDescriptorSet0.fp_c3)._m0[0].xy, hdrConfig.display.y, hdrConfig.tone, hdrConfig.color, hdrConfig.art) * hdrConfig.display.z;\n    }\n";
     return [s stringByReplacingOccurrencesOfString:anchor withString:[body stringByAppendingString:anchor]];
 }
+/* Breath of the Wild NS2's SDR compose 8df2e4b9 (uking_pass_shader.sharcb|bahs|551, AGL hdr_compose) is the same
+ * tone map as 1.9.0's f7ee6fe1, with BT.601 luma weights (0.2989 / 0.5866 / 0.1144) and grade weight (2/3) baked
+ * as literals instead of fp_c1. Scene (slot 0) is _81 (R), _79 (G), _83 (B) = min(scene, 10000); bloom (slot 1) is
+ * _73 (R), _75 (G), _77 (B); their sums are _87 (R), _85 (G), _91 (B); grade is fp_c3->_m0[0].xy. out is
+ * zero-initialized (out.m_34.w = 0.0) and returns directly after writing _193/_195/_197. */
+static inline NSString *bw2_hdr_compose_source(NSString *source) {
+    NSString *anchor=@"    out.m_34.x = _193;\n    out.m_34.y = _195;\n    out.m_34.z = _197;\n    return out;";
+    if(![source containsString:anchor] ||
+       ![source containsString:@"float _79 = precise::min(_67, 10000.0);"] ||
+       ![source containsString:@"float _81 = precise::min(_65, 10000.0);"] ||
+       ![source containsString:@"float _83 = precise::min(_69, 10000.0);"] ||
+       ![source containsString:@"float _85 = _75 + _79;"] ||
+       ![source containsString:@"float _87 = _73 + _81;"] ||
+       ![source containsString:@"float _91 = _77 + _83;"] ||
+       ![source containsString:@"float _89 = _85 * 0.586600005626678466796875;"] ||
+       ![source containsString:@"float _97 = fma(_87, 0.29890000820159912109375, _89);"] ||
+       ![source containsString:@"float _101 = fma(_91, 0.1143999993801116943359375, _97);"] ||
+       ![source containsString:@"float _171 = fma(_167, 0.666666686534881591796875, -1.0);"] ||
+       ![source containsString:@"(*spvDescriptorSet0.fp_c3)._m0[0].y"])return nil;
+    NSString *s=totk_hdr_uniform(source);if(!s)return nil;
+    s=[s stringByReplacingOccurrencesOfString:@"using namespace metal;" withString:[@"using namespace metal;\n" stringByAppendingString:totk_hdr_scene_msl()]];
+    NSString *body=@"    out.m_34.x = _193;\n    out.m_34.y = _195;\n    out.m_34.z = _197;\n"
+      "    if (hdrConfig.display.x > 0.5) {\n"
+      "        out.m_34.xyz = hdr_scene_map(float3(_73*hdrConfig.color.y+_81,_75*hdrConfig.color.y+_79,_77*hdrConfig.color.y+_83), float3(0.29890000820159912109375,0.586600005626678466796875,0.1143999993801116943359375), 0.666666686534881591796875, (*spvDescriptorSet0.fp_c3)._m0[0].xy, hdrConfig.display.y, hdrConfig.tone, hdrConfig.color, hdrConfig.art) * hdrConfig.display.z;\n"
+      "    }\n    return out;";
+    return [s stringByReplacingOccurrencesOfString:anchor withString:body];
+}
 /* EASU's 1/3.5 input and 3.5 output scaling are retained; its final SDR bounds
  * are removed, including negative extended-sRGB channels. Edge weights retain
  * their original clamps. */
@@ -162,10 +190,13 @@ static inline NSString *totk_hdr_post_source(NSString *source) {
     return s;
 }
 /* Which shaders take an HDR twin in the game that is built: 1 the scene compose, 2 the postprocess whose SDR clamps are
- * lifted, 0 none. BotW 1.9.0 has no postprocess twin: its FXAA bd7ffdd4 has no clamp. Other BotW versions have none. */
+ * lifted, 0 none. BotW 1.9.0 and NS2 have no postprocess twin: their FXAA/upscale shaders (bd7ffdd4, a2047493) have no
+ * colour clamp. Other BotW versions have none. */
 static inline int hdr_twin_kind(NSString *key) {
 #if defined(GAME_BOTW190)
     return [key hasPrefix:@BOTW_HDR_COMPOSE_KEY] ? 1 : 0;
+#elif defined(GAME_BOTW2)
+    return [key hasPrefix:@BW2_HDR_COMPOSE_KEY] ? 1 : 0;
 #elif defined(GAME_BOTW)
     (void)key; return 0;
 #else
@@ -173,7 +204,9 @@ static inline int hdr_twin_kind(NSString *key) {
 #endif
 }
 static inline NSString *hdr_twin_source(int kind, NSString *source) {
-#if defined(GAME_BOTW)
+#if defined(GAME_BOTW2)
+    return kind == 1 ? bw2_hdr_compose_source(source) : nil;
+#elif defined(GAME_BOTW)
     return kind == 1 ? botw_hdr_compose_source(source) : nil;
 #else
     return kind == 1 ? totk_hdr_compose_source(source) : totk_hdr_post_source(source);

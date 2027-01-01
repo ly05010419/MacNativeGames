@@ -121,8 +121,8 @@ static NSArray<TOTKSettingRow *> *settings_effect_rows(void) {
   if(!dm_gfx_fx_available(i)){[rows addObject:settings_fixed(t,none)];continue;}
   [rows addObject:settings_row(t,nil,nil,^int{return dm_gfx_fx_on(i);},^(int v){dm_gfx_fx_set(i,v);settings_effects_save();})];
  }
-#ifdef GAME_BOTW190
- if(totk_hdr_available())settings_hdr_rows(rows);   /* HDR / EDR: the compose f7ee6fe1's HDR twin (totk_hdr_compose.h) */
+#if defined(GAME_BOTW190) || defined(GAME_BOTW2)
+ if(totk_hdr_available())settings_hdr_rows(rows);   /* HDR / EDR: compose f7ee6fe1 (1.9.0) / 8df2e4b9 (NS2) HDR twin (totk_hdr_compose.h) */
 #endif
  return rows;
 }

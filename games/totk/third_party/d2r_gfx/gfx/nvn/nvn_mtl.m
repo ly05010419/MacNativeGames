@@ -9579,11 +9579,11 @@ static NvShader *shader_load_mode(NSString *pc, int stage, int archive_compute) 
         if (rt) totk_rt_variant_broken(pc);
         return nil;
     }
-    /* HDR / EDR (PR #1129, Mac 1.4.3; Breath of the Wild 1.9.0: its compose only): the scene compose and the post shader get an HDR twin (hdr_fn) next to the shipped
+    /* HDR / EDR (PR #1129, Mac 1.4.3; Breath of the Wild 1.9.0 and NS2: compose only): the scene compose and the post shader get an HDR twin (hdr_fn) next to the shipped
        function. fn stays the game's, so with HDR off every pipeline, key and binding is the one without HDR; a pipeline
        takes the twin only when HDR is on for its frame (PSO_HDR in its key). */
     if (totk_hdr_available() && stage == 1 && full) {
-        int kind = hdr_twin_kind(pc);   // TOTK 1.4.3: compose 0ac9a549 and post ac58fc18; BotW 1.9.0: compose f7ee6fe1
+        int kind = hdr_twin_kind(pc);   // TOTK 1.4.3: compose 0ac9a549 and post ac58fc18; BotW 1.9.0: f7ee6fe1; BotW NS2: 8df2e4b9
         if (kind) {
             NSString *modified = hdr_twin_source(kind, full);
             NSError *err = nil; id<MTLLibrary> hl = modified ? totk_msl_library(modified, &err) : nil;
@@ -20822,7 +20822,8 @@ static inline int botw_compose_domain_for_key(const char *key, int hdr_compose, 
 static void botw_color_domain_note(__unsafe_unretained NvShader *fs) {
     uint64_t frame = atomic_load(&g_cur_frame);
     if (frame != g_botw_cd_frame) { g_botw_cd_frame = frame; g_botw_cd = BOTW_COLOR_UNKNOWN; }
-    int d = botw_compose_domain_for_key(fs ? fs->key : NULL, fs ? fs->hdr_compose : 0, g_hdr_draw_native);
+    int hdr_twin_active = fs && fs->hdr_compose && atomic_load(&g_hdr_frame_enabled);
+    int d = botw_compose_domain_for_key(fs ? fs->key : NULL, hdr_twin_active, g_hdr_draw_native);
     if (d == BOTW_COLOR_HDR) g_botw_cd = BOTW_COLOR_HDR;
     else if (d == BOTW_COLOR_SDR && g_botw_cd == BOTW_COLOR_UNKNOWN) g_botw_cd = BOTW_COLOR_SDR;
 }

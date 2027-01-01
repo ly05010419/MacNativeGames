@@ -1034,6 +1034,8 @@ void runtime_front_run(void(*callback)(void)){
    fprintf(stderr,"[hdr] %s scene HDR: EDR %s (choice %s), FP16 extended linear sRGB, RenoDX-style tone mapping\n",
 #ifdef GAME_BOTW190
     "BotW 1.9.0",
+#elif defined(GAME_BOTW2)
+    "BotW NS2",
 #else
     "TOTK 1.4.3",
 #endif

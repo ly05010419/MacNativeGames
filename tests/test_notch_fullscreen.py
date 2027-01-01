@@ -372,8 +372,8 @@ int main(int argc, char **argv) { @autoreleasepool {
     assert(count_page(rows, SETTINGS_PAGE_INPUT) == 17);
     assert(count_page(rows, SETTINGS_PAGE_CLARITY) == 4);
 #else
-    /* GAME_BOTW2: Display 9 + Input 15 (no Button prompts) + User 2 + Effects 12 (with Colour filter) = 38 */
-    assert(rows.count == 38);
+    /* GAME_BOTW2: Display 9 + Input 15 (no Button prompts) + User 2 + Effects 14 (with Colour filter and HDR / EDR) = 40 */
+    assert(rows.count == 40);
     assert(count_page(rows, SETTINGS_PAGE_INPUT) == 15);
 #endif
 
