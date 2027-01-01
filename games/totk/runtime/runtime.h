@@ -72,6 +72,7 @@ int runtime_fs_save_busy(void);   /* runtime/fs_host.c: the game is writing save
    save); the shared account.c then opens with that launcher's fixed player 1. A port without this line ignores DM_SAVE. */
 #define RUNTIME_EXTERNAL_SAVE 1
 uint8_t *runtime_module_base(const char *name);   /* runtime/loader.c: "main", "subsdk0", "sdk" (probes) */
+int runtime_modules_ready(void);   /* runtime/loader.c: 1 once guest modules are mapped, relocated and sealed */
 uint64_t runtime_module_permission(uint64_t address,uint64_t size,unsigned permission);
 uint64_t runtime_module_lock_permission(uint64_t address,uint64_t size,unsigned mask,unsigned attribute);
 int runtime_module_query(uint64_t address,uint64_t *base,uint64_t *size,unsigned *state,unsigned *permission,unsigned *attribute);

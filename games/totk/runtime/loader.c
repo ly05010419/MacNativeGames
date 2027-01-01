@@ -37,7 +37,9 @@ static void need(bool c,const char *m) { if(!c) runtime_fail(m); }
 #define MAX_MODULES 12
 static Module modules[MAX_MODULES];
 static unsigned module_count;
+static int modules_ready;
 #define NM module_count
+__attribute__((weak)) void runtime_feedback_modules_ready(void) {}
 static uint64_t probe_plt,probe_slot;   /* main's original PLT stub of nn::os::GetSystemTick and its GOT slot (probe) */
 #define PROBE_PLT probe_plt
 #define PROBE_SLOT probe_slot
@@ -57,9 +59,10 @@ static void load_tables(void) {
  need(!memcmp(h->magic,"TOTKTAB1",8)&&h->format==1&&h->size==size,"game tables format");
  if(strncmp(h->version,TOTK_GAME_DIR,sizeof h->version)){fprintf(stderr,"[totk] game tables are for %.8s, this program for " TOTK_GAME_DIR "\n",h->version);runtime_fail("game tables of another game version");}
  need(h->nmodule>=2&&h->nmodule<=MAX_MODULES&&tables_range(size,sizeof *h,h->nmodule,sizeof(TablesModule))&&h->strings_size>0&&tables_range(size,h->strings,h->strings_size,1)&&!b[h->strings+h->strings_size-1],"game tables layout");
- const char *strings=(const char *)b+h->strings;module_count=h->nmodule;
- for(unsigned i=0;i<NM;i++){
-  char want[16];if(i==0)strcpy(want,"main");else if(i==NM-1)strcpy(want,"sdk");else snprintf(want,sizeof want,"subsdk%u",i-1);
+ const char *strings=(const char *)b+h->strings;
+ const unsigned nm=h->nmodule;
+ for(unsigned i=0;i<nm;i++){
+  char want[16];if(i==0)strcpy(want,"main");else if(i==nm-1)strcpy(want,"sdk");else snprintf(want,sizeof want,"subsdk%u",i-1);
   const TablesModule *t=(const TablesModule *)(b+sizeof *h)+i;Module *m=&modules[i];
   need(!t->name[sizeof t->name-1]&&!strcmp(t->name,want)&&strnlen(t->digest,sizeof t->digest)==64,"game tables module");
   need(tables_range(size,t->symbols,t->nsym,sizeof(TablesSymbol))&&tables_range(size,t->relocs,t->nreloc,sizeof(Reloc))&&tables_range(size,t->gates,t->ngate,sizeof(Gate)),"game tables bounds");
@@ -78,6 +81,7 @@ static void load_tables(void) {
   m->gates=gates;
  }
  probe_plt=h->probe_plt;probe_slot=h->probe_slot;
+ __atomic_store_n(&module_count,nm,__ATOMIC_RELEASE);
  fprintf(stderr,"[totk] game tables %s: %u modules,",path,NM);
  for(unsigned i=0;i<NM;i++)fprintf(stderr," %s %u",modules[i].name,modules[i].nreloc);
  fprintf(stderr," relocations\n");
@@ -111,7 +115,13 @@ void *runtime_symbol(const char *name) {
  return NULL;
 #endif
 }
-uint8_t *runtime_module_base(const char *name){for(unsigned i=0;i<NM;i++)if(!strcmp(modules[i].name,name))return modules[i].base;return NULL;}
+uint8_t *runtime_module_base(const char *name){
+ if(!name)return NULL;
+ unsigned n=__atomic_load_n(&module_count,__ATOMIC_ACQUIRE);
+ for(unsigned i=0;i<n;i++)if(modules[i].name&&!strcmp(modules[i].name,name))return __atomic_load_n(&modules[i].base,__ATOMIC_ACQUIRE);
+ return NULL;
+}
+int runtime_modules_ready(void){return __atomic_load_n(&modules_ready,__ATOMIC_ACQUIRE);}
 /* Is pc in a module's original code (not in the patch area, where rewritten windows and gates are)? Called from a signal
    handler (threads.c, asynchronous preemption, both games): only reads the module table. */
 #ifdef GAME_LOADS_NRO
@@ -268,11 +278,12 @@ static void map_module(Module *m,const char *dir) {
  remap_at(m,base,x0,z0,FALSE,VM_PROT_READ|VM_PROT_EXECUTE);
  remap_at(m,base+z0,w,zw,TRUE,VM_PROT_READ|VM_PROT_WRITE);
  remap_at(m,base+m->patch_off,x1,z1,FALSE,VM_PROT_READ|VM_PROT_EXECUTE);
- m->base=(uint8_t *)(uintptr_t)base;
+ uint8_t *mapped=(uint8_t *)(uintptr_t)base;
  need(m->key_off%0x4000==0&&m->key_off+0x4000<=m->patch_off&&m->patch_off<m->size,"key and patch layout");
- uint64_t *key=(void *)(m->base+m->key_off);
+ uint64_t *key=(void *)(mapped+m->key_off);
  for(unsigned i=0;i<8;i++)key[i]=runtime_keys[i]*8;
  make_hash(m);
+ __atomic_store_n(&m->base,mapped,__ATOMIC_RELEASE);
  fprintf(stderr,"[totk] mapped embedded %s at %p size=%zu symbols=%u\n",m->name,m->base,m->size,m->nsym);
 }
 #else
@@ -283,15 +294,16 @@ static void map_module(Module *m,const char *dir) {
  /* The main module gets one private, writable page after its rewritten image. The
     real-time frame-step patch reads its two floats from this page via ADRP. */
  m->size=page_up(m->file_size)+(!strcmp(m->name,"main")?0x4000:0);
- m->base=mmap(NULL,m->size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
- need(m->base!=MAP_FAILED,"map module");need(fread(m->base,1,m->file_size,f)==m->file_size,"read image");fclose(f);
- unsigned char digest[32];CC_SHA256(m->base,(CC_LONG)m->file_size,digest);char hex[65];
+ uint8_t *mapped=mmap(NULL,m->size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
+ need(mapped!=MAP_FAILED,"map module");need(fread(mapped,1,m->file_size,f)==m->file_size,"read image");fclose(f);
+ unsigned char digest[32];CC_SHA256(mapped,(CC_LONG)m->file_size,digest);char hex[65];
  for(unsigned i=0;i<32;i++)snprintf(hex+i*2,3,"%02x",digest[i]);
  need(!strcmp(hex,m->digest),"image SHA256 differs from verified rewrite");
  need(m->key_off%0x4000==0&&m->key_off+0x4000<=m->patch_off&&m->patch_off<m->size,"key and patch layout");
- uint64_t *key=(void *)(m->base+m->key_off);
+ uint64_t *key=(void *)(mapped+m->key_off);
  for(unsigned i=0;i<8;i++)key[i]=runtime_keys[i]*8;
  make_hash(m);
+ __atomic_store_n(&m->base,mapped,__ATOMIC_RELEASE);
  fprintf(stderr,"[totk] mapped %s at %p size=%zu symbols=%u\n",m->name,(void *)m->base,m->size,m->nsym);
 }
 /* TOTK_EXPORT_IOS=<dir>: after the game patches, write each module's text [0, page_up(TEXT_END)) and patch area
@@ -870,6 +882,8 @@ int main(int argc,char **argv) {
 #endif
  verify_identity(!strcmp(argv[2],"probe-identity-negative"));
  for(unsigned i=0;i<NM;i++){seal(&modules[i]);check_permissions(&modules[i]);}
+ __atomic_store_n(&modules_ready,1,__ATOMIC_RELEASE);
+ runtime_feedback_modules_ready();
 #if (defined(GAME_TOTK) || defined(GAME_BOTW) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
  if(!strcmp(argv[2],"boot"))runtime_cheats_start();   /* cheats.c: the cheat file of this build, its thread */
 #endif
