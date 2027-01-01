@@ -78,16 +78,19 @@ class Recipes(unittest.TestCase):
         self.assertIn('OUT=${${2:-$REPO/games/totk/prebuilt/macos-arm64}:A}', script)
 
     def test_the_device_translator_has_its_recipe(self):
-        """The iPhone / iPad translator (games/totk/prebuilt/ios-arm64/libtotk_xlate.a: every game's apps translate on the
-        device with it) is built with its folder's recipe too, the patches of games/totk's Mac translator; with every
-        patch it would carry a Switch 2 game's fixes into every game."""
+        """Each iPhone / iPad translator (games/totk/prebuilt/ios-arm64 for shared games and each NS2 own_device_translator
+        folder) is built with its folder's libtotk_xlate.patches, matching that game's Mac translator recipe."""
         script = (SOURCE / 'publish_ios_lib.sh').read_text()
         self.assertIn('libtotk_xlate.patches', script)
         self.assertNotIn('"$HERE"/patches/*.patch', script)
-        device = ROOT / 'games/totk/prebuilt/ios-arm64'
-        self.assertEqual(recipe(device, 'libtotk_xlate.patches'), recipe(SHARED))
-        for name in recipe(device, 'libtotk_xlate.patches'):
-            self.assertTrue((SOURCE / 'patches' / name).is_file(), name)
+        pairs = [(ROOT / 'games/totk/prebuilt/ios-arm64', SHARED)] + [
+            (g['folder'] / 'prebuilt/ios-arm64', g['folder'] / 'prebuilt/macos-arm64')
+            for g in build_app.NS2.values() if g.get('own_device_translator')]
+        for device, mac in pairs:
+            with self.subTest(folder=str(device.relative_to(ROOT))):
+                self.assertEqual(recipe(device, 'libtotk_xlate.patches'), recipe(mac))
+                for name in recipe(device, 'libtotk_xlate.patches'):
+                    self.assertTrue((SOURCE / 'patches' / name).is_file(), name)
 
     def test_the_shared_translator_has_not_the_switch_2_fixes(self):
         """0017 and 0018 change none of the shaders of the games that share games/totk's translator (2026-12-11): putting

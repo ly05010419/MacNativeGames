@@ -5,10 +5,17 @@ instead of starting the service. Read, not run: the translation itself was repla
 the shipped totk_xlate, every file byte-identical (issues_lessons.md 2026-11-03)."""
 from pathlib import Path
 import hashlib
+import json
 import re
+import sys
+import tempfile
+import types
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+import build_app  # noqa: E402
+
 TOTK = REPO / 'games/totk'
 XLATE = TOTK / 'tools/totk_xlate'
 LIB = TOTK / 'prebuilt/ios-arm64/libtotk_xlate.a'
@@ -16,9 +23,55 @@ LIB = TOTK / 'prebuilt/ios-arm64/libtotk_xlate.a'
 
 class DeviceTranslator(unittest.TestCase):
     def test_prebuilt_files_are_the_recorded_ones(self):
-        for f in (LIB, LIB.with_name('libtotk_xlate_bootstrap.o')):
-            want = (f.parent / (f.name + '.sha256')).read_text().strip()
-            self.assertEqual(hashlib.sha256(f.read_bytes()).hexdigest(), want, f.name)
+        libs = [LIB] + [g['folder'] / 'prebuilt/ios-arm64/libtotk_xlate.a'
+                        for g in build_app.NS2.values() if g.get('own_device_translator')]
+        self.assertGreater(len(libs), 1)
+        for lib in libs:
+            for f in (lib, lib.with_name('libtotk_xlate_bootstrap.o')):
+                with self.subTest(file=str(f.relative_to(REPO))):
+                    want = (f.parent / (f.name + '.sha256')).read_text().strip()
+                    self.assertEqual(hashlib.sha256(f.read_bytes()).hexdigest(), want, f.name)
+
+    def test_game_device_translator_selection(self):
+        for g in build_app.NS2.values():
+            want = (g['folder'] if g.get('own_device_translator') else build_app.GAME) / 'prebuilt/ios-arm64/libtotk_xlate.a'
+            self.assertEqual(build_app.game_device_translator(build_app.GAME, g['version']), want, g['version'])
+        for version in ('v143', 'botw160', None):
+            self.assertEqual(build_app.game_device_translator(build_app.GAME, version), LIB)
+        self.assertEqual({g['version'] for g in build_app.NS2.values() if g.get('own_device_translator')}, {'tk2', 'bw2'})
+        work = Path('/nowhere/work')
+        self.assertEqual(build_app.game_device_translator(work / 'totk', 'tk2'),
+                         work / 'totk2/prebuilt/ios-arm64/libtotk_xlate.a')
+        self.assertEqual(build_app.game_device_translator(work / 'totk', 'bw2'),
+                         work / 'botw2/prebuilt/ios-arm64/libtotk_xlate.a')
+        self.assertEqual(build_app.game_device_translator(work / 'totk', 'pkp'),
+                         work / 'totk/prebuilt/ios-arm64/libtotk_xlate.a')
+
+    def test_record_ns2_device_build_handles_sibling_own_translators(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tree = root / 'totk'
+            for rel in ('Makefile', 'ios/project.yml', 'ios/project.generated.yml',
+                        'ios/Gen/ios_embed.h', 'build/shader-seed/tk2/seed-manifest.json'):
+                p = tree / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text('x')
+            (tree / 'ios/Gen/modules').mkdir(parents=True, exist_ok=True)
+            for rel in ('totk2/prebuilt/ios-arm64/libtotk_xlate.a', 'totk2/prebuilt/macos-arm64/totk_xlate'):
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b'bin')
+            out = root / 'TOTK2.ipa'
+            out.write_bytes(b'ipa')
+            seed_dir = root / 'TOTK2-shader-seed'
+            seed_dir.mkdir()
+            (seed_dir / 'seed-manifest.json').write_text('{}')
+            args = types.SimpleNamespace(platform='ios', ios_game_data='documents', device_gpu=None)
+            g = dict(build_app.ns2_game('tk2'))
+            build_app.record_ns2_device_build(tree, out, g, args)
+            rec = json.loads((root / 'TOTK2-build-record.json').read_text())
+            self.assertIn('../totk2/prebuilt/ios-arm64/libtotk_xlate.a', rec['source_sha256'])
+            self.assertIn('../totk2/prebuilt/macos-arm64/totk_xlate', rec['source_sha256'])
 
     def test_the_runtime_start_up_object_is_linked_as_a_file(self):
         """From inside the archive nothing pulls it in, and without its initializer the first call has no runtime."""
@@ -56,13 +109,15 @@ class DeviceTranslator(unittest.TestCase):
         self.assertIn('#if TARGET_OS_IPHONE && !defined(TOTK_DEVICE_XLATE)\n    return 0;   // no translator on the device', nvn)
 
     def test_packaging_builds_and_links_it_for_ios_only(self):
-        build_app = (REPO / 'build_app.py').read_text()
-        self.assertEqual(len(re.findall(r'^ +build_device_translator\(tree, logs\)$', build_app, re.M)), 3)   # Tears of the Kingdom, Breath of the Wild and NS2
-        ns2 = build_app[build_app.index('def main_ns2('):build_app.index('def identify_game(')]
+        build_app_src = (REPO / 'build_app.py').read_text()
+        self.assertEqual(len(re.findall(r'^ +build_device_translator\(tree, logs(?:, v)?\)$', build_app_src, re.M)), 3)   # Tears of the Kingdom, Breath of the Wild and NS2
+        ns2 = build_app_src[build_app_src.index('def main_ns2('):build_app_src.index('def identify_game(')]
+        self.assertIn("build_device_translator(tree, logs, v)", ns2)
         self.assertIn("device_app = args.platform == 'ios'", ns2)
         self.assertIn("if args.platform == 'visionos':", ns2)
-        self.assertIn("if args.platform == 'ios':   # visionOS keeps the startup shaders only", build_app)
-        func = build_app[build_app.index('def build_device_translator('):build_app.index('def check_translator(')]
+        self.assertIn("if args.platform == 'ios':   # visionOS keeps the startup shaders only", build_app_src)
+        func = build_app_src[build_app_src.index('def build_device_translator('):build_app_src.index('def check_translator(')]
+        self.assertIn("game_device_translator(tree, version)", func)
         self.assertIn("if n != 'main.cpp'", func)
         self.assertIn("'tools/totk_xlate/spirv_cross_inproc.cpp'", func)
         ipa = (TOTK / 'ios/tools/build_ipa.py').read_text()

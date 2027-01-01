@@ -84,6 +84,8 @@ APPS = {'totk': ('Tears of the Kingdom', 'org.macnativegames.totk', 'TOTK'), 'bo
 # own_translator: the game's shaders are translated by its own translator, prebuilt/macos-arm64/totk_xlate in its repository
 # folder (game_translator; built by games/totk/tools/totk_xlate/publish_native.sh with that folder's totk_xlate.patches),
 # not by games/totk's, so a fix only its shaders need makes no other game's players translate theirs again (2026-12-11).
+# own_device_translator: the same for the iPhone / iPad on-device translator static library (prebuilt/ios-arm64/libtotk_xlate.a,
+# game_device_translator; built by games/totk/tools/totk_xlate/publish_ios_lib.sh with that folder's libtotk_xlate.patches).
 POKOPIA = REPO / 'games/pokopia'
 NS2 = {'0400A3A01EE4C000': dict(version='pkp', folder=POKOPIA, update='655360', expected='expected-v2.0.1.json',
                                 depth_mode='zero', defines=['-DGAME_POKOPIA=1', '-DGAME_NS2=1']),
@@ -94,14 +96,16 @@ NS2 = {'0400A3A01EE4C000': dict(version='pkp', folder=POKOPIA, update='655360', 
        # is imported. The key is the application (program ID & ~0xFFF), as tools/nup_title.py reads a .nup.
        # Its depth mode is the one its device setup sets: the game log's "[nvn] 深度模式 近=-w（GL）" (two boots, 2026-12-10).
        '0400F2C0115B6000': dict(version='tk2', folder=REPO / 'games/totk2', update='0', expected='expected-v1.4.3.json',
-                                depth_mode='minus-w', defines=['-DGAME_TOTK2=1', '-DGAME_NS2=1'], own_translator=True),
+                                depth_mode='minus-w', defines=['-DGAME_TOTK2=1', '-DGAME_NS2=1'],
+                                own_translator=True, own_device_translator=True),
        # Breath of the Wild, Nintendo Switch 2 Edition 1.9.0: program 04007EF00011E001. Its add-on packs keep the Switch 1
        # game's title IDs (aoc_title): the two expansion pass packs and the upgrade pack, which the game cannot do without.
        # Its depth mode is NVN's default: it never calls nvnDeviceSetDepthMode (no "[nvn] 深度模式" in a game log that
        # reaches the Shrine of Resurrection, 2026-12-16).
        '04007EF00011E000': dict(version='bw2', folder=REPO / 'games/botw2', update='1114112', expected='expected-v1.9.0.json',
                                 aoc_title='01007EF00011E000',
-                                depth_mode='minus-w', defines=['-DGAME_BOTW2=1', '-DGAME_NS2=1'], own_translator=True),
+                                depth_mode='minus-w', defines=['-DGAME_BOTW2=1', '-DGAME_NS2=1'],
+                                own_translator=True, own_device_translator=True),
        '0400380020056000': dict(version='splr', folder=REPO / 'games/splr', update='65536', expected='expected-v65536.json',
                                 depth_mode='minus-w', defines=['-DGAME_SPLR=1', '-DGAME_NS2=1'], own_translator=True)}
 for _g in NS2.values():
@@ -135,6 +139,15 @@ def game_translator(tree, version=None):
     g = ns2_game(version) if version else None
     folder = tree.parent / g['folder'].name if g and g.get('own_translator') else tree
     return folder / 'prebuilt/macos-arm64/totk_xlate'
+
+
+def game_device_translator(tree, version=None):
+    """The iPhone / iPad shader translator static library for a version: a Switch 2 game with its own
+    (NS2 own_device_translator) has it in its repository folder, every other game uses games/totk's. tree: a work
+    folder's games/totk copy (prepare_work puts the Switch 2 folders next to it) or GAME for the repository's own."""
+    g = ns2_game(version) if version else None
+    folder = tree.parent / g['folder'].name if g and g.get('own_device_translator') else tree
+    return folder / 'prebuilt/ios-arm64/libtotk_xlate.a'
 
 
 def game_translator_code(version):
@@ -1546,19 +1559,21 @@ def build_spirv_cross(tree, logs):
         logs / 'spirv-cross' / 'link.log', quiet=False)
 
 
-def build_device_translator(tree, logs):
-    """The iPhone / iPad app's shader translator (totk_shader_rt.m DEVICE_XLATE): the Mac's totk_xlate service as a
-    NativeAOT static library from this repository (prebuilt/ios-arm64/libtotk_xlate.a, made by
+def build_device_translator(tree, logs, version=None):
+    """The iPhone / iPad app's shader translator (totk_shader_rt.m DEVICE_XLATE): the game's totk_xlate service as a
+    NativeAOT static library from this repository (game_device_translator: prebuilt/ios-arm64/libtotk_xlate.a, made by
     tools/totk_xlate/publish_ios_lib.sh, checked against its .sha256) and SPIRV-Cross for the device from the pinned
     sources (the program's sources without main.cpp, and spirv_cross_inproc.cpp, which includes it). build_ipa.py links
     both from build/ios-xlate when they are there; the app then translates a variant its startup shaders lack in the
     background instead of skipping its draws until the Mac fills it in."""
-    prebuilt = [tree / 'prebuilt/ios-arm64' / name for name in ('libtotk_xlate.a', 'libtotk_xlate_bootstrap.o')]
+    lib_dir = game_device_translator(tree, version).parent
+    prebuilt = [lib_dir / name for name in ('libtotk_xlate.a', 'libtotk_xlate_bootstrap.o')]
     for lib in prebuilt:
         want = (lib.parent / (lib.name + '.sha256')).read_text().split()[0]
         if not lib.is_file() or sha256(lib) != want:
             raise BuildError(f'{lib}: not the file this repository ships (its SHA-256 differs from {lib.name}.sha256); '
-                             f'check it out again, or rebuild both with games/totk/tools/totk_xlate/publish_ios_lib.sh')
+                             f'check it out again, or rebuild both with games/totk/tools/totk_xlate/publish_ios_lib.sh '
+                             f'(with its folder, whose libtotk_xlate.patches names its patches)')
     spirv_cross_sources(tree, logs)
     src, out = tree / 'tooling/spirv-cross', tree / 'build/ios-xlate'
     objs = out / 'obj'
@@ -3724,7 +3739,9 @@ def record_ns2_device_build(tree, out, g, args):
     suffixes = {'.c', '.h', '.m', '.S', '.inc', '.py', '.cs', '.csproj', '.cpp', '.patch'}
     sources = [p for root in roots for p in (tree / root).rglob('*') if p.is_file() and p.suffix in suffixes]
     sources += [tree / 'Makefile', tree / 'ios/project.yml', tree / 'ios/project.generated.yml',
-                tree / 'prebuilt/ios-arm64/libtotk_xlate.a', game_translator(tree, v)]
+                game_device_translator(tree, v), game_translator(tree, v)]
+    def rel_source(p):
+        return str(p.relative_to(tree)) if p.is_relative_to(tree) else os.path.relpath(p, tree)
     if args.platform == 'macos':
         import plistlib
         app_info = plistlib.loads((out / 'Contents/Info.plist').read_bytes())
@@ -3740,7 +3757,7 @@ def record_ns2_device_build(tree, out, g, args):
                                    mac_game_data='library' if app_info.get('MNGGameDataFolder') else 'app',
                                    game_data_folder=app_info.get('MNGGameDataFolder')),
                       build_app_sha256=sha256(Path(__file__)),
-                      source_sha256={str(p.relative_to(tree)): sha256(p) for p in sorted(set(sources))},
+                      source_sha256={rel_source(p): sha256(p) for p in sorted(set(sources))},
                       output_sha256={str(p): sha256(p) for p in sorted(outputs) if p.is_file()})
         out.with_name(out.stem + '-build-record.json').write_text(json.dumps(record, indent=2) + '\n')
         return
@@ -3754,7 +3771,7 @@ def record_ns2_device_build(tree, out, g, args):
                   options=dict(ios_game_data=args.ios_game_data, device_gpu=args.device_gpu or ['auto'],
                                nvn_depth_mode=g['depth_mode']),
                   build_app_sha256=sha256(Path(__file__)),
-                  source_sha256={str(p.relative_to(tree)): sha256(p) for p in sorted(sources) if p.is_file()},
+                  source_sha256={rel_source(p): sha256(p) for p in sorted(sources) if p.is_file()},
                   output_sha256={str(p): sha256(p) for p in sorted(set(outputs))})
     icon_spec, icon = g['folder'] / 'assets/app-icon-original.json', tree / 'build/AppIcon.icns'
     if icon.is_file():
@@ -3903,7 +3920,7 @@ def main_ns2(args, dump):
     step_binary(tree, None, None, {**env, 'SHADER_LIST': f'../{g["folder"].name}/assets/shader_list.tsv'}, logs, version=v)
     step_shaders_ns2(tree, g, logs)
     if device_app:
-        build_device_translator(tree, logs)
+        build_device_translator(tree, logs, v)
         run([py, 'ios/tools/build_ipa.py', '--tree', tree, '--out', out, '--version', v,
              '--logs', logs, '--app-name', executable, '--bundle-id', bundle_id,
              *(['--image-outside'] if args.ios_game_data == 'documents' else []),
