@@ -506,7 +506,7 @@ static int res_on_heap(id r) {
     id<MTLTexture> t = r; while (t.parentTexture) t = t.parentTexture;
     return t.heap != nil;
 }
-#if TARGET_OS_IPHONE && defined(GAME_OOT)
+#if TARGET_OS_IPHONE && (defined(GAME_OOT) || defined(GAME_TOTK_RT))
 #define NVN_FILE_WIRE 1
 #else
 #define NVN_FILE_WIRE 0
@@ -10075,19 +10075,38 @@ static uint64_t evict_available(void) {
    footprint, and the iPad entering the world wired more than it has and panicked in IOGPUFamily (kIOReturnNoMemory,
    2026-11-10). Only the textures' copies can go; pools stay (the raw pool table needs them). TOTK_RES_CAP_PCT=<n> moves
    the 95 %, 0 turns the rule off. The Mac never asks (mode 1 is iOS only); the other games do not either yet. */
-static uint64_t res_over_working_set(void) {
-#if TARGET_OS_IPHONE && defined(GAME_OOT)   // Ocarina of Time only for now; the other games keep the allowance rule alone
+static NSUInteger par_evict_pressure(void);   // totk_pipeline_archive.h (included below)
+#if TARGET_OS_IPHONE && defined(GAME_TOTK_RT)
+static int ios_low_working_set(void) {
+    static int v = -1;
+    if (v < 0) {
+        const uint64_t ws = g_dev ? (uint64_t)g_dev.recommendedMaxWorkingSetSize : 0;
+        v = (ws > 0 && ws < (6ull << 30)) ? 1 : 0;
+    }
+    return v;
+}
+#endif
+static uint64_t res_over_working_set(uint64_t *excess_out) {
+    if (excess_out) *excess_out = 0;
+#if TARGET_OS_IPHONE && (defined(GAME_OOT) || defined(GAME_TOTK_RT))
     static uint64_t cap, back; static int init;
     if (!init) {
-        init = 1; const char *e = getenv("TOTK_RES_CAP_PCT"); const uint64_t pct = e && *e ? strtoull(e, NULL, 10) : 95;
+        init = 1; const char *e = getenv("TOTK_RES_CAP_PCT"); uint64_t pct = e && *e ? strtoull(e, NULL, 10) : 95;
         const uint64_t ws = g_dev ? (uint64_t)g_dev.recommendedMaxWorkingSetSize : 0;
-        if (ws && pct) { cap = ws / 100 * MIN(pct, 100); back = ws / 100 * (MIN(pct, 100) > 5 ? MIN(pct, 100) - 5 : 0); }
+        uint64_t gap = 5;
+#if defined(GAME_TOTK_RT)
+        /* NS1 Zelda keeps full mip chains on iOS: on <6 GiB working-set devices (4-6 GB iPhones / base iPads),
+           reclaim earlier (90% -> 82%) unless TOTK_RES_CAP_PCT explicitly overrides. */
+        if ((!e || !*e) && ws > 0 && ws < (6ull << 30)) { pct = 90; gap = 8; }
+#endif
+        if (ws && pct) { cap = ws / 100 * MIN(pct, 100); back = ws / 100 * (MIN(pct, 100) > gap ? MIN(pct, 100) - gap : 0); }
         MLOG("residency cap: %llu MB (%llu %% of Metal's working set %llu MB; TOTK_RES_CAP_PCT): past it the eviction drops idle texture copies back to %llu MB",
              (unsigned long long)(cap >> 20), (unsigned long long)pct, (unsigned long long)(ws >> 20), (unsigned long long)(back >> 20));
     }
     if (!cap) return 0;
     pthread_mutex_lock(&g_res_mu); const uint64_t live = g_res_live_bytes; pthread_mutex_unlock(&g_res_mu);
     if (live <= cap) return 0;
+    if (excess_out) *excess_out = live - cap;
     static uint64_t said;
     if (said++ < 8 || said % 200 == 0) MLOG("residency cap: the set holds %llu MB, past %llu MB: evicting %llu MB of idle texture copies",
                                             (unsigned long long)(live >> 20), (unsigned long long)(cap >> 20), (unsigned long long)((live - back) >> 20));
@@ -10191,6 +10210,11 @@ static int pkg_purgeable(NvPkg *pk) { return pk->vol; }
 static void pkg_purge_idle(void) {
     static int on = -1; if (on < 0) { const char *e = getenv("TOTK_TEX_PURGE"); on = TARGET_OS_IPHONE && !(e && !atoi(e)); if (on) MLOG("贴图副本可清除：开（闲置 ≥%d 次提交的副本交给系统，缺内存时由系统回收；TOTK_TEX_PURGE=0 关）", PURGE_IDLE); }
     if (!on || (g_sub_serial & 15)) return;
+#if TARGET_OS_IPHONE && defined(GAME_TOTK_RT)
+    const uint64_t purge_idle = ios_low_working_set() ? 60u : PURGE_IDLE;
+#else
+    const uint64_t purge_idle = PURGE_IDLE;
+#endif
     uint64_t k = 0, bytes = 0;
     registry_lock();
     pthread_mutex_lock(&g_smu);
@@ -10198,7 +10222,7 @@ static void pkg_purge_idle(void) {
     for (uint32_t i = 0; i < g_by_serial.cap; i++) {
         __unsafe_unretained id o = (__bridge id)g_by_serial.vals[i];
         if (!o || ![o isKindOfClass:[NvPkg class]]) continue;
-        NvPkg *pk = (NvPkg *)o; if (!pk->tex || pk->vol || pk->owned || pk->hashed || pk->used + PURGE_IDLE > g_sub_serial) continue;
+        NvPkg *pk = (NvPkg *)o; if (!pk->tex || pk->vol || pk->owned || pk->hashed || pk->used + purge_idle > g_sub_serial) continue;
         [pk->tex setPurgeableState:MTLPurgeableStateVolatile]; pk->vol = 1;
         uint64_t ser; memcpy(&ser, g_by_serial.keys + (size_t)i * g_by_serial.klen, 8); ser_bump_locked(ser);
         k++; bytes += pk->tex.allocatedSize;
@@ -10217,7 +10241,15 @@ static void pkg_evict_sweep(void) {
     static int mode = -1; static uint64_t budget, low, high, crit, idle_age;
     if (mode < 0) {
         const char *e = getenv("TOTK_TEX_EVICT"), *a = getenv("TOTK_TEX_EVICT_IDLE");
+#if TARGET_OS_IPHONE && defined(GAME_TOTK_RT)
+        const int low_ws = ios_low_working_set();
+        budget = env_mb("TOTK_TEX_EVICT_MB", 0);
+        low = env_mb("TOTK_TEX_EVICT_LOW_MB", low_ws ? 280 : 250);
+        high = env_mb("TOTK_TEX_EVICT_HIGH_MB", low_ws ? 400 : 350);
+        crit = env_mb("TOTK_TEX_EVICT_CRIT_MB", low_ws ? 180 : 150);
+#else
         budget = env_mb("TOTK_TEX_EVICT_MB", 0); low = env_mb("TOTK_TEX_EVICT_LOW_MB", 250); high = env_mb("TOTK_TEX_EVICT_HIGH_MB", 350); crit = env_mb("TOTK_TEX_EVICT_CRIT_MB", 150);
+#endif
         /* mode 3 (TOTK_TEX_EVICT_IDLE=<n>): every copy no submission used for n submissions goes, with no budget: only
            the idle ones (idea from Lichii's texture budget, zortos293/Lichii #1435; own code). 2026-11-17 OOT Castle Town,
            the user's route (camera 2 min, walk 2 min): copies 2,461 MB without it; a 1,700 MB budget re-uploaded 99 % of
@@ -10243,10 +10275,11 @@ static void pkg_evict_sweep(void) {
     static uint64_t every;
     if (!every) { every = 4; if (mode == 3) while (every < 256 && every * 2 <= idle_age / 32) every *= 2; }
     if (!mode || (g_sub_serial & (every - 1))) return;
-    uint64_t avail = 0, want = 0;
+    uint64_t avail = 0, want = 0, over = 0, excess = 0;
     if (mode == 1) {
         avail = evict_available();
-        const uint64_t over = res_over_working_set();
+        over = res_over_working_set(&excess);
+        if (over) par_evict_pressure();
         if ((!avail || avail >= low) && !over) return;
         want = avail && avail < low ? high - avail : 0;
         if (over > want) want = over;
@@ -10257,6 +10290,16 @@ static void pkg_evict_sweep(void) {
     size_t n = 0, cap = 0; evict_cand *c = NULL; uint64_t total = 0, total_n = 0;
     NSUInteger fmt_pf[16]; uint64_t fmt_b[16], fmt_n[16]; int nfmt = 0;   // copies by Metal pixel format (log)
     uint64_t idle = mode == 3 ? idle_age : mode == 1 && avail < crit ? EVICT_IDLE_CRIT : EVICT_IDLE;
+#if TARGET_OS_IPHONE && defined(GAME_TOTK_RT)
+    if (mode == 1 && ios_low_working_set()) {
+        if (over) {
+            const uint64_t res_idle = excess >= (128ull << 20) ? EVICT_IDLE_CRIT : 30u;
+            if (res_idle < idle) idle = res_idle;
+        } else if (idle > 60u) {
+            idle = 60u;
+        }
+    }
+#endif
     /* Two measured alternatives to the plain count, both off by default (2026-11-24, Ocarina of Time on the Mac, flat, the
        town at the save, standing still, about 2,700 submissions a second, figures at frame ~28,000):
          count 6,000 (2.2 s)                     copies 681-721 MB, 15,737-16,346 dropped, 10,893-11,367 uploaded again
@@ -13166,10 +13209,9 @@ static int warm_threads(void) {
     static int n; static dispatch_once_t once;
     dispatch_once(&once, ^{
         const char *e = getenv("TOTK_WARM_THREADS");
-#if TARGET_OS_IPHONE && defined(GAME_OOT)
-        /* Ocarina of Time on iOS warms about 20,000 listed pipelines before the title (user 2026-11-13: keep the
-           warm-up before the title, make it faster): taking each from the device archive still costs the driver
-           its link, so they go on the cores the game does not use yet, as on the Mac (cores minus 2, at most 4). */
+#if TARGET_OS_IPHONE && (defined(GAME_OOT) || defined(GAME_TOTK_RT))
+        /* Ocarina of Time & Zelda on iOS warm listed pipelines before the title: taking each from the device archive
+           still costs the driver its link, so they go on the cores the game does not use yet (cores minus 2, max 4). */
         int d = (int)NSProcessInfo.processInfo.activeProcessorCount - 2; if (d > 4) d = 4; if (d < 1) d = 1;
 #elif TARGET_OS_IPHONE
         int d = 1;
