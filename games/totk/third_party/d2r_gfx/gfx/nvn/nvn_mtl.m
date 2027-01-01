@@ -9348,13 +9348,29 @@ static NvShader *compute_archive_shader(id<MTLLibrary> lib,NSDictionary *j,NSStr
     o->fn.label=key;o->stage=5;strlcpy(o->key,key.UTF8String,sizeof o->key);
     return o;
 }
+/* Whether a shader's text holds the word. rare: the index of a letter in it that the text seldom has; memchr finds that
+   letter, and only there the word is compared. NSString's search compares by the rules of a language, about 1 ms a word
+   in a 240 KB text; the MSL is ASCII. */
+static int msl_has(const char *s, size_t n, const char *word, size_t rare) {
+    const size_t len = strlen(word); if (!s || n < len) return 0;
+    const char *end = s + n - (len - rare - 1);
+    for (const char *p = s + rare; p < end && (p = memchr(p, word[rare], (size_t)(end - p))); p++)
+        if (!memcmp(p - rare, word, len)) return 1;
+    return 0;
+}
+/* A translation that Metal cannot compile: 64-bit floats, or an operation the translator has no MSL for. */
+static int msl_unusable(NSData *text) {
+    return msl_has(text.bytes, text.length, "double ", 3) || msl_has(text.bytes, text.length, "unsupported_GLSLstd450", 12);
+}
 static _Atomic uint64_t g_shader_scan_ns;   // shader_load_mode's scans of the MSL text, since the last take (@scan_ms)
 uint64_t mtl_shader_scan_ns_take(void) { return atomic_exchange(&g_shader_scan_ns, 0); }
-static NvShader *shader_load_mode(NSString *pc, int stage, int archive_compute) {
+static NvShader *shader_load_mode(NSString *pc, int stage, int archive_compute, NSData *text) {   // text: the MSL's bytes, when the caller has read them
     NSError *e = nil;
     // TOTK: runtime translations are MSL source compiled here (macOS allows runtime compilation); the OS caches compiled code.
     NSString *rt_src = totk_rt_file([pc stringByAppendingString:@".metal"]);
     int rt = totk_rt_exists(rt_src);
+    NSData *raw = !rt ? nil : text ?: totk_rt_read(rt_src);
+    NSString *full = raw ? [[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding] : nil;
     NSString *lp = [NSString stringWithFormat:@"%@/%@.metallib", g_msl_dir, pc];
     id<MTLLibrary> lib = nil;
     if (rt) {
@@ -9369,12 +9385,11 @@ static NvShader *shader_load_mode(NSString *pc, int stage, int archive_compute) 
         NSString *rt_lib = totk_rt_file([pc stringByAppendingString:@".metallib"]);
         if (totk_rt_exists(rt_lib)) { lib = lib_from_file(rt_lib, &e); if (!lib) MLOG("【红】预编译着色器库加载失败 %s：%s（改为现编）", pc.UTF8String, e.localizedDescription.UTF8String); else atomic_fetch_add(&g_rt_prebuilt, 1); }
         }
-        if (!lib) { NSData *raw = totk_rt_read(rt_src);
+        if (!lib) {
 #if !TARGET_OS_IPHONE
                     if (raw && (lib = shader_lib_prebuilt(raw))) atomic_fetch_add(&g_rt_prebuilt, 1);
 #endif
-                    NSString *src = raw && !lib ? [[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding] : nil;
-                    if (src) { lib = totk_msl_library(src, &e); atomic_fetch_add(&g_rt_compiled, 1); } }
+                    if (full && !lib) { lib = totk_msl_library(full, &e); atomic_fetch_add(&g_rt_compiled, 1); } }
     } else lib = lib_from_file(lp, &e);
     if (rt) { uint64_t pre = atomic_load(&g_rt_prebuilt), com = atomic_load(&g_rt_compiled);
               if ((pre + com) % 200 == 1) MLOG("着色器库：预编译加载 %llu 个，现编 %llu 个", (unsigned long long)pre, (unsigned long long)com); }
@@ -9411,12 +9426,12 @@ static NvShader *shader_load_mode(NSString *pc, int stage, int archive_compute) 
                 o->geo_words = (int)reads.count; } }
         NSString *ce = j[@"entry_geometry_capture"];
         if ([ce isKindOfClass:NSString.class] && !(o->geo_fn = lib_fn(lib, ce))) { MLOG("【红】顶点着色器 %s 没有抓取入口 %s", pc.UTF8String, ce.UTF8String); return nil; } }
-    NSString *full = rt ? totk_rt_text(rt_src) : nil;
     if (stage == 1 && o->rf.has_c1 && ssao_on()) full = ssao_patch(o, full, j[@"entry"]);   // TOTK_SSAO (totk_ssao.h): the scans below then see the patched source
 #if defined(GAME_NS2) && !TARGET_OS_IPHONE
     if (stage == 1) full = quad_discard_load(o, full, j[@"entry"]);   // msl_quad_discard.h
 #endif
-    o->writes_depth = full && [full rangeOfString:@"[[depth("].location != NSNotFound;
+    const char *full_bytes = full.UTF8String;
+    o->writes_depth = full_bytes && msl_has(full_bytes, strlen(full_bytes), "[[depth(", 6);
     if (full) {   // TOTK: scan before iOS drops the source (NPC-culling fix needs it there too); rw from the MSL's stores; uniform read extents
         /* each scan timed (2026-11-18, OOT second save: a shader load took 80 ms on the replay thread): the per-frame
            record's @scan_ms, and a log line for a load whose scans take 5 ms or more, by scan */
@@ -9485,7 +9500,7 @@ static NvShader *shader_load_mode(NSString *pc, int stage, int archive_compute) 
     return o;
 }
 
-static NvShader *shader_load(NSString *pc,int stage) { return shader_load_mode(pc,stage,0); }
+static NvShader *shader_load(NSString *pc,int stage) { return shader_load_mode(pc,stage,0,nil); }
 #define NVN_RT_RANGE_RO_IMPL 1
 // 私有续用只接受明确RO的B反射，sbuf缺rw不把默认0当证明；不改变既有反射/翻译链。
 // Private continuation accepts only B reflection that is explicitly RO; a missing rw on sbuf does not let the default 0 count as proof; does not change the existing reflection / translation chain.
@@ -9568,8 +9583,8 @@ static void plib_kick(NSString *pc, int stage) {   // submission thread
     dispatch_async(q, ^{ @autoreleasepool {
         dispatch_semaphore_wait(slots, DISPATCH_TIME_FOREVER);
         // the check variant_lookup makes before the draw takes a variant: a source that cannot compile is translated again there
-        NSString *msl = totk_rt_text(totk_rt_file([pc stringByAppendingString:@".metal"]));
-        NvShader *sh = msl && ![msl containsString:@"double "] && ![msl containsString:@"unsupported_GLSLstd450"] ? shader_load(pc, stage) : nil;
+        NSData *msl = totk_rt_read(totk_rt_file([pc stringByAppendingString:@".metal"]));
+        NvShader *sh = msl && !msl_unusable(msl) ? shader_load_mode(pc, stage, 0, msl) : nil;
         dispatch_semaphore_signal(slots);
         pthread_mutex_lock(&g_plib_mu);
         if (sh) g_plib[pc] = sh; else [g_plib removeObjectForKey:pc];
@@ -12949,15 +12964,15 @@ static NvShader *warm_shader_load(NSString *key, int stage) {
        instead of a red "cannot open" per pipeline that names it (2026-10-16 night: 42 such lines in one session). */
     static NSMutableSet<NSString *> *missing; static dispatch_once_t once; dispatch_once(&once, ^{ missing = [NSMutableSet set]; });
     @synchronized (missing) { if ([missing containsObject:key]) return nil; }
-    NSString *msl = totk_rt_text(totk_rt_file([key stringByAppendingString:@".metal"]));
+    NSData *msl = totk_rt_read(totk_rt_file([key stringByAppendingString:@".metal"]));
     if (!msl && !totk_rt_exists(totk_rt_file([key stringByAppendingString:@".metallib"])) &&
         ![NSFileManager.defaultManager fileExistsAtPath:[NSString stringWithFormat:@"%@/%@.metallib", g_msl_dir, key]]) {
         @synchronized (missing) { if (![missing containsObject:key]) { [missing addObject:key]; g_warm_missing++; } }
         return nil;
     }
-    if (msl && ([msl containsString:@"double "] || [msl containsString:@"unsupported_GLSLstd450"])) return nil;
+    if (msl && msl_unusable(msl)) return nil;
     uint64_t started = bp_now();
-    NvShader *sh = shader_load_mode(key, stage, g_compute_archive_tool && stage==5);
+    NvShader *sh = shader_load_mode(key, stage, g_compute_archive_tool && stage==5, msl);
     atomic_fetch_add(&g_warm_library_ns, bp_now() - started);
     atomic_fetch_add(&g_warm_library_count, 1);
     return sh;
