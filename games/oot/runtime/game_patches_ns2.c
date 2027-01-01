@@ -21,6 +21,7 @@
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
 #include "oot_stub_area.h"   /* where this runtime's own code goes (not the text padding: code mods use it) */
 #include "oot_timestep.h"
+#include "oot_whole_steps.h"
 #include "oot_gohma.h"      /* Gohma's fight held at 60 fps (#2434) */
 #else
 /* Other NS2 titles retain their native time-step policy. */
@@ -770,6 +771,7 @@ void runtime_game_patches(Module *m) {
     patch_pokopia_display(m);
 #elif defined(GAME_OOT) && !TARGET_OS_IPHONE
     patch_oot_timestep(m);
+    patch_oot_whole_steps(m);
     patch_oot_physics_steps(m);
     oot_gohma_install(m);
     patch_oot_fixed_res(m);
