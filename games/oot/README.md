@@ -54,9 +54,7 @@ A full build translates every shader of the game, compiles all of them into Meta
 
 ## Known issues
 
-- A 4K canvas is not offered: at 4K with the 3D at full size the game crashes when it rebuilds its canvas.
 - The 90 fps frame lock once stopped showing new pictures for 11.6 s while the game kept running; under investigation.
-- A bright ring around the planting spots.
 
 ## Development
 
