@@ -312,6 +312,32 @@
     }
    ]
   },
+  "games/totk2/prebuilt/ios-arm64/libtotk_xlate.a": {
+   "code_sha256": "5b6fde0eaf5ec91e8a1af7865f6181268cb95c4e7be0a420d704962560953e2d",
+   "history": [
+    {
+     "code_sha256": "5b6fde0eaf5ec91e8a1af7865f6181268cb95c4e7be0a420d704962560953e2d",
+     "date": "2027-01-01",
+     "commit": "(this commit)",
+     "why": "NS2 版王国之泪（tk2）的 iPhone / iPad 设备端着色器翻译静态库（build_app.py NS2 own_device_translator，game_device_translator），用 games/totk/tools/totk_xlate 源码、按本文件夹 libtotk_xlate.patches（与 games/totk2/prebuilt/macos-arm64/totk_xlate.patches 完全一致，0001..0019, 0024, 0025）经 publish_ios_lib.sh（.NET SDK 10.0.405，NativeAOT ios-arm64 10.0.16）编译。共享的 games/totk/prebuilt/ios-arm64/libtotk_xlate.a 建于 2026-11-09 且按配方不含 0017（部分写目标后的深度寄存器）、0018（Ampere 64 位浮点 F2F.F64/DADD/DMUL/DFMA）、0019（受控全局写日志）、0024（共享内存矩阵读取屏障，#2573）、0025（HMMA 矩阵分片寄存器驻留，#2573 / #2622）、Service.cs word_offsets 与 TensorMsl.cs simdgroup_matrix HMMA / InRegisters。",
+     "necessary": "必要：在 M5 iPad Pro（iPad17,2）实机运行 tk2 时，共享的 games/totk/prebuilt/ios-arm64/libtotk_xlate.a 导致 ① 计算着色器 f841011d 缺少 word_offsets 在第 221 帧触发 c0+0x0 反射拒绝崩溃；② 序章 3D 场景 3 个火焰/火把顶点着色器（f6476f1c、cadfabe7、5403aa4f）因缺少 0018 报 Ampere instruction 310 is not implemented，每 300 帧跳过 414–676 次绘制；③ 地表 28 个片元着色器缺少 0017 深度寄存器修复；④ 过场放大网络着色器缺少 0024/0025 屏障与寄存器驻留优化。新增 games/totk2 独立设备端静态库而不修改 games/totk/prebuilt/ios-arm64，可让 Switch 1 及其他共享翻译器的 iOS 游戏保持逐字节不变、无需重翻缓存。",
+     "evidence": "按 0001..0019, 0024, 0025 配方（与 games/totk2/prebuilt/macos-arm64/totk_xlate.patches 一致）使用 .NET SDK 10.0.405 与 NativeAOT ios-arm64 10.0.16 编译并通过 shasum / lipo / nm 校验（导出 _totk_xlate_init 与 _totk_xlate_request）；M5 iPad Pro（iPad17,2）独立空白缓存实机验证确认 f841011d 原生输出 word_offsets=[4]、0018 火焰顶点着色器 0 错误且 1080p / 2K 保持 shader-missing=0；0024/0025 同步上游 #2573 / #2622 过场放大网络修复；tests/test_device_translator.py、tests/test_translator_recipes.py、tests/test_xlate_hmma_matrix.py、tests/test_translator_changes.py。"
+    }
+   ]
+  },
+  "games/totk2/prebuilt/ios-arm64/libtotk_xlate_bootstrap.o": {
+   "code_sha256": "14bd9d44df29303ecc51d5e27c3a396ba147c82f1ef10a77707292af5d67499a",
+   "history": [
+    {
+     "code_sha256": "14bd9d44df29303ecc51d5e27c3a396ba147c82f1ef10a77707292af5d67499a",
+     "date": "2027-01-01",
+     "commit": "(this commit)",
+     "why": "与 games/totk2/prebuilt/ios-arm64/libtotk_xlate.a 配套的 .NET NativeAOT ios-arm64（10.0.16）运行时启动对象（libbootstrapperdll.o），与 games/totk/prebuilt/ios-arm64/libtotk_xlate_bootstrap.o 逐字节相同。",
+     "necessary": "必要：build_device_translator 按目标目录校验并复制 libtotk_xlate.a 与 libtotk_xlate_bootstrap.o 两件产物供 build_ipa.py 显式链接，确保设备端首调前完成 .NET NativeAOT 运行时初始化。",
+     "evidence": "publish_ios_lib.sh 输出及 shasum -a 256 核对（14bd9d44df29303ecc51d5e27c3a396ba147c82f1ef10a77707292af5d67499a，与 games/totk/prebuilt/ios-arm64/libtotk_xlate_bootstrap.o 一致）；M5 iPad Pro 实机翻译 2,373+ 个着色器文件通过；tests/test_device_translator.py、tests/test_translator_changes.py。"
+    }
+   ]
+  },
   "games/totk2/prebuilt/macos-arm64/totk_xlate": {
    "code_sha256": "d963acdfc5741aa105c9f19b58ca0b28fee5cfc477ee74f1ed476339507bf662",
    "history": [

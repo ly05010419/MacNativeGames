@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <TargetConditionals.h>
 
 typedef struct { uint64_t off; uint32_t original, patched; } EditionWord;
 
@@ -30,8 +31,12 @@ static uint32_t edition_adrp(unsigned reg, uint64_t pc, uint64_t target) {
     uint32_t imm = (uint32_t)pages & 0x1fffff;
     return 0x90000000u | ((imm & 3) << 29) | ((imm >> 2) << 5) | reg;
 }
-/* Every original word, all inside main's text, before any is written. */
+/* Every original word, all inside main's text, before any is written. On iOS the patched words are already baked
+   into the signed executable at build time (export-ios) and verified by edition_write below. */
 static void edition_check(const Module *m, const EditionWord *w, unsigned n, const char *failure) {
+#if TARGET_OS_IPHONE
+    (void)m; (void)w; (void)n; (void)failure;
+#else
     for (unsigned i = 0; i < n; i++) {
         uint32_t word;
         if (w[i].off + 4 > m->text_end) runtime_fail(failure);
@@ -42,9 +47,23 @@ static void edition_check(const Module *m, const EditionWord *w, unsigned n, con
             runtime_fail(failure);
         }
     }
+#endif
 }
 static void edition_write(Module *m, const EditionWord *w, unsigned n) {
+#if TARGET_OS_IPHONE
+    for (unsigned i = 0; i < n; i++) {
+        uint32_t word;
+        if (w[i].off + 4 > m->text_end) runtime_fail(EDITION_NAME ": patched word outside text");
+        memcpy(&word, m->base + w[i].off, 4);
+        if (word != w[i].patched) {
+            fprintf(stderr, "[totk] " EDITION_NAME ": main+%#llx is %08x where iOS export expects %08x\n",
+                    (unsigned long long)w[i].off, word, w[i].patched);
+            runtime_fail(EDITION_NAME ": patched code not exported at build time");
+        }
+    }
+#else
     for (unsigned i = 0; i < n; i++) memcpy(m->base + w[i].off, &w[i].patched, 4);
+#endif
 }
 /* The veneer block: the patch-area tail, from main's file end up to the data page. */
 static uint64_t edition_veneer_block(const Module *m, uint64_t bytes) {
@@ -53,8 +72,12 @@ static uint64_t edition_veneer_block(const Module *m, uint64_t bytes) {
     return at;
 }
 static void edition_place(Module *m, uint64_t at, const uint32_t *code, size_t bytes, const char *failure) {
+#if TARGET_OS_IPHONE
+    if (memcmp(m->base + at, code, bytes)) runtime_fail(failure);
+#else
     for (size_t i = 0; i < bytes; i++) if (m->base[at + i]) runtime_fail(failure);
     memcpy(m->base + at, code, bytes);
+#endif
 }
 
 static _Atomic uint64_t *frame_step_data;
