@@ -9,7 +9,7 @@
 #include <unistd.h>
 #include "runtime.h"
 #include "totk_ui_lang.h"
-static CAMetalLayer *metalLayer;
+static CAMetalLayer *metalLayer,*syncedLayer;
 static UIView *bootOverlay;
 static UILabel *bootStage,*bootDetail;
 static UIProgressView *bootProgress;
@@ -143,7 +143,8 @@ void runtime_ios_sync_drawable(UIView *host){
  /* the 16:9 picture should get about want rows: a screen narrower than 16:9 (an iPad, about 4:3; 2026-10-17) holds it by
     width, so there the drawable is want*16/9 columns wide (1281x890 on a 2360x1640 iPad); an iPhone keeps want rows */
  if(want>0){double h=vw/vh<16.0/9.0?round(want*16.0/9.0*vh/vw):(double)want;if(h<vh){vw=round(vw*h/vh);vh=h;}}
- if(CGSizeEqualToSize(metalLayer.drawableSize,CGSizeMake(vw,vh)))return;
+ if(syncedLayer==metalLayer&&CGSizeEqualToSize(metalLayer.drawableSize,CGSizeMake(vw,vh)))return;
+ syncedLayer=metalLayer;
  metalLayer.drawableSize=CGSizeMake(vw,vh);
  fprintf(stderr,"[totk] view drawable %.0fx%.0f (screen scale %.1f, TOTK_IOS_DRAWABLE_H=%ld)\n",vw,vh,s,want);runtime_aspect_view(vw,vh);   /* full screen: the camera takes the drawable's shape (aspect_patch.h) */
  runtime_ios_sync_safe_area(host);
@@ -161,7 +162,7 @@ void runtime_ios_sync_safe_area(UIView *host){
 /* Called on the main thread by the app before the game thread starts. */
 void runtime_ios_attach_layer(CAMetalLayer *layer,UIView *host){
  bootStartNS=runtime_now_ns();
- metalLayer=layer;metalLayer.device=MTLCreateSystemDefaultDevice();metalLayer.pixelFormat=MTLPixelFormatBGRA8Unorm;metalLayer.framebufferOnly=NO;
+ metalLayer=layer;syncedLayer=nil;metalLayer.device=MTLCreateSystemDefaultDevice();metalLayer.pixelFormat=MTLPixelFormatBGRA8Unorm;metalLayer.framebufferOnly=NO;
  runtime_ios_sync_drawable(host);
  bootOverlay=[[UIView alloc] initWithFrame:host.bounds];bootOverlay.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
  bootOverlay.backgroundColor=[UIColor colorWithRed:0.035 green:0.075 blue:0.09 alpha:1];

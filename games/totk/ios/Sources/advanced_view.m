@@ -4,6 +4,9 @@
 #include "port_features.h"
 #include "totk_ui_lang.h"
 #include "fps_overlay.h"   /* the overlay modes (shared), as the Mac panel's "性能信息" row */
+#ifdef GAME_OOT
+#include "settings_map.h"
+#endif
 
 static NSString *T(NSString *z, NSString *e) { return totk_ui_zh() ? z : e; }
 #ifndef GAME_OOT
@@ -29,6 +32,24 @@ static void scroll_to(UIView *v) {
 }
 #ifndef GAME_OOT
 static const unsigned SCENE_COUNT = sizeof SCENE_WIDTHS / sizeof *SCENE_WIDTHS;
+#else
+static const char *const OOT_RENDERS[] = {"480", "720", "1080", "1440"};
+static const unsigned OOT_RENDER_COUNT = sizeof OOT_RENDERS / sizeof *OOT_RENDERS;
+static unsigned oot_render_width(unsigned h) {
+    return h == 480 ? 854 : h == 720 ? 1280 : h == 1080 ? 1920 : 2560;
+}
+static NSString *oot_render_title(NSString *v) {
+    if ([v isEqualToString:@"720"]) return @"720p (1280×720)";
+    if ([v isEqualToString:@"1080"]) return @"1080p (1920×1080)";
+    if ([v isEqualToString:@"1440"]) return @"1440p (2560×1440)";
+    return @"480p (854×480)";
+}
+static NSString *oot_upscale_title(NSString *v) {
+    if ([v isEqualToString:@"720"]) return @"720p (1280×720)";
+    if ([v isEqualToString:@"1080"]) return @"1080p (1920×1080)";
+    if ([v isEqualToString:@"1440"]) return @"1440p (2560×1440)";
+    return T(@"关（原生）", @"Off (native)");
+}
 #endif
 
 @implementation TOTKAdvancedView {
@@ -40,6 +61,11 @@ static const unsigned SCENE_COUNT = sizeof SCENE_WIDTHS / sizeof *SCENE_WIDTHS;
     UISegmentedControl *_mode, *_fps, *_aspect;
     UIButton *_scene, *_metalfx;
     UISwitch *_taa;
+#else
+    UISegmentedControl *_ootMode, *_ootAspect;
+    UIButton *_ootRender, *_ootUpscale;
+    NSString *_ootRenderVal, *_ootUpscaleVal;
+    BOOL _ootDocked, _ootAspect169;
 #endif
     UIButton *_hud, *_play;
     NSMutableDictionary<NSValue *, UILabel *> *_effects;   // control -> the line under it
@@ -54,6 +80,30 @@ static const unsigned SCENE_COUNT = sizeof SCENE_WIDTHS / sizeof *SCENE_WIDTHS;
     _onBack = [onBack copy]; _onStart = [onStart copy];
 #ifndef GAME_OOT
     _pic = totk_current_picture(NULL, &_mfx);
+#else
+    {
+        NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+        NSString *savedPick = [d stringForKey:@"OOT_RESOLUTION"];
+        NSString *syncedPick = [d stringForKey:@"OOT_RESOLUTION_SYNCED"];
+        NSString *savedRender = [d stringForKey:@"OOT_RENDER_RES"];
+        NSString *savedUpscale = [d stringForKey:@"OOT_UPSCALE_TO"];
+        BOOL paneChanged = savedPick.length && syncedPick.length && ![savedPick isEqualToString:syncedPick];
+        const char *r = NULL, *u = NULL;
+        if (!paneChanged && (savedRender.length || savedUpscale.length)) {
+            r = savedRender.UTF8String;
+            u = savedUpscale.UTF8String;
+        } else {
+            NSString *pick = savedPick ?: @"0";
+            if (!oot_ios_legacy_resolution_to_decoupled(pick.UTF8String, &r, &u))
+                oot_ios_legacy_resolution_to_decoupled("0", &r, &u);
+        }
+        oot_ios_picture_env env;
+        oot_ios_picture_env_build(r, u, 0, 0, &env);
+        _ootRenderVal = [NSString stringWithFormat:@"%u", env.render_h];
+        _ootUpscaleVal = @(oot_ios_upscale_clamp(_ootRenderVal.UTF8String, u));
+        _ootDocked = [[d stringForKey:@"OOT_OPERATION_MODE"] isEqualToString:@"docked"];
+        _ootAspect169 = [d boolForKey:@"OOT_ASPECT_169"];
+    }
 #endif
     _held = YES;   // the press that opened this screen is still down: wait for every button to be let go first
     _effects = [NSMutableDictionary dictionary];
@@ -99,6 +149,15 @@ static const unsigned SCENE_COUNT = sizeof SCENE_WIDTHS / sizeof *SCENE_WIDTHS;
     _aspect = [self segments:@[T(@"填满", @"Fill"), @"16:9"] action:@selector(aspectChanged)];
     [self add:T(@"画面比例", @"Aspect ratio") control:_aspect rows:rows controls:controls];
 #endif
+#else
+    _ootMode = [self segments:@[T(@"掌机", @"Handheld"), T(@"底座", @"Docked")] action:@selector(ootModeChanged)];
+    _ootRender = [self menuButton];
+    _ootUpscale = [self menuButton];
+    _ootAspect = [self segments:@[T(@"填满", @"Fill"), @"16:9"] action:@selector(ootAspectChanged)];
+    [self add:T(@"模式", @"Mode") control:_ootMode rows:rows controls:controls];
+    [self add:T(@"渲染分辨率", @"Render resolution") control:_ootRender rows:rows controls:controls];
+    [self add:T(@"放大到 (MetalFX)", @"Upscale to (MetalFX)") control:_ootUpscale rows:rows controls:controls];
+    [self add:T(@"画面比例", @"Aspect ratio") control:_ootAspect rows:rows controls:controls];
 #endif
 
     /* The overlay (user 2026-11-20: "进阶 可以选 fps格式 比如 关闭"): the Mac panel's five choices, saved where the Settings
@@ -203,6 +262,49 @@ static NSString *metalfx_title(pp_metalfx m) {
     }
     _metalfx.menu = [UIMenu menuWithChildren:mfx];
     [self title:_metalfx text:metalfx_title(_mfx)];
+#else
+    oot_ios_picture_env ootEnv;
+    oot_ios_picture_env_build(_ootRenderVal.UTF8String, _ootUpscaleVal.UTF8String, _ootDocked ? 1 : 0, _ootAspect169 ? 1 : 0, &ootEnv);
+    _ootMode.selectedSegmentIndex = _ootDocked ? 1 : 0;
+    _ootAspect.selectedSegmentIndex = _ootAspect169 ? 1 : 0;
+    NSMutableArray<UIAction *> *renders = [NSMutableArray array];
+    for (unsigned i = 0; i < OOT_RENDER_COUNT; i++) {
+        NSString *val = @(OOT_RENDERS[i]);
+        UIAction *a = [UIAction actionWithTitle:oot_render_title(val) image:nil identifier:nil handler:^(UIAction *x) { (void)x; [weak setOotRender:val]; }];
+        a.state = [val isEqualToString:_ootRenderVal] ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [renders addObject:a];
+    }
+    _ootRender.menu = [UIMenu menuWithChildren:renders];
+    [self title:_ootRender text:oot_render_title(_ootRenderVal)];
+    NSArray<NSString *> *stops = [self ootUpscaleStops];
+    NSMutableArray<UIAction *> *ups = [NSMutableArray array];
+    for (NSString *val in stops) {
+        UIAction *a = [UIAction actionWithTitle:oot_upscale_title(val) image:nil identifier:nil handler:^(UIAction *x) { (void)x; [weak setOotUpscale:val]; }];
+        a.state = [val isEqualToString:_ootUpscaleVal] ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [ups addObject:a];
+    }
+    _ootUpscale.menu = [UIMenu menuWithChildren:ups];
+    [self title:_ootUpscale text:oot_upscale_title(_ootUpscaleVal)];
+    [self effect:_ootMode text:_ootDocked
+        ? T(@"底座模式：更高的世界细节、LOD 与阴影质量，GPU 负载更高。", @"Docked mode: higher world detail, LOD and shadow quality; heavier on the GPU.")
+        : T(@"掌机模式：更凉快、更省电，适合长时间游玩。", @"Handheld mode: cooler and easier on the battery for longer sessions.")];
+    unsigned rw = oot_render_width(ootEnv.render_h);
+    [self effect:_ootRender text:[NSString stringWithFormat:
+        T(@"3D 渲染尺寸：%u×%u。越低越流畅省电；1440p 仍位于 305 MiB 渲染池内。",
+          @"3D render size: %u×%u. Lower runs faster and cooler; 1440p stays inside the 305 MiB render pool."),
+        rw, ootEnv.render_h]];
+    [self effect:_ootUpscale text:ootEnv.render_h == ootEnv.canvas_h
+        ? [NSString stringWithFormat:
+            T(@"原生 %u×%u 输出，无需放大；UI 直接按画布分辨率绘制。",
+              @"Native %u×%u output with no upscale; UI renders directly at canvas resolution."),
+            ootEnv.canvas_w, ootEnv.canvas_h]
+        : [NSString stringWithFormat:
+            T(@"MetalFX 将 3D 画面从 %u×%u 放大到 %u×%u 画布（UI 原生绘制）；1440p 位于 305 MiB 渲染池内。",
+              @"MetalFX upscales 3D from %u×%u to a %u×%u canvas (UI draws natively); 1440p stays inside the 305 MiB pool."),
+            rw, ootEnv.render_h, ootEnv.canvas_w, ootEnv.canvas_h]];
+    [self effect:_ootAspect text:_ootAspect169
+        ? T(@"16:9，上下或左右加黑边。", @"16:9 with bars.")
+        : T(@"填满屏幕，不拉伸：镜头按 iPad / iPhone 屏幕比例取景。", @"Fills the screen without stretching: the camera matches the iPad / iPhone screen aspect.")];
 #endif
     int hud = fps_overlay_hud_mode();
     NSMutableArray<UIAction *> *huds = [NSMutableArray array];
@@ -272,6 +374,34 @@ static NSString *metalfx_title(pp_metalfx m) {
     totk_choose_metalfx(m);   // its own setting: the profile stays
     [self show];
 }
+#else
+- (NSArray<NSString *> *)ootUpscaleStops {
+    if ([_ootRenderVal isEqualToString:@"480"]) return @[@"720", @"1080", @"1440"];
+    if ([_ootRenderVal isEqualToString:@"720"]) return @[@"off", @"1080", @"1440"];
+    if ([_ootRenderVal isEqualToString:@"1080"]) return @[@"off", @"1440"];
+    return @[@"off"];
+}
+- (void)saveOotSettings {
+    _ootUpscaleVal = @(oot_ios_upscale_clamp(_ootRenderVal.UTF8String, _ootUpscaleVal.UTF8String));
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    [d setObject:_ootDocked ? @"docked" : @"handheld" forKey:@"OOT_OPERATION_MODE"];
+    [d setObject:_ootRenderVal forKey:@"OOT_RENDER_RES"];
+    [d setObject:_ootUpscaleVal forKey:@"OOT_UPSCALE_TO"];
+    [d setBool:_ootAspect169 forKey:@"OOT_ASPECT_169"];
+    const char *legacy = oot_ios_decoupled_to_legacy_resolution(_ootRenderVal.UTF8String, _ootUpscaleVal.UTF8String);
+    if (legacy) {
+        NSString *pick = @(legacy);
+        [d setObject:pick forKey:@"OOT_RESOLUTION"];
+        [d setObject:pick forKey:@"OOT_RESOLUTION_SYNCED"];
+    } else {
+        [d setObject:([d stringForKey:@"OOT_RESOLUTION"] ?: @"0") forKey:@"OOT_RESOLUTION_SYNCED"];
+    }
+    [self show];
+}
+- (void)ootModeChanged { _ootDocked = _ootMode.selectedSegmentIndex == 1; [self saveOotSettings]; }
+- (void)ootAspectChanged { _ootAspect169 = _ootAspect.selectedSegmentIndex == 1; [self saveOotSettings]; }
+- (void)setOotRender:(NSString *)val { _ootRenderVal = val; [self saveOotSettings]; }
+- (void)setOotUpscale:(NSString *)val { _ootUpscaleVal = val; [self saveOotSettings]; }
 #endif
 
 - (void)finish { [_poll invalidate]; _poll = nil; }
@@ -308,6 +438,17 @@ static NSString *metalfx_title(pp_metalfx m) {
     } else if ([at isKindOfClass:UISwitch.class]) {
         UISwitch *s = (UISwitch *)at; s.on = d > 0;
         if (s == _taa) [self taaChanged];
+#else
+    } else if (at == _ootRender) {
+        int i = 0; while (i < (int)OOT_RENDER_COUNT && ![_ootRenderVal isEqualToString:@(OOT_RENDERS[i])]) i++;
+        int n = (i % (int)OOT_RENDER_COUNT) + d; n = n < 0 ? 0 : n >= (int)OOT_RENDER_COUNT ? (int)OOT_RENDER_COUNT - 1 : n;
+        [self setOotRender:@(OOT_RENDERS[n])];
+    } else if (at == _ootUpscale) {
+        NSArray<NSString *> *stops = [self ootUpscaleStops];
+        NSInteger idx = [stops indexOfObject:_ootUpscaleVal];
+        if (idx == NSNotFound) idx = 0;
+        NSInteger n = MAX(0, MIN((NSInteger)stops.count - 1, idx + d));
+        [self setOotUpscale:stops[n]];
 #endif
     } else if ([at isKindOfClass:UISegmentedControl.class]) {
         UISegmentedControl *s = (UISegmentedControl *)at;
@@ -332,6 +473,20 @@ static NSString *metalfx_title(pp_metalfx m) {
     else if (down) _row = MIN(last, _row + 1);
     else if ((left || right) && _row < last) [self step:_controls[_row] by:right ? 1 : -1];
     else if (confirm && _row == last) { [self play]; return; }
+#ifdef GAME_OOT
+    else if (confirm && _controls[_row] == _ootRender) {
+        int i = 0; while (i < (int)OOT_RENDER_COUNT && ![_ootRenderVal isEqualToString:@(OOT_RENDERS[i])]) i++;
+        [self setOotRender:@(OOT_RENDERS[(i + 1) % (int)OOT_RENDER_COUNT])];
+    } else if (confirm && _controls[_row] == _ootUpscale) {
+        NSArray<NSString *> *stops = [self ootUpscaleStops];
+        NSInteger idx = [stops indexOfObject:_ootUpscaleVal];
+        [self setOotUpscale:stops[(idx == NSNotFound ? 0 : idx + 1) % stops.count]];
+    } else if (confirm && _controls[_row] == _hud) {
+        int cur = fps_overlay_hud_mode(), n = (int)(sizeof HUD_MODES / sizeof *HUD_MODES), i = 0;
+        while (i < n && HUD_MODES[i] != cur) i++;
+        [self setHud:HUD_MODES[(i + 1) % n]];
+    }
+#endif
     else if (confirm) _row = last;
     [self focus];
 }

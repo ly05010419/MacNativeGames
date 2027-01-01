@@ -60,19 +60,29 @@ def bananza_pane(root):
     return root
 
 def oot_pane(root):
-    """Ocarina of Time (user 2026-11-09): the Mac's resolution entries 0-3 (runtime/settings_panel.h), the lowest by default,
-    in place of the Full HD switch; the start screen shows the same row (start_screen.m). main.m maps the pick to the game's
-    handheld canvas and a fixed 3D scale (settings_map.c oot_picture_build)."""
+    """Ocarina of Time (user 2026-11-09; PR-2A adds mode and aspect): the Mac's resolution entries 0-3
+    (runtime/settings_panel.h), the lowest by default, plus handheld/docked mode and aspect ratio in place of the Full HD
+    switch. main.m maps them via settings_map.c oot_ios_picture_env_build."""
     root=pane_for(root,'ns2')
     specs=root['PreferenceSpecifiers']
     at=next(i for i,s in enumerate(specs) if s.get('Key')=='TOTK_DOCKED')
-    specs[at-1]['FooterText']=('和 Mac 相同的分辨率檔位（不含 2K），預設最低的 720p（480p 放大）。保留原始貼圖和完整 mip。重新啟動遊戲後生效 · '
-        'The Mac\'s resolution entries (without 2K); the lowest, 720p from 480p, by default. '
+    specs[at-1]['FooterText']=('掌机或底座模式、快速分辨率档位（默认 720p，由 480p 放大）与画面比例；'
+        '开始画面的“进阶”还提供 1440p 与独立渲染/MetalFX 放大组合。保留原始贴图和完整 mip。重新启动游戏后生效 · '
+        'Handheld or docked mode, quick resolution presets (720p from 480p by default) and aspect ratio; '
+        'Advanced on the start screen also offers 1440p and custom render/MetalFX combinations. '
         'Original textures and full mip chains are preserved. Relaunch to apply.')
-    specs[at]={'Type':'PSMultiValueSpecifier','Key':'OOT_RESOLUTION','Title':'分辨率 · Resolution',
-        'Titles':['720p（480p 放大，默认）· 720p (from 480p, default)','720p（原生）· 720p (native)',
-                  '1080p（720p 放大）· 1080p (from 720p)','1080p（原生）· 1080p (native)'],
-        'Values':['0','1','2','3'],'DefaultValue':'0'}
+    specs[at:at+1]=[
+        {'Type':'PSMultiValueSpecifier','Key':'OOT_OPERATION_MODE','Title':'模式 · Mode',
+         'Titles':['掌机 · Handheld','底座 · Docked'],
+         'Values':['handheld','docked'],'DefaultValue':'handheld'},
+        {'Type':'PSMultiValueSpecifier','Key':'OOT_RESOLUTION','Title':'分辨率 · Resolution',
+         'Titles':['720p（480p 放大，默认）· 720p (from 480p, default)','720p（原生）· 720p (native)',
+                   '1080p（720p 放大）· 1080p (from 720p)','1080p（原生）· 1080p (native)'],
+         'Values':['0','1','2','3'],'DefaultValue':'0'},
+        {'Type':'PSMultiValueSpecifier','Key':'OOT_ASPECT_169','Title':'画面比例 · Aspect ratio',
+         'Titles':['填满屏幕 · Fill the screen','16:9 黑边 · 16:9 letterbox'],
+         'Values':[False,True],'DefaultValue':False},
+    ]
     return root
 
 # The icon at one size, drawn with the system's AppKit through osascript (as MNG Launcher's tools/builder_app/

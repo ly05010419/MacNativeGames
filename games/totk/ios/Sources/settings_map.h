@@ -33,4 +33,30 @@ int totk_frame_button_target(int held30);   /* 30 or the normal rate (60); the r
    the game at start by game_patches_ns2.c oot_ios_fixed_res) and the drawable rows. 0 for anything else. */
 typedef struct { const char *tier, *scale, *drawable; } oot_picture;
 int oot_picture_build(const char *pick, oot_picture *out);
+
+/* Decoupled OOT iOS picture settings: 4 render tiers capped at 1440p (iOS 305 MiB RT pool safety),
+   independent MetalFX canvas output (720p/1080p/1440p via OOT_OUTPUT_SIZE), Handheld/Docked mode, and Fill/16:9 aspect. */
+typedef struct {
+    const char *operation;       /* "handheld" or "docked" */
+    const char *tier;            /* OOT_GFX_SCALE: "2" (720p canvas) or "0" (1080p+ canvas) */
+    const char *output_size;     /* OOT_OUTPUT_SIZE: "1280x720", "1920x1080", or "2560x1440" */
+    const char *scale;           /* OOT_FIXED_RES: e.g. "0.6667", "0.75", "0.5", "0.3334", "1" */
+    const char *drawable;        /* TOTK_IOS_DRAWABLE_H: "720", "1080", or "1440" */
+    const char *aspect;          /* OOT_ASPECT: "fill" or "0" (16:9) */
+    unsigned render_h;           /* effective 3D render height: 480, 720, 1080, 1440 */
+    unsigned canvas_w, canvas_h; /* effective canvas size */
+} oot_ios_picture_env;
+
+/* Clamp upscale_to ("off"|"720"|"1080"|"1440") for render_res ("480"|"720"|"1080"|"1440").
+   480p has no native canvas so "off"/invalid clamps to "720"; targets <= render_res clamp to "off". */
+const char *oot_ios_upscale_clamp(const char *render_res, const char *upscale_to);
+
+/* Build environment mapping from decoupled settings (invalid render_res defaults to "480"). Returns 1 on success, 0 if out is NULL. */
+int oot_ios_picture_env_build(const char *render_res, const char *upscale_to, int docked, int aspect_169, oot_ios_picture_env *out);
+
+/* Map legacy OOT_RESOLUTION ("0".."3") to decoupled (render_res, upscale_to). Returns 1 on valid pick, 0 otherwise. */
+int oot_ios_legacy_resolution_to_decoupled(const char *pick, const char **render_out, const char **upscale_out);
+
+/* Reverse map decoupled (render_res, upscale_to) to legacy OOT_RESOLUTION ("0".."3"), or NULL if custom (e.g. 1440p). */
+const char *oot_ios_decoupled_to_legacy_resolution(const char *render_res, const char *upscale_to);
 #endif
