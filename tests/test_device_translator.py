@@ -38,10 +38,12 @@ class DeviceTranslator(unittest.TestCase):
             self.assertEqual(build_app.game_device_translator(build_app.GAME, g['version']), want, g['version'])
         for version in ('v143', 'botw160', None):
             self.assertEqual(build_app.game_device_translator(build_app.GAME, version), LIB)
-        self.assertEqual({g['version'] for g in build_app.NS2.values() if g.get('own_device_translator')}, {'tk2'})
+        self.assertEqual({g['version'] for g in build_app.NS2.values() if g.get('own_device_translator')}, {'tk2', 'bw2'})
         work = Path('/nowhere/work')
         self.assertEqual(build_app.game_device_translator(work / 'totk', 'tk2'),
                          work / 'totk2/prebuilt/ios-arm64/libtotk_xlate.a')
+        self.assertEqual(build_app.game_device_translator(work / 'totk', 'bw2'),
+                         work / 'botw2/prebuilt/ios-arm64/libtotk_xlate.a')
         self.assertEqual(build_app.game_device_translator(work / 'totk', 'pkp'),
                          work / 'totk/prebuilt/ios-arm64/libtotk_xlate.a')
 

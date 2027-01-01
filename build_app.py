@@ -104,7 +104,8 @@ NS2 = {'0400A3A01EE4C000': dict(version='pkp', folder=POKOPIA, update='655360', 
        # reaches the Shrine of Resurrection, 2026-12-16).
        '04007EF00011E000': dict(version='bw2', folder=REPO / 'games/botw2', update='1114112', expected='expected-v1.9.0.json',
                                 aoc_title='01007EF00011E000',
-                                depth_mode='minus-w', defines=['-DGAME_BOTW2=1', '-DGAME_NS2=1'], own_translator=True),
+                                depth_mode='minus-w', defines=['-DGAME_BOTW2=1', '-DGAME_NS2=1'],
+                                own_translator=True, own_device_translator=True),
        '0400380020056000': dict(version='splr', folder=REPO / 'games/splr', update='65536', expected='expected-v65536.json',
                                 depth_mode='minus-w', defines=['-DGAME_SPLR=1', '-DGAME_NS2=1'], own_translator=True)}
 for _g in NS2.values():

@@ -136,6 +136,7 @@ class WriteLog(unittest.TestCase):
         for folder in OWN:
             self.assertIn(LOG_FIX, recipe(folder + '/prebuilt/macos-arm64'), folder)
         self.assertIn(LOG_FIX, recipe('games/totk2/prebuilt/ios-arm64', 'libtotk_xlate.patches'))
+        self.assertIn(LOG_FIX, recipe('games/botw2/prebuilt/ios-arm64', 'libtotk_xlate.patches'))
         self.assertNotIn(LOG_FIX, recipe('games/totk/prebuilt/macos-arm64'))
         self.assertNotIn(LOG_FIX, recipe('games/totk/prebuilt/ios-arm64', 'libtotk_xlate.patches'))
 
@@ -144,6 +145,7 @@ class WriteLog(unittest.TestCase):
         for folder in OWN:
             self.assertIn(marker, (ROOT / folder / 'prebuilt/macos-arm64/totk_xlate').read_bytes(), folder)
         self.assertIn(marker, (ROOT / 'games/totk2/prebuilt/ios-arm64/libtotk_xlate.a').read_bytes(), 'games/totk2 ios')
+        self.assertIn(marker, (ROOT / 'games/botw2/prebuilt/ios-arm64/libtotk_xlate.a').read_bytes(), 'games/botw2 ios')
         self.assertNotIn(marker, (ROOT / 'games/totk/prebuilt/macos-arm64/totk_xlate').read_bytes(), 'the shared translator stays as it was')
         self.assertNotIn(marker, (ROOT / 'games/totk/prebuilt/ios-arm64/libtotk_xlate.a').read_bytes(), 'the shared iOS translator stays as it was')
 
