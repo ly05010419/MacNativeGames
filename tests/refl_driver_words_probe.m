@@ -37,6 +37,17 @@ static void binst(NSDictionary *drv_reads, int expected, const char *what) {
     if (failed || o.drv_binst != expected) { failures++; printf("FAIL %s: drv_binst %d, expected %d (%s)\n", what, o.drv_binst, expected, err); }
 }
 
+/* Legacy vec4-only reflection JSON (e.g. 2026-11-09 iOS libtotk_xlate.a without word_offsets) verified against MSL. */
+static void expect_msl(NSString *stage, NSDictionary *drv_reads, NSArray *unfillable, NSString *msl, int accepted, int want_binst, const char *what) {
+    NSDictionary *j = @{@"route": @"B", @"bindings": @[], @"stage": stage, @"drv_reads": drv_reads, @"drv_unfillable": unfillable};
+    nvn_refl o; char err[256] = "";
+    int failed = nvn_refl_from_json_msl(j, msl, &o, err, sizeof err);
+    free(o.c1);
+    cases++;
+    if (failed == accepted) { failures++; printf("FAIL %s: %s (%s)\n", what, accepted ? "refused" : "accepted", err); return; }
+    if (accepted && want_binst >= 0 && o.drv_binst != want_binst) { failures++; printf("FAIL %s: drv_binst %d, expected %d\n", what, o.drv_binst, want_binst); }
+}
+
 int main(void) {
     @autoreleasepool {
         expect(@"cs", nil, 1, NULL, "a shader with no unfilled words");
@@ -64,6 +75,52 @@ int main(void) {
         binst(@{@"0": @{@"vec4_offsets": @[@1600], @"word_offsets": @[@1600], @"dynamic": @NO}}, 0, "c0 word 0x640 only");
         binst(@{@"0": @{@"vec4_offsets": @[], @"word_offsets": @[], @"dynamic": @YES}}, 1, "a computed c0 index may land on the base instance");
         binst(@{@"2": @{@"vec4_offsets": @[@1600], @"word_offsets": @[@1604], @"dynamic": @NO}}, 0, "c2+0x644 is a sampler handle");
+        {
+            NSDictionary *legacy_vs = @{@"0": @{@"vec4_offsets": @[@1600], @"dynamic": @NO}};
+            expect_msl(@"vs", legacy_vs, @[@"c0+0x640"],
+                       @"struct S { constant _16* vp_c0 [[id(0)]]; }; int x = as_type<int>((*spvDescriptorSet0.vp_c0)._m0[100].y);",
+                       1, 1, "legacy vec4-only vs c0[100].y (c0+0x644) accepted and sets drv_binst");
+            expect_msl(@"vs", legacy_vs, @[@"c0+0x640"],
+                       @"int x = as_type<int>((*spvDescriptorSet0.vp_c0)._m0[100].x);",
+                       0, -1, "legacy vec4-only vs c0[100].x (c0+0x640) still refused");
+            expect_msl(@"vs", legacy_vs, @[@"c0+0x640"],
+                       @"int x = as_type<int>((*spvDescriptorSet0.vp_c0)._m0[0100].y);",
+                       0, -1, "legacy vec4-only vs octal/leading-zero [0100].y refused");
+        }
+        {
+            /* c2+0x160 has unfilled .x/.y (0x160/0x164) and filled .z/.w (0x168/0x16c);
+               c2+0x960 has filled .x/.y (0x960/0x964) and unfilled .z/.w (0x968/0x96c).
+               Legacy vec4-only entries must verify every read word in the bank and never
+               short-circuit on a filled base word (0x960) or skip another vec4 (0x960.z). */
+            NSDictionary *legacy_c2_160 = @{@"2": @{@"vec4_offsets": @[@0x160], @"dynamic": @NO}};
+            NSDictionary *legacy_c2_960 = @{@"2": @{@"vec4_offsets": @[@0x960], @"dynamic": @NO}};
+            NSDictionary *legacy_c2_mix = @{@"2": @{@"vec4_offsets": @[@0x160, @0x960], @"dynamic": @NO}};
+            expect_msl(@"ps", legacy_c2_160, @[@"c2+0x160"],
+                       @"uint h = (*spvDescriptorSet0.fp_c2)._m0[22].y;",
+                       0, -1, "legacy vec4-only ps c2[22].y (unfilled c2+0x164) refused");
+            expect_msl(@"ps", legacy_c2_160, @[@"c2+0x160"],
+                       @"uint h = (*spvDescriptorSet0.fp_c2)._m0[22].z;",
+                       1, -1, "legacy vec4-only ps c2[22].z (filled c2+0x168) accepted");
+            expect_msl(@"ps", legacy_c2_960, @[@"c2+0x960"],
+                       @"uint h = (*spvDescriptorSet0.fp_c2)._m0[150].z;",
+                       0, -1, "legacy vec4-only ps c2[150].z (unfilled c2+0x968) refused despite filled base c2+0x960");
+            expect_msl(@"ps", legacy_c2_960, @[@"c2+0x960"],
+                       @"uint h = (*spvDescriptorSet0.fp_c2)._m0[150].x;",
+                       1, -1, "legacy vec4-only ps c2[150].x (filled c2+0x960) accepted");
+            expect_msl(@"ps", legacy_c2_960, @[@"c2+0x960"], nil,
+                       0, -1, "legacy vec4-only ps c2+0x960 without MSL refused when .z/.w are unfilled");
+            expect_msl(@"ps", @{@"2": @{@"vec4_offsets": @[@32, @(4294967328ULL)], @"dynamic": @NO}}, @[@"c2+0x20"], nil,
+                       0, -1, "legacy vec4-only ps without MSL refuses >32-bit vec4_offsets entry (no narrowing)");
+            expect_msl(@"ps", @{@"2": @{@"vec4_offsets": @[@32, @32.5], @"dynamic": @NO}}, @[@"c2+0x20"], nil,
+                       0, -1, "legacy vec4-only ps without MSL refuses fractional vec4_offsets entry");
+            expect_msl(@"ps", legacy_c2_mix, @[@"c2+0x160"],
+                       @"uint a = (*spvDescriptorSet0.fp_c2)._m0[22].z; uint b = (*spvDescriptorSet0.fp_c2)._m0[150].z;",
+                       0, -1, "legacy vec4-only ps mixed c2[22].z + unflagged c2[150].z (0x968) refused");
+            expect_msl(@"ps", legacy_c2_mix, @[@"c2+0x160"],
+                       @"uint a = (*spvDescriptorSet0.fp_c2)._m0[22].z; uint b = (*spvDescriptorSet0.fp_c2)._m0[150].x;",
+                       1, -1, "legacy vec4-only ps mixed c2[22].z + c2[150].x (both filled) accepted");
+            expect(@"cs", @[@"c0+0x100000004"], 0, "c0+0x100000004", "over-wide >32-bit hex offset refused (no %x truncation)");
+        }
 #ifdef GAME_NS2
         expect(@"cs", @[@"c0+0x4"], 1, NULL, "NVN2 compute: the x count (Tears of the Kingdom NS2's f841011d, 41463eb7)");
         expect(@"cs", @[@"c0+0x8", @"c0+0xc"], 1, NULL, "NVN2 compute: the y and z counts");
@@ -73,9 +130,82 @@ int main(void) {
             nvn_refl o; char err[256] = ""; nvn_refl_from_json(j, &o, err, sizeof err); free(o.c1); cases++;
             if (strstr(err, "c0+0x4")) { failures++; printf("FAIL the reason names c0+0x4, which the replay fills (%s)\n", err); }
         }
+        {
+            NSDictionary *legacy_cs = @{@"0": @{@"vec4_offsets": @[@0], @"dynamic": @NO}};
+            NSDictionary *modern_cs = @{@"0": @{@"vec4_offsets": @[@0], @"word_offsets": @[@0], @"dynamic": @NO}};
+            expect_msl(@"cs", legacy_cs, @[@"c0+0x0"],
+                       @"struct S { constant _16* cp_c0 [[id(0)]]; }; int x = as_type<int>((*spvDescriptorSet0.cp_c0)._m0[0].y);",
+                       1, -1, "legacy vec4-only NVN2 cs f841011d reading cp_c0._m0[0].y (c0+0x4) accepted");
+            expect_msl(@"cs", legacy_cs, @[@"c0+0x0"],
+                       @"uint3 v = (*spvDescriptorSet0.cp_c0)._m0[0u].yzw;",
+                       1, -1, "legacy vec4-only NVN2 cs reading cp_c0._m0[0u].yzw (c0+0x4..0xc) accepted");
+            expect_msl(@"cs", legacy_cs, @[@"c0+0x0"],
+                       @"uint2 v = (*spvDescriptorSet0.cp_c0)._m0[0].xy;",
+                       0, -1, "legacy vec4-only NVN2 cs reading mixed unfilled .xy refused");
+            expect_msl(@"cs", legacy_cs, @[@"c0+0x0"],
+                       @"int x = as_type<int>((*spvDescriptorSet0.cp_c0)._m0[0].x);",
+                       0, -1, "legacy vec4-only NVN2 cs reading cp_c0._m0[0].x (c0+0x0) refused");
+            expect_msl(@"cs", legacy_cs, @[@"c0+0x0"],
+                       @"float4 v = (*spvDescriptorSet0.cp_c0)._m0[0];",
+                       0, -1, "legacy vec4-only NVN2 cs reading whole cp_c0._m0[0] refused");
+            expect_msl(@"cs", legacy_cs, @[@"c0+0x0"],
+                       @"helper(spvDescriptorSet0.cp_c0); int x = as_type<int>((*spvDescriptorSet0.cp_c0)._m0[0].y);",
+                       0, -1, "legacy vec4-only NVN2 cs passing cp_c0 to helper refused conservatively");
+            expect_msl(@"cs", legacy_cs, @[@"c0+0x0"],
+                       @"int x = as_type<int>(helper(ds.cp_c0)._m0[0].y);",
+                       0, -1, "legacy vec4-only NVN2 cs helper(ds.cp_c0)._m0[0].y call result refused");
+            expect_msl(@"cs", legacy_cs, @[@"c0+0x0"],
+                       @"int x = as_type<int>(helper (*ds.cp_c0)._m0[0].y);",
+                       0, -1, "legacy vec4-only NVN2 cs helper (*ds.cp_c0)._m0[0].y with space refused");
+            expect_msl(@"cs", legacy_cs, @[@"c0+0x0"],
+                       @"int x = as_type<int>(helper/*c*/(*ds.cp_c0)._m0[0].y);",
+                       0, -1, "legacy vec4-only NVN2 cs helper/*c*/(*ds.cp_c0)._m0[0].y refused");
+            expect_msl(@"cs", legacy_cs, @[@"c0+0x0"],
+                       @"int x = helper<int>(*ds.cp_c0)._m0[0].y;",
+                       0, -1, "legacy vec4-only NVN2 cs template call helper<int>(*ds.cp_c0)._m0[0].y refused");
+            expect_msl(@"cs", legacy_cs, @[@"c0+0x0"],
+                       @"int x = (helper)(*ds.cp_c0)._m0[0].y;",
+                       0, -1, "legacy vec4-only NVN2 cs paren callee (helper)(*ds.cp_c0)._m0[0].y refused");
+            expect_msl(@"cs", legacy_cs, @[@"c0+0x0"],
+                       @"int x = fn[0](*ds.cp_c0)._m0[0].y;",
+                       0, -1, "legacy vec4-only NVN2 cs indexed callee fn[0](*ds.cp_c0)._m0[0].y refused");
+            expect_msl(@"cs", legacy_cs, @[@"c0+0x0"],
+                       @"return (*spvDescriptorSet0.cp_c0)._m0[0].y;",
+                       1, -1, "legacy vec4-only NVN2 cs return (*ds.cp_c0)._m0[0].y accepted");
+            {
+                NSDictionary *legacy_cs_cross = @{
+                    @"0": @{@"vec4_offsets": @[@0], @"dynamic": @NO},
+                    @"2": @{@"vec4_offsets": @[@0x960], @"dynamic": @NO},
+                };
+                expect_msl(@"cs", legacy_cs_cross, @[@"c0+0x0"],
+                           @"uint a = (*spvDescriptorSet0.cp_c0)._m0[0].y; uint b = (*spvDescriptorSet0.cp_c2)._m0[150].z;",
+                           0, -1, "legacy vec4-only NVN2 cs cross-bank c0[0].y + unflagged c2[150].z (0x968) refused");
+                expect_msl(@"cs", legacy_cs_cross, @[@"c0+0x0"],
+                           @"uint a = (*spvDescriptorSet0.cp_c0)._m0[0].y; uint b = (*spvDescriptorSet0.cp_c2)._m0[150].x;",
+                           1, -1, "legacy vec4-only NVN2 cs cross-bank c0[0].y + c2[150].x (both filled) accepted");
+            }
+            expect_msl(@"cs", legacy_cs, @[@"c0+0x0"],
+                       @"/* (*spvDescriptorSet0.cp_c0)._m0[0].y */ int x = 0;",
+                       0, -1, "legacy vec4-only NVN2 cs comment-only forged deref refused");
+            expect_msl(@"cs", legacy_cs, @[@"c0+0x0"],
+                       @"const char *s = \"(*spvDescriptorSet0.cp_c0)._m0[0].y\";",
+                       0, -1, "legacy vec4-only NVN2 cs string-literal forged deref refused");
+            expect_msl(@"cs", legacy_cs, @[@"c0+0x0"],
+                       @"// (*spvDescriptorSet0.cp_c0)._m0[0].x\nint x = as_type<int>((*spvDescriptorSet0.cp_c0)._m0[0].y);",
+                       1, -1, "legacy vec4-only NVN2 cs ignores commented-out read and accepts real .y read");
+            expect_msl(@"cs", @{@"0": @{@"vec4_offsets": @[@0], @"dynamic": @YES}}, @[@"c0+0x0"],
+                       @"int x = as_type<int>((*spvDescriptorSet0.cp_c0)._m0[0].y);",
+                       0, -1, "legacy vec4-only NVN2 cs with dynamic=true refused");
+            expect_msl(@"cs", modern_cs, @[@"c0+0x0"],
+                       @"int x = as_type<int>((*spvDescriptorSet0.cp_c0)._m0[0].y);",
+                       0, -1, "modern json with word_offsets keeps exact word verdict");
+        }
         printf("%d reflection driver-word cases (NVN2)\n", cases);
 #else
         expect(@"cs", @[@"c0+0x4"], 0, "c0+0x4", "NVN compute: c0+0x4 has no known meaning in Switch 1 games");
+        expect_msl(@"cs", @{@"0": @{@"vec4_offsets": @[@0], @"dynamic": @NO}}, @[@"c0+0x0"],
+                   @"int x = as_type<int>((*spvDescriptorSet0.cp_c0)._m0[0].y);",
+                   0, -1, "Switch 1 refuses legacy vec4-only cs cp_c0._m0[0].y");
         printf("%d reflection driver-word cases (NVN)\n", cases);
 #endif
     }

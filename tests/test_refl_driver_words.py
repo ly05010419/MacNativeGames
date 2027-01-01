@@ -33,10 +33,10 @@ class ReflectionDriverWords(unittest.TestCase):
     def test_switch_2_compute_counts_are_filled(self):
         """Tears of the Kingdom NS2 stopped at its first dispatch of compute shader f841011d, which reads the dispatch's
         x count at c0+0x4 (2026-12-10): the replay fills it, the translator's copy of the table said it did not."""
-        self.run_probe(['-DGAME_NS2=1'], '29 reflection driver-word cases (NVN2)')
+        self.run_probe(['-DGAME_NS2=1'], '62 reflection driver-word cases (NVN2)')
 
     def test_switch_1_keeps_the_translators_verdict_for_unknown_words(self):
-        self.run_probe([], '26 reflection driver-word cases (NVN)')
+        self.run_probe([], '40 reflection driver-word cases (NVN)')
 
 
 if __name__ == '__main__':
