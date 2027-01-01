@@ -835,6 +835,139 @@ int mtl_probe_writeback(void) {
         mtl_finish(); serial_del(mask.serial); defer_obj_release(rendered);
         nvn_dirty_remove_range(backing); mtl_pool_del(backing); munmap(backing, span);
     }
+#ifdef GAME_BOTW2
+    {   /* GAME_BOTW2 recurring small staged target (128x128 RGBA8, 64 KiB <= WB_STAGE_MAX):
+           1. Before learning, mtl_pool_invalidate strictly waits and lands green=111 synchronously.
+           2. After STAGED_ASYNC_LEARN waits, wb_note pre-reserves late_pending + late_inv_ok,
+              mtl_pool_invalidate hands off to completion without GPU wait, preserving edge-page
+              neighbours, CPU-newer skip, partial GPU-copy superseding, and render-alias.
+           3. A learned tiny target (1x1 RGBA32F) skips duplicate botw_tiny_note queuing. */
+        unsigned side = 128, bpp = 4;
+        tex_t st = {.serial = 0xffffffb0, .d = {.width = side, .height = side, .depth = 1, .levels = 1,
+            .target = 1, .format = NVN_FORMAT_RGBA8, .flags = 0x40,
+            .swizzle_r = 2, .swizzle_g = 3, .swizzle_b = 4, .swizzle_a = 5}};
+        nvn_tex_layout(&st.d, &st.L);
+        size_t pg = (size_t)getpagesize(), off = 4096;
+        size_t span = (off + st.L.size + pg * 2 - 1) & ~(pg - 1);
+        uint8_t *backing = mmap(NULL, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (backing == MAP_FAILED) MDIE("staged async probe mmap");
+        uint8_t *sm = backing + off;
+        pool_t pool = {.magic = MAGIC('P','O','O','L'), .mem = backing, .size = span, .flags = 0x24};
+        st.mem = sm; st.pool = &pool;
+        mtl_pool_add(backing, span); nvn_dirty_add_range(backing, span);
+        MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:side height:side mipmapped:NO];
+        sd.storageMode = MTLStorageModePrivate; sd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        id<MTLTexture> st_tex = [g_dev newTextureWithDescriptor:sd];
+        if (!st_tex) MDIE("staged async probe texture");
+        res_add(st_tex); serial_put(st.serial, st_tex);
+        op_hdr end = {OP_END, 8};
+
+        /* 1. Unlearned: mtl_pool_invalidate strictly waits and lands green=111 without mtl_finish(). */
+        dm_guest_write_prepare(backing, span); memset(backing, 0, span);
+        mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+        MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
+        rp.colorAttachments[0].texture = st_tex; rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 111.0 / 255.0, 0, 1);
+        rp.renderTargetWidth = rp.renderTargetHeight = side;
+        id<MTL4RenderCommandEncoder> en0 = enc_r_begin(rp); enc_r_end(en0);
+        wb_note(&st); mtl_sub_commit();
+        mtl_pool_invalidate(&pool, off + 1, 2);
+        for (size_t i = 0; i < (size_t)side * side; i++) {
+            if (sm[i * bpp + 1] != 111) MDIE("staged async probe unlearned pixel %zu: %u != 111", i, sm[i * bpp + 1]);
+            checked++;
+        }
+
+        /* 2. Learn staged async invalidate and verify completion handoff, neighbour preservation, and CPU-newer skip. */
+        for (int k = 0; k < STAGED_ASYNC_LEARN; k++) botw_staged_async_count(st.serial);
+        int sr = late_ring(st.serial);
+        if (sr < 0 || !g_late_allow_inv[sr]) MDIE("staged async probe: target was not learned with allow_inv");
+        checked++;
+        for (int scen = 0; scen < 2; scen++) {   /* 0: neighbour write preserved + green=222 lands; 1: own CPU write=77 wins */
+            dm_guest_write_prepare(backing, span); memset(backing, 0, span);
+            uint64_t g0 = botw_wb_gen();
+            mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+            rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 222.0 / 255.0, 0, 1);
+            id<MTL4RenderCommandEncoder> en = enc_r_begin(rp); enc_r_end(en);
+            wb_note(&st);
+            pthread_mutex_lock(&g_smu);
+            wb_ent *e = nvn_hm_get(&g_wb, &st.serial);
+            int ok_res = e && WB_LATE_PENDING(e) && WB_LATE_INV_OK(e);
+            pthread_mutex_unlock(&g_smu);
+            if (!ok_res) MDIE("staged async probe scenario %d: wb_note did not reserve late_inv_ok", scen);
+            tex_t alias_s = st; alias_s.serial = st.serial + 0x100;
+            if (botw_render_alias(&alias_s, (__bridge const void *)st_tex) != (__bridge void *)st_tex)
+                MDIE("staged async probe scenario %d: missing render alias", scen);
+            if (scen == 0) { dm_guest_write_prepare(backing, 1); backing[0] = 33; dm_guest_write_prepare(sm + st.L.size + 3, 1); sm[st.L.size + 3] = 44; }
+            else { dm_guest_write_prepare(sm + 1, 1); sm[1] = 77; }
+            mtl_sub_commit();
+            uint64_t freed0 = atomic_load(&g_late_freed);
+            mtl_pool_invalidate(&pool, off + 1, 2);
+            if (atomic_load(&g_late_freed) != freed0 + 1) MDIE("staged async probe scenario %d: invalidate did not hand off", scen);
+            mtl_finish();
+            for (size_t i = 0; i < (size_t)side * side; i++) {
+                uint8_t want = scen == 0 ? 222 : (i == 0 ? 77 : 0);
+                if (sm[i * bpp + 1] != want) MDIE("staged async probe scenario %d pixel %zu: %u != %u", scen, i, sm[i * bpp + 1], want);
+                checked++;
+            }
+            if (scen == 0 && (backing[0] != 33 || sm[st.L.size + 3] != 44 || !botw_wb_newer(st.mem, g0)))
+                MDIE("staged async probe scenario 0: neighbour or wb_gen mismatch");
+            checked++;
+        }
+
+        /* 3. Partial GPU copy superseding on learned staged async target. */
+        size_t half = st.L.size / 2;
+        size_t cspan = (half + pg - 1) & ~(pg - 1);
+        uint8_t *csrc = mmap(NULL, cspan, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (csrc == MAP_FAILED) MDIE("staged async copy src mmap");
+        mtl_pool_add(csrc, cspan); nvn_dirty_add_range(csrc, cspan);
+        dm_guest_write_prepare(csrc, cspan); memset(csrc, 0x66, half);
+        dm_guest_write_prepare(backing, span); memset(backing, 0, span);
+        mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 222.0 / 255.0, 0, 1);
+        id<MTL4RenderCommandEncoder> en_p = enc_r_begin(rp); enc_r_end(en_p);
+        wb_note(&st);
+        mtl_sub_copy((uint64_t)(uintptr_t)csrc, (uint64_t)(uintptr_t)sm, half);
+        mtl_sub_commit();
+        mtl_pool_invalidate(&pool, off + 1, 2);
+        mtl_finish();
+        for (size_t i = 0; i < half; i++) { if (sm[i] != 0x66) MDIE("staged async partial copy overwrote %zu", i); checked++; }
+        for (size_t i = half / bpp; i < (size_t)side * side; i++) { if (sm[i * bpp + 1] != 222) MDIE("staged async partial copy dropped %zu", i); checked++; }
+        nvn_dirty_remove_range(csrc); mtl_pool_del(csrc); munmap(csrc, cspan);
+
+        /* 4. Learned tiny target (1x1 RGBA32F) skips duplicate botw_tiny_note queuing. */
+        tex_t tiny_l = {.serial = 0xffffffb1, .d = {.width = 1, .height = 1, .depth = 1, .levels = 1,
+            .target = 1, .format = NVN_FORMAT_RGBA32F, .flags = 0x40,
+            .swizzle_r = 2, .swizzle_g = 3, .swizzle_b = 4, .swizzle_a = 5}};
+        nvn_tex_layout(&tiny_l.d, &tiny_l.L);
+        tiny_l.mem = sm; tiny_l.pool = &pool;
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float width:1 height:1 mipmapped:NO];
+        td.storageMode = MTLStorageModePrivate; td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        id<MTLTexture> t_tex = [g_dev newTextureWithDescriptor:td];
+        if (!t_tex) MDIE("staged async tiny texture");
+        res_add(t_tex); serial_put(tiny_l.serial, t_tex);
+        for (int k = 0; k < STAGED_ASYNC_LEARN; k++) botw_staged_async_count(tiny_l.serial);
+        dm_guest_write_prepare(backing, span); memset(sm, 0, tiny_l.L.size);
+        mtl_sub_begin(); mtl_exec((const uint8_t *)&end);
+        MTL4RenderPassDescriptor *trp = [MTL4RenderPassDescriptor new];
+        trp.colorAttachments[0].texture = t_tex; trp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        trp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        trp.colorAttachments[0].clearColor = MTLClearColorMake(.25, .5, .75, 1);
+        trp.renderTargetWidth = trp.renderTargetHeight = 1;
+        id<MTL4RenderCommandEncoder> ten = enc_r_begin(trp); enc_r_end(ten);
+        wb_note(&tiny_l);
+        if (g_ntiny != 0) MDIE("learned tiny target queued duplicate botw_tiny_note (g_ntiny=%d)", g_ntiny);
+        mtl_sub_commit();
+        mtl_pool_invalidate(&pool, off, tiny_l.L.size);
+        mtl_finish();
+        const float twant[4] = {.25f, .5f, .75f, 1.0f};
+        for (int c = 0; c < 4; c++) { if (((float *)sm)[c] != twant[c]) MDIE("learned tiny channel %d mismatch", c); checked++; }
+        serial_del(tiny_l.serial); defer_obj_release(t_tex);
+
+        mtl_finish(); serial_del(st.serial); defer_obj_release(st_tex);
+        nvn_dirty_remove_range(backing); mtl_pool_del(backing); munmap(backing, span);
+    }
+#endif
 #endif
     return checked;
 }

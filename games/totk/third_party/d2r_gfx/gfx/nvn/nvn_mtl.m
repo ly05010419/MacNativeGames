@@ -4556,8 +4556,15 @@ static _Atomic uint64_t g_wb_stage_stale;
 static void wb_stage_stale_locked(uint64_t k) {
     if (!g_wb.n) return;
     wb_ent *e = nvn_hm_get(&g_wb, &k);
-    if (!e || !WB_STAGED(e)) return;
-    e->stage_fence = 0;
+    if (!e) return;
+    int staged = WB_STAGED(e);
+    int late = WB_LATE_FENCE(e) || WB_LATE_PENDING(e);
+    if (!staged && !late) return;
+    if (staged) e->stage_fence = 0;
+    if (late) {
+        BOTW_WB_LATE_CLEAR(e)
+        BOTW_LATE_CANCEL_SERIAL(k)
+    }
     uint64_t n = atomic_fetch_add(&g_wb_stage_stale, 1) + 1;
     if (n <= 8 || n % 500 == 0) MLOG("[writeback] ser=%llu %ux%u nvnfmt=%#x written by the GPU (copy, clear or storage) after its stage copy: read back instead (%llu so far)",
                                      (unsigned long long)k, e->t.d.width, e->t.d.height, e->t.d.format, (unsigned long long)n);
@@ -4948,18 +4955,28 @@ static void wb_note(const tex_t *t) {
     TILELOG(t, "GPU render (owned %d)", gpu_owned(t->serial));
     if (!atomic_load(&g_wb_on) || !t->mem || !t->L.size) return;
     id o = serial_get(t->serial); if (!o) return;
-    BOTW_TINY_NOTE(t, o)
     /* CPU writes after this rendering show up in nvn_dirty_since. TOTK (#90): the stamp comes first; a write that faults while
        the pages are being protected then counts as after it (taken after, it covered that page, writable from then on). */
     uint64_t stamp = nvn_dirty_now(), pools = pidx_births(&g_pools), k = t->serial, frame = atomic_load(&g_cur_frame);
     nvn_dirty_protect(t->mem, t->L.size);
+    int late_reserved = 0;
     pthread_mutex_lock(&g_smu);
     wb_ent *e = nvn_hm_get(&g_wb, &k);
-    if (e) { e->stamp = stamp; e->pools = pools; e->frame = frame; e->t = *t; wb_snap(e); BOTW_WB_NOTED(e, k) pthread_mutex_unlock(&g_smu); return; }
+    if (e) {
+        e->stamp = stamp; e->pools = pools; e->frame = frame; e->t = *t; wb_snap(e);
+        BOTW_WB_NOTED(e, k)
+        late_reserved = WB_LATE_PENDING(e);
+        pthread_mutex_unlock(&g_smu);
+        if (!late_reserved) { BOTW_TINY_NOTE(t, o) }
+        return;
+    }
     e = calloc(1, sizeof *e); if (!e) MDIE("write-back record");
-    e->t = *t; e->stamp = stamp; e->pools = pools; e->frame = frame; e->obj = (void *)CFBridgingRetain(o); wb_snap(e); BOTW_WB_NOTED(e, k)
+    e->t = *t; e->stamp = stamp; e->pools = pools; e->frame = frame; e->obj = (void *)CFBridgingRetain(o); wb_snap(e);
+    BOTW_WB_NOTED(e, k)
+    late_reserved = WB_LATE_PENDING(e);
     nvn_hm_put(&g_wb, &k, e);
     pthread_mutex_unlock(&g_smu);
+    if (!late_reserved) { BOTW_TINY_NOTE(t, o) }
 }
 #define WB_TARGET_HELD() atomic_fetch_add_explicit(&g_pool_input_hostwrite, 1, memory_order_release)   // the descriptor snapshots are taken again
 #define WB_READ_BACK_DONE(t) if (totk_tl_on()) totk_tl(TL_WB_STEP, 3, (t)->serial);
@@ -5075,13 +5092,14 @@ void mtl_wb_eager(void) {
 }
 static _Atomic uint64_t g_late_arm_gen;            /* incremented (release) whenever botw_late_commit arms late jobs */
 static void (*g_inv_test_after_late_wait)(void);   /* test-only hook (always NULL in production) */
+static void (*g_inv_test_before_late_check)(void); /* test-only hook under g_smu before BOTW_LATE_CHECK_SUB_OR_ARMED (always NULL in production) */
 /* Cache maintenance entry shared by FlushMappedRange (is_invalidate=0, force=0) and InvalidateMappedRange (is_invalidate=1, force=2):
    - FlushMappedRange (BotW 512x512 grass mask ser=11476, f1043e5): allows learned late-slot handoff via botw_late_filter
      (zero GPU wait once learned) and calls botw_late_sync_busy so the CPU never observes torn mid-memcpy rows.
    - InvalidateMappedRange (explicit GPU->CPU coherency): snapshots g_late_arm_gen before checking late jobs, awaits
      any overlapping armed late-slot job (botw_late_wait_range) and any overlapping in-flight unlinked writeback
-     (g_wb_fly), and retries if g_late_arm_gen advanced before g_smu was acquired (closing the 3-thread Submit+Flush
-     handoff window) before synchronously landing remaining g_wb entries. */
+     (g_wb_fly), and atomically checks BOTH g_late_arm_gen != arm0 and g_late_sub strict overlap inside g_late_mu
+     while holding g_smu (closing the 3-thread Submit+Flush handoff window) before synchronously landing remaining g_wb entries. */
 static void mtl_pool_cache_op(const pool_t *p, uint64_t off, uint64_t n, int is_invalidate) {
 #ifdef GAME_SPLR
     if (!n) return;
@@ -5096,7 +5114,7 @@ static void mtl_pool_cache_op(const pool_t *p, uint64_t off, uint64_t n, int is_
     if (is_invalidate) {
         for (;;) {
             uint64_t arm0 = atomic_load_explicit(&g_late_arm_gen, memory_order_acquire);
-            BOTW_LATE_WAIT_RANGE((uintptr_t)a, (uintptr_t)z)
+            BOTW_LATE_WAIT_RANGE_MODE((uintptr_t)a, (uintptr_t)z, 0)
             if (g_inv_test_after_late_wait) g_inv_test_after_late_wait();
             pthread_mutex_lock(&g_smu);
             if (wb_fly_has_overlap_locked((uintptr_t)a, (uintptr_t)z, self)) {
@@ -5104,8 +5122,15 @@ static void mtl_pool_cache_op(const pool_t *p, uint64_t off, uint64_t n, int is_
                 pthread_mutex_unlock(&g_smu);
                 continue;
             }
-            if (atomic_load_explicit(&g_late_arm_gen, memory_order_acquire) != arm0) {
+            if (g_inv_test_before_late_check) g_inv_test_before_late_check();
+            int late_chk = BOTW_LATE_CHECK_SUB_OR_ARMED((uintptr_t)a, (uintptr_t)z, arm0, 0);
+            if (late_chk == 1) {
                 pthread_mutex_unlock(&g_smu);
+                continue;
+            }
+            if (late_chk == 2) {
+                pthread_mutex_unlock(&g_smu);
+                BOTW_LATE_WAIT_SUB_RANGE((uintptr_t)a, (uintptr_t)z, 0)
                 continue;
             }
             break;
@@ -5227,7 +5252,7 @@ static void wb_drop_all(void) {
 enum { WB_FENCE_SMALL_MAX = 64 * 1024, WB_FENCE_QUIET_FRAMES = 2 };
 static int wb_fence_small_on(void) {
     int v = atomic_load(&g_wb_fence_small);
-#ifdef GAME_BOTW   /* not measured on Breath of the Wild, whose small targets go through the staged write-back: opt-in there (after PR #562) */
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)   /* Breath of the Wild (Switch 1 & NS2) uses tiny + staged + late write-back: opt-in there (after PR #562) */
     if (v < 0) { const char *e = getenv("TOTK_WB_FENCE_SMALL"); v = e && !strcmp(e, "1"); atomic_store(&g_wb_fence_small, v); }
 #else
     if (v < 0) { const char *e = getenv("TOTK_WB_FENCE_SMALL"); v = !(e && !strcmp(e, "0")); atomic_store(&g_wb_fence_small, v); }
@@ -5272,11 +5297,17 @@ static int wb_ready_nolock_on(void) {
     if (v < 0) { const char *e = getenv("TOTK_WB_READY_NOLOCK"); v = !(e && !strcmp(e, "0")); atomic_store(&g_wb_ready_nolock, v); if (!v) MLOG("TOTK_WB_READY_NOLOCK=0: every write-back takes the replay section"); }
     return v;
 }
+static int wb_ent_late_handoff(const wb_ent *e, int force) {
+    if (force == 1) return 0;   /* force=1 (mtl_wb_eager) always waits strictly */
+    uint64_t lf = (uint64_t)WB_LATE_FENCE(e);
+    int ready_late = (lf && lf == e->fence) || WB_LATE_PENDING(e);
+    if (!ready_late) return 0;
+    return !force || WB_LATE_INV_OK(e);   /* force=0: any reserved/armed late target; force=2: only learned async-staged */
+}
 static int wb_list_ready(wb_ent **list, int nl, int force) {   // the entries are this thread's (taken out of g_wb under g_smu)
     uint64_t done = __atomic_load_n(&g_done, __ATOMIC_ACQUIRE);
     for (int i = 0; i < nl; i++) {
-        uint64_t lf = (uint64_t)WB_LATE_FENCE(list[i]);
-        if (!force && lf && lf == list[i]->fence) continue;   // lands on completion (botw_late_filter): no GPU wait or replay section
+        if (wb_ent_late_handoff(list[i], force)) continue;   // lands on completion (botw_late_filter): no GPU wait or replay section
         if (!WB_STAGED(list[i]) || list[i]->stage_fence > done) return 0;
     }
     return 1;
@@ -5287,8 +5318,7 @@ static void wb_write_list(wb_ent **list, int nl, int force) {
     if (tl) {
         totk_tl(TL_WB_IN, (uint64_t)nl, 0);
         for (int i = 0; i < nl; i++) {
-            uint64_t lf = (uint64_t)WB_LATE_FENCE(list[i]);
-            if (!BOTW_WB_IS_STAGED(list[i]) && !(!force && lf && lf == list[i]->fence)) blit = 1;
+            if (!BOTW_WB_IS_STAGED(list[i]) && !wb_ent_late_handoff(list[i], force)) blit = 1;
         }
     }
     int ready = wb_ready_nolock_on() && wb_list_ready(list, nl, force);
@@ -5314,10 +5344,10 @@ static void wb_wait_gpu(wb_ent **list, int nl) {
     WB_WAIT_GPU(list, nl)
 }
 static void wb_write_list_body(wb_ent **list, int nl, int force, int ready) {
-    if (!force) { BOTW_LATE_FILTER(list, nl) } if (!nl) return;   // Breath of the Wild: flush-handed renderings that land on completion are not waited for
+    if (force != 1) { BOTW_LATE_FILTER_FORCE(list, nl, force) } if (!nl) return;   // Breath of the Wild: flush / learned async-staged renderings that land on completion are not waited for
     if (force) {
         /* Explicit invalidate / forced writeback: await any in-flight late-slot job that armed after the entry was popped. */
-        for (int i = 0; i < nl; i++) BOTW_LATE_WAIT_RANGE((uintptr_t)list[i]->t.mem, (uintptr_t)list[i]->t.mem + list[i]->t.L.size)
+        for (int i = 0; i < nl; i++) BOTW_LATE_WAIT_RANGE_MODE((uintptr_t)list[i]->t.mem, (uintptr_t)list[i]->t.mem + list[i]->t.L.size, force == 1)
     }
     if (!ready) wb_wait_gpu(list, nl);   // queued translation cannot overtake this read-back (as for ReadTexels)
     else { extern void nvn_x_drain(void) __attribute__((weak)); if (nvn_x_drain) nvn_x_drain(); }   // ready: the GPU has finished (TOTK_ASYNC_REPLAY: queued replays still run first)
@@ -29273,24 +29303,47 @@ void botw_tiny_commit(void) {   // in mtl_sub_commit, after the last render pass
    lands. A learned target not rendered for LATE_IDLE submissions gives its slot to the next one (a recreated mask has
    a new serial).
    TOTK_BOTW_LATE_WB=0 keeps the waiting write-back. */
+#ifdef GAME_BOTW2
+#define LATE_MAX 32   /* Switch 2 Edition: grass masks + light-probe cubes + recurring 1x1/3x3/8x8/128x128 staged targets */
+#define STAGED_ASYNC_LEARN 60
+#else
 #define LATE_MAX 16   /* was 8: small every-frame targets took all 8 and the 512x512 mask got none, so its flush waited for the GPU */
+#endif
 #define LATE_LEARN 120
 #define LATE_BYTES (1u << 20)
 #define LATE_RED 123   /* RED_ONCE slot */
 #define LATE_IDLE 2000
 #define LATE_SLOTS 4
 typedef struct { uint64_t serial; unsigned waits; } late_cand;
-typedef struct {
-    tex_t t; uint64_t stamp, pools, fence, render_id; size_t n; int ring, cancel;
+typedef struct late_job {
+    tex_t t; uint64_t stamp, pools, fence, render_id; size_t n; int ring, cancel, allow_inv;
     size_t hn, t0, tn; uint8_t *edge; uint64_t lseq; int busy;
+    void *buf; struct late_job *job_mem, *next_sub;
     botw_skip_list skips;
-} late_job;   /* pools: as in wb_ent; busy: being written into memory; edge: own bytes on head/tail pages at the rendering; lseq: landings of its target by then */
-static pthread_mutex_t g_late_mu = PTHREAD_MUTEX_INITIALIZER;   /* candidates, learning, slots and the jobs in flight; never held while writing memory */
-static pthread_cond_t g_late_cv = PTHREAD_COND_INITIALIZER;     /* signaled under g_late_mu when a job finishes landing or leaves busy */
+} late_job;   /* pools: as in wb_ent; busy: being written into memory; edge: own bytes on head/tail pages at the rendering; lseq: landings of its target by then; job_mem: pre-allocated heap slot for botw_late_commit */
+static pthread_mutex_t g_late_mu = PTHREAD_MUTEX_INITIALIZER;   /* candidates, learning, slots, g_late_sub and g_late_fly; never held while writing memory */
+static pthread_cond_t g_late_cv = PTHREAD_COND_INITIALIZER;     /* signaled under g_late_mu when g_late_sub drains or a job finishes landing / leaves busy */
 static pthread_mutex_t g_late_land_mu = PTHREAD_MUTEX_INITIALIZER;   /* one submission's landings at a time (taken before g_late_mu) */
 static late_cand g_late_cand[16];
+#ifdef GAME_BOTW2
+static late_cand g_late_inv_cand[32];
+static _Atomic int g_staged_async_wb = -1;
+static int botw_staged_async_on(void) {
+    int v = atomic_load_explicit(&g_staged_async_wb, memory_order_relaxed);
+    if (v < 0) {
+        const char *e = getenv("TOTK_BOTW_STAGED_ASYNC");
+        v = !(e && !strcmp(e, "0"));
+        atomic_store_explicit(&g_staged_async_wb, v, memory_order_relaxed);
+        if (!v) MLOG("TOTK_BOTW_STAGED_ASYNC=0: recurring staged invalidates keep waiting synchronously");
+    }
+    return v;
+}
+#else
+static int botw_staged_async_on(void) { return 0; }
+#endif
 static _Atomic int g_late_n;   /* learned slots */
-static late_job g_late_sub[LATE_MAX]; static __strong id<MTLTexture> g_late_tex[LATE_MAX]; static int g_late_nsub;   /* submit thread */
+static uint8_t g_late_allow_inv[LATE_MAX];   /* (g_late_mu) GAME_BOTW2: recurring <= WB_STAGE_MAX target allowed to hand off InvalidateMappedRange */
+static late_job g_late_sub[LATE_MAX]; static __strong id<MTLTexture> g_late_tex[LATE_MAX]; static int g_late_nsub;   /* written by submit thread under g_late_mu */
 static __strong id<MTLBuffer> g_late_buf[LATE_MAX][LATE_SLOTS]; static uint64_t g_late_bfence[LATE_MAX][LATE_SLOTS];   /* submit thread: a slot per submission */
 static late_job *g_late_fly[LATE_MAX * LATE_SLOTS]; static int g_late_nfly;   /* copied out, not landed yet */
 static uint64_t g_late_armed_ser[LATE_MAX], g_late_armed_fence[LATE_MAX];   /* (g_late_mu) last (serial, fence) actually armed by botw_late_commit */
@@ -29298,7 +29351,7 @@ static uint8_t *g_late_post[LATE_MAX]; static size_t g_late_post_n[LATE_MAX]; st
 static _Atomic uint64_t g_late_landed, g_late_skipped, g_late_freed, g_late_bytes, g_late_ns;
 static _Atomic uint64_t g_late_full;   /* learned targets left without a slot (late_count): their flushes keep waiting */
 static _Atomic uint64_t g_late_last[LATE_MAX];   /* the submission that last rendered each learned target */
-static _Atomic int g_late_test_inject_fail;   /* test-only hook (always 0 in production): forces botw_late_commit allocation failure */
+static _Atomic int g_late_test_inject_fail;   /* test-only hook (always 0 in production): forces botw_late_note reservation failure */
 static void (*g_late_test_on_busy)(void);     /* test-only hook (always NULL in production): invoked inside late_land while c->busy == 1 */
 
 static int late_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("TOTK_BOTW_LATE_WB"); on = !(e && !strcmp(e, "0")); } return on; }
@@ -29311,28 +29364,97 @@ static size_t late_bytes(const tex_t *t) {   /* every level and layer in the sta
     for (unsigned l = 0; l < t->d.levels; l++) n += wb_level_size(t, l, NULL, NULL, NULL) * layers;
     return n <= LATE_BYTES ? n : 0;
 }
-/* wb_note (submit thread, g_smu held): reserve a learned target's rendering for botw_late_commit.
-   Does NOT arm late_fence yet: handoff is only published in botw_late_commit after resources & callback succeed. */
-uint64_t botw_late_note(const tex_t *t, void *obj, uint64_t stamp, uint64_t pools, uint64_t fence, uint64_t render_id) {
-    if (!atomic_load(&g_late_n) || !late_on() || late_ring(t->serial) < 0) return 0;
+static id<MTLBuffer> late_buf_ensure(int r, unsigned s, size_t n, uint64_t fence) {
+    size_t need = (n + 4095u) & ~(size_t)4095u;
+    if (need > LATE_BYTES) need = LATE_BYTES;
+    id<MTLBuffer> buf = g_late_buf[r][s];
+    if (buf && buf.length >= need) return buf;
+    id<MTLBuffer> nbuf = [g_dev newBufferWithLength:need options:MTLResourceStorageModeShared];
+    if (!nbuf) return nil;
+    if (buf) defer_obj_at(buf, 0, g_late_bfence[r][s] ? g_late_bfence[r][s] : fence);
+    g_late_buf[r][s] = nbuf;
+    res_add(nbuf);
+    return nbuf;
+}
+/* Remove any pre-existing g_late_sub entry for serial (submit thread; g_late_mu NOT held).
+   Frees its pre-reserved resources, broadcasts g_late_cv, and retires its render alias outside g_late_mu. */
+static void botw_late_sub_purge_serial(uint64_t serial) {
+    struct { const void *mem; uint64_t pools, rid; } gone[LATE_MAX];
+    int ngone = 0;
+    pthread_mutex_lock(&g_late_mu);
+    int removed = 0;
+    for (int i = 0; i < g_late_nsub; i++) {
+        late_job *j = &g_late_sub[i];
+        if (j->t.serial != serial) continue;
+        if (ngone < LATE_MAX) { gone[ngone].mem = j->t.mem; gone[ngone].pools = j->pools; gone[ngone].rid = j->render_id; ngone++; }
+        free(j->edge); free(j->job_mem); botw_wb_skip_reset(&j->skips);
+        g_late_nsub--;
+        g_late_sub[i] = g_late_sub[g_late_nsub];
+        g_late_tex[i] = g_late_tex[g_late_nsub];
+        g_late_tex[g_late_nsub] = nil;
+        g_late_sub[g_late_nsub] = (late_job){0};
+        i--;
+        removed = 1;
+    }
+    if (removed) pthread_cond_broadcast(&g_late_cv);
+    pthread_mutex_unlock(&g_late_mu);
+    for (int i = 0; i < ngone; i++) botw_render_gone(gone[i].mem, gone[i].pools, gone[i].rid);
+}
+/* wb_note (submit thread, g_smu held): pre-reserve ALL resources (Metal buffer, edge snapshot, heap job struct)
+   for a learned target so botw_late_commit cannot fail allocation. Only when every resource is reserved does this
+   return fence (setting e->late_pending = fence), allowing FlushMappedRange (and learned GAME_BOTW2 async-staged
+   InvalidateMappedRange) to hand off without blocking on nvn_replay_enter(). Any allocation failure purges any
+   pre-existing g_late_sub entry for t->serial and returns 0 so the caller falls back synchronously with zero lost write-backs. */
+uint64_t botw_late_note(const tex_t *t, void *obj, uint64_t stamp, uint64_t pools, uint64_t fence, uint64_t render_id, uint8_t *inv_ok_out) {
+    if (inv_ok_out) *inv_ok_out = 0;
+    if (!atomic_load(&g_late_n) || !late_on()) return 0;
+    int r0 = late_ring(t->serial);
+    if (r0 < 0) return 0;
+    uint8_t *edge = NULL;
+    late_job *job_mem = NULL;
     size_t n = late_bytes(t);
     id o = (__bridge id)obj; id<MTLTexture> mt = [o isKindOfClass:[NvPkg class]] ? ((NvPkg *)o)->tex : o;
-    if (!n || !mt) return 0;
+    if (!n || !mt) goto fail;
+    if (atomic_load_explicit(&g_late_test_inject_fail, memory_order_relaxed)) goto fail;
+    unsigned s = (unsigned)(fence % LATE_SLOTS);
+    if (!late_buf_ensure(r0, s, n, fence)) goto fail;
     uintptr_t a = (uintptr_t)t->mem, e = a + t->L.size, pg = (uintptr_t)getpagesize(), ha = (a + pg - 1) & ~(pg - 1), te = e & ~(pg - 1);
     size_t hn = ha > a ? (ha < e ? ha : e) - a : 0, t0 = 0, tn = 0;
     if (te < e && te >= a + hn) { t0 = te - a; tn = e - te; }
+    edge = (hn + tn) ? malloc(hn + tn) : NULL;
+    if ((hn + tn) && !edge) goto fail;
+    if (edge) { memcpy(edge, t->mem, hn); memcpy(edge + hn, t->mem + t0, tn); }
+    job_mem = malloc(sizeof *job_mem);
+    if (!job_mem) goto fail;
     pthread_mutex_lock(&g_late_mu);   /* its slot cannot be given to another serial meanwhile (late_count) */
     int r = late_ring(t->serial);
-    if (r < 0) { pthread_mutex_unlock(&g_late_mu); return 0; }
+    if (r < 0) { pthread_mutex_unlock(&g_late_mu); goto fail; }
+    if (r != r0 && (!g_late_buf[r][s] || g_late_buf[r][s].length < ((n + 4095u) & ~(size_t)4095u))) {
+        pthread_mutex_unlock(&g_late_mu);
+        if (!late_buf_ensure(r, s, n, fence)) goto fail;
+        pthread_mutex_lock(&g_late_mu);
+        if (late_ring(t->serial) != r) { pthread_mutex_unlock(&g_late_mu); goto fail; }
+    }
     atomic_store(&g_late_last[r], fence);
+    int allow_inv = botw_staged_async_on() && g_late_allow_inv[r] && n <= WB_STAGE_MAX;
     int i = 0; while (i < g_late_nsub && !(g_late_sub[i].ring == r && g_late_sub[i].t.serial == t->serial)) i++;
-    if (i == g_late_nsub) { if (g_late_nsub == LATE_MAX) { pthread_mutex_unlock(&g_late_mu); return 0; } g_late_nsub++; }
-    late_job *j = &g_late_sub[i]; free(j->edge); botw_wb_skip_reset(&j->skips);   /* replaced in this submission, or NULL */
-    *j = (late_job){.t = *t, .stamp = stamp, .pools = pools, .fence = fence, .render_id = render_id, .n = n, .ring = r, .hn = hn, .t0 = t0, .tn = tn, .lseq = g_late_lseq[r]};
-    if (hn + tn && (j->edge = malloc(hn + tn))) { memcpy(j->edge, t->mem, hn); memcpy(j->edge + hn, t->mem + t0, tn); }
+    if (i == g_late_nsub) {
+        if (g_late_nsub == LATE_MAX) { pthread_mutex_unlock(&g_late_mu); goto fail; }
+        g_late_nsub++;
+        g_late_sub[i] = (late_job){0};
+    }
+    late_job *j = &g_late_sub[i]; free(j->edge); free(j->job_mem); botw_wb_skip_reset(&j->skips);   /* replaced in this submission, or NULL */
+    *j = (late_job){.t = *t, .stamp = stamp, .pools = pools, .fence = fence, .render_id = render_id, .n = n, .ring = r, .allow_inv = allow_inv,
+                    .hn = hn, .t0 = t0, .tn = tn, .edge = edge, .lseq = g_late_lseq[r], .job_mem = job_mem};
     pthread_mutex_unlock(&g_late_mu);
     g_late_tex[i] = mt;
+    if (inv_ok_out) *inv_ok_out = (uint8_t)allow_inv;
     return fence;
+fail:
+    free(edge);
+    free(job_mem);
+    botw_late_sub_purge_serial(t->serial);
+    return 0;
 }
 /* the CPU has written the target's bytes since its rendering (g_late_mu held) */
 static int late_dirty(const late_job *c) {
@@ -29365,47 +29487,168 @@ void botw_late_sync_busy(uintptr_t lo, uintptr_t hi) {
     }
     pthread_mutex_unlock(&g_late_mu);
 }
-/* Explicit InvalidateMappedRange / forced sync: locate and await every in-flight late-slot job overlapping [lo, hi)
-   (even if an earlier FlushMappedRange already unlinked its g_wb record) until GPU execution AND CPU landing complete. */
-void botw_late_wait_range(uintptr_t lo, uintptr_t hi) {
-    uint64_t cap_fence = 0;
+static int late_job_strict(const late_job *c, int strict_all) {
+    return strict_all || !c->allow_inv || !botw_staged_async_on();
+}
+int botw_late_has_sub_overlap(uintptr_t lo, uintptr_t hi, int strict_all) {
+    int hit = 0;
     pthread_mutex_lock(&g_late_mu);
-    for (int k = 0; k < g_late_nfly; k++) {
-        late_job *c = g_late_fly[k];
-        if (!c->cancel && (uintptr_t)c->t.mem < hi && (uintptr_t)c->t.mem + c->t.L.size > lo && c->fence > cap_fence) cap_fence = c->fence;
+    for (int k = 0; k < g_late_nsub; k++) {
+        late_job *j = &g_late_sub[k];
+        if (late_job_strict(j, strict_all) && (uintptr_t)j->t.mem < hi && (uintptr_t)j->t.mem + j->t.L.size > lo) { hit = 1; break; }
     }
     pthread_mutex_unlock(&g_late_mu);
-    if (!cap_fence) return;
-    if (cap_fence > __atomic_load_n(&g_done, __ATOMIC_ACQUIRE)) {
-        NVN_BLOCKING();
-        mtl_wait(cap_fence, UINT64_MAX);
+    return hit;
+}
+/* Atomically check BOTH g_late_arm_gen != arm0 and g_late_sub strict overlap inside g_late_mu (g_smu held,
+   preserving canonical lock order g_smu -> g_late_mu). Returns 0 if clear, 1 if arm_gen advanced, 2 if sub overlaps. */
+int botw_late_check_sub_or_armed(uintptr_t lo, uintptr_t hi, uint64_t arm0, int strict_all) {
+    int status = 0;
+    pthread_mutex_lock(&g_late_mu);
+    if (atomic_load_explicit(&g_late_arm_gen, memory_order_acquire) != arm0) {
+        status = 1;
+    } else {
+        for (int k = 0; k < g_late_nsub; k++) {
+            late_job *j = &g_late_sub[k];
+            if (late_job_strict(j, strict_all) && (uintptr_t)j->t.mem < hi && (uintptr_t)j->t.mem + j->t.L.size > lo) {
+                status = 2;
+                break;
+            }
+        }
     }
+    pthread_mutex_unlock(&g_late_mu);
+    return status;
+}
+void botw_late_wait_sub_range(uintptr_t lo, uintptr_t hi, int strict_all) {
+    NVN_BLOCKING();   /* outside g_late_mu: never reacquire guest core while holding a renderer mutex */
+    pthread_mutex_lock(&g_late_mu);
+    for (;;) {
+        int hit = 0;
+        for (int k = 0; k < g_late_nsub; k++) {
+            late_job *j = &g_late_sub[k];
+            if (late_job_strict(j, strict_all) && (uintptr_t)j->t.mem < hi && (uintptr_t)j->t.mem + j->t.L.size > lo) { hit = 1; break; }
+        }
+        if (!hit) break;
+        pthread_cond_wait(&g_late_cv, &g_late_mu);
+    }
+    pthread_mutex_unlock(&g_late_mu);
+}
+/* wb_stage_stale_locked (submit thread, g_smu held): cancel matching serial in g_late_sub and g_late_fly and clear
+   g_late_armed_ser/g_late_armed_fence so botw_late_was_armed cannot re-promote it. Takes ONLY g_late_mu
+   (g_smu -> g_late_mu) and never acquires g_late_land_mu (preventing any lock-order cycle with late_land). */
+void botw_late_cancel_serial(uint64_t serial) {
+    pthread_mutex_lock(&g_late_mu);
+    int changed = 0;
+    for (int i = 0; i < g_late_nsub; i++) {
+        late_job *j = &g_late_sub[i];
+        if (j->t.serial != serial) continue;
+        free(j->edge); free(j->job_mem); botw_wb_skip_reset(&j->skips);
+        g_late_nsub--;
+        g_late_sub[i] = g_late_sub[g_late_nsub];
+        g_late_tex[i] = g_late_tex[g_late_nsub];
+        g_late_tex[g_late_nsub] = nil;
+        g_late_sub[g_late_nsub] = (late_job){0};
+        i--;
+        changed = 1;
+    }
+    for (int k = 0; k < g_late_nfly; k++) {
+        late_job *c = g_late_fly[k];
+        if (c->t.serial != serial) continue;
+        c->cancel = 1;
+        changed = 1;
+    }
+    for (int q = 0; q < LATE_MAX; q++) {
+        if (g_late_armed_ser[q] == serial) {
+            g_late_armed_ser[q] = 0;
+            g_late_armed_fence[q] = 0;
+        }
+    }
+    if (changed) pthread_cond_broadcast(&g_late_cv);
+    pthread_mutex_unlock(&g_late_mu);
+}
+#ifdef GAME_BOTW2
+static void botw_staged_async_count(uint64_t serial);
+#endif
+static void botw_late_wait_fly_done(uintptr_t lo, uintptr_t hi, uint64_t cap_fence, int strict_all) {
+    NVN_BLOCKING();
     pthread_mutex_lock(&g_late_mu);
     for (;;) {
         int pending = 0;
+        uint64_t done = __atomic_load_n(&g_done, __ATOMIC_ACQUIRE);
         for (int k = 0; k < g_late_nfly; k++) {
             late_job *c = g_late_fly[k];
-            if (c->fence <= cap_fence && (uintptr_t)c->t.mem < hi && (uintptr_t)c->t.mem + c->t.L.size > lo) { pending = 1; break; }
+            if ((uintptr_t)c->t.mem >= hi || (uintptr_t)c->t.mem + c->t.L.size <= lo) continue;
+            if (late_job_strict(c, strict_all)) {
+                if (c->busy || (!c->cancel && c->fence <= cap_fence)) { pending = 1; break; }
+            } else {
+                if (c->busy || (!c->cancel && c->fence <= done)) { pending = 1; break; }
+            }
         }
         if (!pending) break;
         pthread_cond_wait(&g_late_cv, &g_late_mu);
     }
     pthread_mutex_unlock(&g_late_mu);
 }
+/* Explicit InvalidateMappedRange (strict_all=0) / forced sync (strict_all=1):
+   - For strict jobs (strict_all=1, or any job without allow_inv): await GPU completion AND CPU landing in g_late_fly.
+   - For learned GAME_BOTW2 async-staged jobs (strict_all=0 && allow_inv): never call mtl_wait() for in-flight
+     frame N (c->fence > done), but wait for any overlapping job that is either mid-memcpy (c->busy) or already
+     completed on GPU (!c->cancel && c->fence <= done) so completed frame N-1 lands completely without tearing. */
+void botw_late_wait_range_mode(uintptr_t lo, uintptr_t hi, int strict_all) {
+    if (strict_all && botw_late_has_sub_overlap(lo, hi, 1)) botw_late_wait_sub_range(lo, hi, 1);
+    uint64_t cap_fence = 0;
+    int need_fly_wait = 0;
+#ifdef GAME_BOTW2
+    uint64_t promote_ser[LATE_MAX]; int npromote = 0;
+#endif
+    pthread_mutex_lock(&g_late_mu);
+    uint64_t done0 = __atomic_load_n(&g_done, __ATOMIC_ACQUIRE);
+    for (int k = 0; k < g_late_nfly; k++) {
+        late_job *c = g_late_fly[k];
+        if ((uintptr_t)c->t.mem >= hi || (uintptr_t)c->t.mem + c->t.L.size <= lo) continue;
+        if (late_job_strict(c, strict_all)) {
+            if (!c->cancel && c->fence > cap_fence) cap_fence = c->fence;
+            else if (c->busy) need_fly_wait = 1;
+#ifdef GAME_BOTW2
+            if (!strict_all && !c->cancel && !c->allow_inv && c->n <= WB_STAGE_MAX && botw_staged_async_on() && npromote < LATE_MAX)
+                promote_ser[npromote++] = c->t.serial;
+#endif
+        } else if (c->busy || (!c->cancel && c->fence <= done0)) {
+            need_fly_wait = 1;
+        }
+    }
+    pthread_mutex_unlock(&g_late_mu);
+    if (!cap_fence) {
+        if (need_fly_wait) botw_late_wait_fly_done(lo, hi, 0, strict_all);
+        return;
+    }
+    uint64_t done = __atomic_load_n(&g_done, __ATOMIC_ACQUIRE);
+    if (cap_fence > done) {
+#ifdef GAME_BOTW2
+        for (int i = 0; i < npromote; i++) botw_staged_async_count(promote_ser[i]);
+#endif
+        NVN_BLOCKING();
+        mtl_wait(cap_fence, UINT64_MAX);
+    }
+    botw_late_wait_fly_done(lo, hi, cap_fence, strict_all);
+}
+void botw_late_wait_range(uintptr_t lo, uintptr_t hi) { botw_late_wait_range_mode(lo, hi, 1); }
 /* Lands one submission's copies (its completion handler), newest last */
-static void late_land(late_job **jobs, int m, NSArray<id<MTLBuffer>> *bufs) { @autoreleasepool {
+static void late_land(late_job *head) { @autoreleasepool {
     pthread_mutex_lock(&g_late_land_mu);
-    for (int i = 0; i < m; i++) {
-        late_job *c = jobs[i]; const tex_t *t = &c->t; int landed = 0, go = 0; uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    for (late_job *c = head, *nxt; c; c = nxt) {
+        nxt = c->next_sub;
+        const tex_t *t = &c->t; int landed = 0, go = 0; uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         size_t en = c->hn + c->tn; uint8_t *post = NULL;   /* reuses pre-allocated c->edge after late_dirty: zero malloc in late_land */
+        id<MTLBuffer> buf = (__bridge id<MTLBuffer>)c->buf;
         pthread_mutex_lock(&g_late_mu); int dropped = c->cancel; pthread_mutex_unlock(&g_late_mu);   // by its pool's end or a GPU copy: nothing to look up
-        if (!dropped && wb_target_lock(t, c->pools)) {   // g_mu before g_late_mu
+        if (!dropped && buf && wb_target_lock(t, c->pools)) {   // g_mu before g_late_mu
             pthread_mutex_lock(&g_late_mu);
             if (!c->cancel && !late_dirty(c)) go = c->busy = 1;   // freezes c->skips for zero-allocation masked landing
             pthread_mutex_unlock(&g_late_mu);
             if (go && g_late_test_on_busy) g_late_test_on_busy();
             void *tok = go ? wb_target_claim(t) : NULL;
-            if (go && !(landed = wb_rows_write_masked(t, (const uint8_t *)bufs[(NSUInteger)i].contents, t->d.levels, &c->skips) != 0))
+            if (go && !(landed = wb_rows_write_masked(t, (const uint8_t *)buf.contents, t->d.levels, &c->skips) != 0))
                 RED_ONCE(LATE_RED, "late write-back: unsupported layout");
             if (landed && en && c->edge) { post = c->edge; c->edge = NULL; memcpy(post, t->mem, c->hn); memcpy(post + c->hn, t->mem + c->t0, c->tn); }
             wb_target_end(tok);
@@ -29431,59 +29674,87 @@ static void late_land(late_job **jobs, int m, NSArray<id<MTLBuffer>> *bufs) { @a
             atomic_fetch_add(&g_late_skipped, 1);
         }
         botw_wb_skip_reset(&c->skips);
+        if (c->buf) CFRelease(c->buf);
         free(post); free(c->edge); free(c);
     }
     pthread_mutex_unlock(&g_late_land_mu);
-    free(jobs); } }
-/* mtl_sub_commit, after the tiny targets: copy this submission's learned targets out, arm completion callback,
-   and ONLY THEN publish late_fence on g_wb and g_late_armed so wb_list_ready never drops an uncommitted writeback. */
+} }
+/* mtl_sub_commit, after the tiny targets: encode blit copies into pre-reserved buffers, arm completion callback,
+   and atomically move g_late_sub -> g_late_fly under g_late_mu so InvalidateMappedRange never observes a gap.
+   Because botw_late_note pre-allocated buffer, edge snapshot, and job_mem, this path performs zero fallible allocations. */
 void botw_late_commit(void) {
     if (!g_late_nsub) return;
     uint64_t fence = __atomic_load_n(&g_fence, __ATOMIC_RELAXED) + 1; unsigned s = (unsigned)(fence % LATE_SLOTS);
-    int n = g_late_nsub, m = 0; g_late_nsub = 0;
-    late_job **jobs = malloc((size_t)n * sizeof *jobs); if (!jobs) MDIE("late write-back list");
-    NSMutableArray<id<MTLBuffer>> *bufs = [NSMutableArray arrayWithCapacity:(NSUInteger)n];
+    int n = g_late_nsub, m = 0;
+    late_job *jobs[LATE_MAX];
     for (int i = 0; i < n; i++) {
         late_job *j = &g_late_sub[i]; id<MTLTexture> mt = g_late_tex[i]; g_late_tex[i] = nil;
         int r = j->ring;
         if (g_late_bfence[r][s]) mtl_wait(g_late_bfence[r][s], UINT64_MAX);   // the slot's last landing has run (commit blocks run before g_done moves)
-        int inject_fail = atomic_load_explicit(&g_late_test_inject_fail, memory_order_relaxed);
-        id<MTLBuffer> buf = inject_fail ? nil : g_late_buf[r][s];
-        if (!inject_fail && !buf) { buf = g_late_buf[r][s] = [g_dev newBufferWithLength:LATE_BYTES options:MTLResourceStorageModeShared]; if (buf) { res_add(buf); res_commit(); } }
-        int edge_ok = !(j->hn + j->tn) || j->edge != NULL;
-        late_job *c = (buf && edge_ok) ? malloc(sizeof *c) : NULL;
-        int ok = 0;
-        if (c) { *c = *j; pthread_mutex_lock(&g_late_mu); if ((ok = g_late_nfly < LATE_MAX * LATE_SLOTS)) g_late_fly[g_late_nfly++] = c; pthread_mutex_unlock(&g_late_mu); }
-        if (!ok) { free(c); free(j->edge); j->edge = NULL; botw_wb_skip_reset(&j->skips); continue; }   // late_fence stays 0: caller falls back to synchronous readback
-        j->edge = NULL; j->skips.heap_s = NULL; j->skips.n = j->skips.cap = 0;   /* owned by the job in flight */
+        id<MTLBuffer> buf = g_late_buf[r][s];
+        late_job *c = j->job_mem;
+        if (!buf || !c || ((j->hn + j->tn) && !j->edge)) {
+            free(c); free(j->edge); j->edge = NULL; j->job_mem = NULL; botw_wb_skip_reset(&j->skips);
+            botw_render_gone(j->t.mem, j->pools, j->render_id);
+            continue;
+        }
+        *c = *j;
+        c->job_mem = NULL;
+        c->next_sub = NULL;
+        c->buf = (void *)CFBridgingRetain(buf);
+        j->edge = NULL; j->job_mem = NULL; j->skips.heap_s = NULL; j->skips.n = j->skips.cap = 0;   /* owned by the job in flight */
         g_late_bfence[r][s] = fence;
-        { unsigned layers = j->t.L.layers ? j->t.L.layers : 1; size_t off = 0;
-          for (unsigned l = 0; l < j->t.d.levels; l++) for (unsigned y = 0; y < layers; y++) {
-              size_t lp; uint32_t lw, lh; size_t ln = wb_level_size(&j->t, l, &lp, &lw, &lh);
+        { unsigned layers = c->t.L.layers ? c->t.L.layers : 1; size_t off = 0;
+          for (unsigned l = 0; l < c->t.d.levels; l++) for (unsigned y = 0; y < layers; y++) {
+              size_t lp; uint32_t lw, lh; size_t ln = wb_level_size(&c->t, l, &lp, &lw, &lh);
               enc_b_copy_texture_buffer(blit(), mt, y, l, MTLOriginMake(0, 0, 0), MTLSizeMake(lw, lh, 1), buf, off, lp, ln); off += ln; } }
-        jobs[m++] = c; [bufs addObject:buf];
+        jobs[m++] = c;
     }
-    if (!m) { free(jobs); return; }
     for (int i = 1; i < m; i++) for (int k = i; k > 0 && jobs[k - 1]->stamp > jobs[k]->stamp; k--) {   // the newest rendering of a memory lands last
-        late_job *tj = jobs[k]; jobs[k] = jobs[k - 1]; jobs[k - 1] = tj; id<MTLBuffer> tb = bufs[(NSUInteger)k]; bufs[(NSUInteger)k] = bufs[(NSUInteger)k - 1]; bufs[(NSUInteger)k - 1] = tb; }
-    [g_commit_blocks addObject:^{ late_land(jobs, m, bufs); }];
-    /* Publish armed state ONLY AFTER buffer, job slot, blit copies, and completion block are all committed.
-       Increment g_late_arm_gen (release) BEFORE unlocking g_late_mu so InvalidateMappedRange always detects
-       a concurrent Submit arm + Flush handoff even if g_wb and g_wb_fly are already empty when it takes g_smu. */
+        late_job *tj = jobs[k]; jobs[k] = jobs[k - 1]; jobs[k - 1] = tj; }
+    late_job *head = NULL;
+    for (int i = m - 1; i >= 0; i--) { jobs[i]->next_sub = head; head = jobs[i]; }
+    if (head) [g_commit_blocks addObject:^{ late_land(head); }];
+    /* Atomically transition g_late_sub -> g_late_fly and bump g_late_arm_gen under g_late_mu so
+       InvalidateMappedRange never misses an armed job across the commit boundary. */
     pthread_mutex_lock(&g_late_mu);
-    for (int i = 0; i < m; i++) { g_late_armed_ser[jobs[i]->ring] = jobs[i]->t.serial; g_late_armed_fence[jobs[i]->ring] = fence; }
-    atomic_fetch_add_explicit(&g_late_arm_gen, 1, memory_order_release);
+    for (int i = 0; i < m; i++) {
+        if (g_late_nfly < LATE_MAX * LATE_SLOTS) g_late_fly[g_late_nfly++] = jobs[i];
+        g_late_armed_ser[jobs[i]->ring] = jobs[i]->t.serial;
+        g_late_armed_fence[jobs[i]->ring] = fence;
+    }
+    g_late_nsub = 0;
+    if (m) atomic_fetch_add_explicit(&g_late_arm_gen, 1, memory_order_release);
+    pthread_cond_broadcast(&g_late_cv);
     pthread_mutex_unlock(&g_late_mu);
+    if (!m) return;
     pthread_mutex_lock(&g_smu);
     for (int i = 0; i < m; i++) {
         uint64_t k = jobs[i]->t.serial;
         wb_ent *e = nvn_hm_get(&g_wb, &k);
-        if (e && e->fence == fence) e->late_fence = fence;
+        if (e && e->fence == fence && e->render_id == jobs[i]->render_id) e->late_fence = fence;
     }
     pthread_mutex_unlock(&g_smu);
 }
-/* wb_write_list (game thread, FlushMappedRange only): a record whose last rendering was armed in botw_late_commit
-   is freed without a wait or a write-back; the others stay, and a target that has to be waited for counts towards learning */
+/* Allocate or recycle a late slot under g_late_mu. */
+static int late_slot_acquire_locked(uint64_t serial, int allow_inv) {
+    int n = atomic_load(&g_late_n), r = -1;
+    if (n < LATE_MAX) r = n;
+    else for (int q = 0; q < LATE_MAX && r < 0; q++) {   // a target no longer rendered, with nothing in flight
+        int busy = 0; for (int k = 0; k < g_late_nfly; k++) busy |= g_late_fly[k]->ring == q;
+        for (int k = 0; k < g_late_nsub; k++) busy |= g_late_sub[k].ring == q;
+        if (!busy && atomic_load(&g_late_last[q]) + LATE_IDLE < __atomic_load_n(&g_fence, __ATOMIC_ACQUIRE)) r = q;
+    }
+    if (r >= 0) {
+        free(g_late_post[r]); g_late_post[r] = NULL; g_late_post_n[r] = 0; g_late_lseq[r]++;
+        g_late_armed_ser[r] = 0; g_late_armed_fence[r] = 0; g_late_allow_inv[r] = (uint8_t)(allow_inv != 0);
+        atomic_store(&g_late_last[r], __atomic_load_n(&g_fence, __ATOMIC_ACQUIRE));
+        atomic_store(&g_late_sera[r], serial);
+        if (r == n) atomic_store(&g_late_n, n + 1);
+    }
+    return r;
+}
+/* wb_write_list (game thread, FlushMappedRange): a target that has to be waited for LATE_LEARN times gets a late slot */
 static void late_count(uint64_t serial) {
     pthread_mutex_lock(&g_late_mu);
     if (late_ring(serial) < 0) {
@@ -29491,14 +29762,8 @@ static void late_count(uint64_t serial) {
         for (i = 0; i < 16; i++) { if (g_late_cand[i].serial == serial) break; if (!g_late_cand[i].serial && free_i < 0) free_i = i; if (g_late_cand[i].waits < g_late_cand[min_i].waits) min_i = i; }
         if (i == 16) { i = free_i >= 0 ? free_i : min_i; g_late_cand[i] = (late_cand){serial, 0}; }
         if (++g_late_cand[i].waits >= LATE_LEARN) {
-            int n = atomic_load(&g_late_n), r = -1;
-            if (n < LATE_MAX) r = n;
-            else for (int q = 0; q < LATE_MAX && r < 0; q++) {   // a target no longer rendered, with nothing in flight
-                int busy = 0; for (int k = 0; k < g_late_nfly; k++) busy |= g_late_fly[k]->ring == q;
-                if (!busy && atomic_load(&g_late_last[q]) + LATE_IDLE < __atomic_load_n(&g_fence, __ATOMIC_ACQUIRE)) r = q; }
+            int r = late_slot_acquire_locked(serial, 0);
             if (r >= 0) {
-                free(g_late_post[r]); g_late_post[r] = NULL; g_late_post_n[r] = 0; g_late_lseq[r]++; g_late_armed_ser[r] = 0; g_late_armed_fence[r] = 0; atomic_store(&g_late_last[r], __atomic_load_n(&g_fence, __ATOMIC_ACQUIRE));
-                atomic_store(&g_late_sera[r], serial); if (r == n) atomic_store(&g_late_n, n + 1);
                 MLOG("[late-wb] ser=%llu: the flush waited for its rendering %d times; from now on it lands when its submission completes (slot %d)", (unsigned long long)serial, LATE_LEARN, r);
             } else {   // every slot held by a target still rendered (after PR #2261: the 512x512 grass mask got none of 8, silently)
                 uint64_t full = atomic_fetch_add(&g_late_full, 1) + 1;
@@ -29510,8 +29775,44 @@ static void late_count(uint64_t serial) {
     }
     pthread_mutex_unlock(&g_late_mu);
 }
-int botw_late_filter(void **lv, int nl) {
+#ifdef GAME_BOTW2
+/* GAME_BOTW2: recurring per-frame small staged targets (<= WB_STAGE_MAX, e.g. 1x1/3x3/8x8/128x128) whose
+   InvalidateMappedRange had to wait for an in-flight GPU rendering STAGED_ASYNC_LEARN times are promoted to
+   completion-time async landing so TOTK_SYNC_LAG=1 1-frame overlap is preserved without stalling on mtl_wait. */
+static void botw_staged_async_count(uint64_t serial) {
+    if (!botw_staged_async_on() || !late_on()) return;
+    pthread_mutex_lock(&g_late_mu);
+    int r = late_ring(serial);
+    if (r >= 0 && g_late_allow_inv[r]) { pthread_mutex_unlock(&g_late_mu); return; }
+    int i, free_i = -1, min_i = 0;
+    for (i = 0; i < 32; i++) {
+        if (g_late_inv_cand[i].serial == serial) break;
+        if (!g_late_inv_cand[i].serial && free_i < 0) free_i = i;
+        if (g_late_inv_cand[i].waits < g_late_inv_cand[min_i].waits) min_i = i;
+    }
+    if (i == 32) { i = free_i >= 0 ? free_i : min_i; g_late_inv_cand[i] = (late_cand){serial, 0}; }
+    if (++g_late_inv_cand[i].waits >= STAGED_ASYNC_LEARN) {
+        if (r >= 0) {
+            g_late_allow_inv[r] = 1;
+            MLOG("[late-wb] ser=%llu: staged invalidate waited %d times; promoted slot %d to async completion landing (TOTK_BOTW_STAGED_ASYNC)", (unsigned long long)serial, STAGED_ASYNC_LEARN, r);
+        } else {
+            r = late_slot_acquire_locked(serial, 1);
+            if (r >= 0) {
+                MLOG("[late-wb] ser=%llu: staged invalidate waited %d times; from now on it lands when its submission completes (slot %d, TOTK_BOTW_STAGED_ASYNC)", (unsigned long long)serial, STAGED_ASYNC_LEARN, r);
+            } else {
+                uint64_t full = atomic_fetch_add(&g_late_full, 1) + 1;
+                if (!(full & (full - 1))) MLOG("[late-wb] targets left without a slot so far: %llu", (unsigned long long)full);
+            }
+        }
+        g_late_inv_cand[i] = (late_cand){0, 0};
+    }
+    pthread_mutex_unlock(&g_late_mu);
+}
+#endif
+int botw_late_filter_force(void **lv, int nl, int force) {
     if (!late_on()) return nl;
+    if (force == 2 && !botw_staged_async_on()) return nl;
+    if (force == 1) return nl;
     wb_ent **list = (wb_ent **)lv; int k = 0;
     uint64_t done = __atomic_load_n(&g_done, __ATOMIC_ACQUIRE);
     /* Promote any entry that was popped between wb_note and botw_late_commit and then armed while we waited on replay_enter. */
@@ -29520,31 +29821,43 @@ int botw_late_filter(void **lv, int nl) {
         if (e && !e->late_fence && e->late_pending == e->fence && botw_late_was_armed(e->t.serial, e->fence)) e->late_fence = e->fence;
     }
     for (int i = 0; i < nl; i++) {   // an older rendering of a memory whose newer one lands on completion is not written back (wb_write_list's newest-only rule)
-        wb_ent *e = list[i]; if (!e || !(e->late_fence && e->late_fence == e->fence)) continue;
-        for (int j = 0; j < nl; j++) if (j != i && list[j] && list[j]->t.mem == e->t.mem && list[j]->stamp < e->stamp && !(list[j]->late_fence && list[j]->late_fence == list[j]->fence)) { wb_fly_finish(list[j]); wb_ent_free(list[j]); list[j] = NULL; }
+        wb_ent *e = list[i]; if (!e || !wb_ent_late_handoff(e, force)) continue;
+        for (int j = 0; j < nl; j++) if (j != i && list[j] && list[j]->t.mem == e->t.mem && list[j]->stamp < e->stamp && !wb_ent_late_handoff(list[j], force)) { wb_fly_finish(list[j]); wb_ent_free(list[j]); list[j] = NULL; }
     }
     for (int i = 0; i < nl; i++) {
         wb_ent *e = list[i]; if (!e) continue;
-        if (e->late_fence && e->late_fence == e->fence) { wb_fly_finish(e); wb_ent_free(e); atomic_fetch_add(&g_late_freed, 1); continue; }
+        if (wb_ent_late_handoff(e, force)) { wb_fly_finish(e); wb_ent_free(e); atomic_fetch_add(&g_late_freed, 1); continue; }
         uint64_t need = e->fence > e->stage_fence ? e->fence : e->stage_fence;
-        if (need > done && late_bytes(&e->t)) late_count(e->t.serial);
+        size_t lb = need > done ? late_bytes(&e->t) : 0;
+        if (lb) {
+            if (!force) late_count(e->t.serial);
+#ifdef GAME_BOTW2
+            else if (force == 2 && lb <= WB_STAGE_MAX) botw_staged_async_count(e->t.serial);
+#endif
+        }
         list[k++] = e;
     }
     return k;
 }
+int botw_late_filter(void **lv, int nl) { return botw_late_filter_force(lv, nl, 0); }
 /* botw_gpu_copy_supersedes_impl (submit thread): full-cover GPU copy drops pending late jobs; partial/strided overlap masks exact written bytes. */
 static void botw_late_copy_drop_impl(uintptr_t blo, size_t packed_row, size_t row_stride, size_t rows, size_t img_stride, size_t nz) {
+    struct { const void *mem; uint64_t pools, rid; } gone[LATE_MAX]; int ngone = 0;
+    int busy = 0;
+    pthread_mutex_lock(&g_late_mu);
+    int sub_dropped = 0;
     for (int i = 0; i < g_late_nsub; i++) {
         late_job *j = &g_late_sub[i];
         uintptr_t tlo = (uintptr_t)j->t.mem, thi = tlo + j->t.L.size;
         if (!wb_strided_overlaps(tlo, thi, blo, packed_row, row_stride, rows, img_stride, nz)) continue;
         if (wb_apply_strided_to_skips(&j->skips, tlo, j->t.L.size, blo, packed_row, row_stride, rows, img_stride, nz)) {
-            botw_render_gone(j->t.mem, j->pools, j->render_id);
-            free(j->edge); botw_wb_skip_reset(&j->skips); g_late_nsub--; g_late_sub[i] = g_late_sub[g_late_nsub]; g_late_tex[i] = g_late_tex[g_late_nsub]; g_late_tex[g_late_nsub] = nil; g_late_sub[g_late_nsub] = (late_job){0}; i--;
+            if (ngone < LATE_MAX) { gone[ngone].mem = j->t.mem; gone[ngone].pools = j->pools; gone[ngone].rid = j->render_id; ngone++; }
+            free(j->edge); free(j->job_mem); botw_wb_skip_reset(&j->skips);
+            g_late_nsub--; g_late_sub[i] = g_late_sub[g_late_nsub]; g_late_tex[i] = g_late_tex[g_late_nsub]; g_late_tex[g_late_nsub] = nil; g_late_sub[g_late_nsub] = (late_job){0};
+            i--; sub_dropped = 1;
         }
     }
-    int busy = 0;
-    pthread_mutex_lock(&g_late_mu);
+    if (sub_dropped) pthread_cond_broadcast(&g_late_cv);
     for (int k = 0; k < g_late_nfly; k++) {
         late_job *c = g_late_fly[k];
         uintptr_t tlo = (uintptr_t)c->t.mem, thi = tlo + c->t.L.size;
@@ -29556,6 +29869,7 @@ static void botw_late_copy_drop_impl(uintptr_t blo, size_t packed_row, size_t ro
             c->cancel = 1;
     }
     pthread_mutex_unlock(&g_late_mu);
+    for (int i = 0; i < ngone; i++) botw_render_gone(gone[i].mem, gone[i].pools, gone[i].rid);
     if (busy) { pthread_mutex_lock(&g_late_land_mu); pthread_mutex_unlock(&g_late_land_mu); }
 }
 void botw_late_copy_drop(uintptr_t lo, uintptr_t hi) {
