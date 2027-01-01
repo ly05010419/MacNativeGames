@@ -25979,7 +25979,20 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     if (taa_dump_due()) { mtl_finish_gpu(); taa_dump((long)atomic_load(&g_cur_frame)); }   // TOTK_TAA_DUMP (diagnostic): after the frame's passes, with or without interpolation
     { int ln = late_n(); if (ln > 0 && (atomic_fetch_add(&g_late_k, 1) + 1) % (uint64_t)ln == 0) late_sleep(atomic_load(&g_late_handover_us)); }   // DM_PRESENT_LATE (diagnostic): this hand-over late
     pthread_mutex_lock(&g_pq_mu);
-    while (g_pq_in - g_pq_done >= PQ) pthread_cond_wait(&g_pq_cv, &g_pq_mu);   // 队满才等；正常由 AcquireTexture 先挡住 | Wait only when the queue is full; normally AcquireTexture blocks first
+    while (g_pq_in - g_pq_done >= PQ && !atomic_load(&g_present_discard)) {   // 队满才等；present_ring 返票号 0 会绕过 AcquireTexture，这里同样走 mtl_present_wait 的节拍停顿兜底与抢救 | Wait only when the queue is full; present_ring returns ticket 0 and bypasses AcquireTexture, so delegate to mtl_present_wait for the same display-link stall fallback and rescue
+        uint64_t need = g_pq_in - PQ + 1;
+        pthread_mutex_unlock(&g_pq_mu);
+        mtl_present_wait(need);
+        link_sync();
+        pthread_mutex_lock(&g_pq_mu);
+    }
+    if (atomic_load(&g_present_discard)) {
+        if (ring >= 0) g_pring_tk[ring] = 0;
+        pthread_mutex_unlock(&g_pq_mu);
+        [g_native_eye_frames removeAllObjects];
+        atomic_fetch_add_explicit(&g_present_skipped, 1, memory_order_relaxed);
+        return 0;
+    }
     pq_item *it = &g_pq[g_pq_in % PQ]; *it = (pq_item){*t, period, atomic_load(&g_cur_frame), {0}, CACurrentMediaTime(), islot, 0, 0, ring, atomic_load(&g_link_paced_ticks)};
     if (crop) memcpy(it->crop, crop, sizeof it->crop);   // 当帧状态随票号入队，不在出图线程晚读可变window | The current frame's state is enqueued with the ticket number, rather than reading the mutable window late on the present thread
     uint64_t tk = ++g_pq_in;
