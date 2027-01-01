@@ -125,7 +125,13 @@ int runtime_aspect_toggle(void) { return 0; }
 #ifdef GAME_OOT
 enum { OOT_SCALE_CELL = 48, OOT_SCALE_APPLY_CELL = 52, OOT_ASPECT_CELL = 56, OOT_OUTPUT_CELL = 64 };
 static _Atomic uint32_t *oot_aspect_cell;   /* the 3D view's aspect ratio for the projection (float bits, 0 = the game's own) */
-static _Atomic uint32_t *oot_scale_cell, *oot_scale_apply_cell;
+static _Atomic uintptr_t oot_scale_cell_addr, oot_scale_apply_cell_addr;
+static inline _Atomic uint32_t *oot_scale_cell_load(void) {
+    return (_Atomic uint32_t *)(void *)atomic_load_explicit(&oot_scale_cell_addr, memory_order_acquire);
+}
+static inline _Atomic uint32_t *oot_scale_apply_cell_load(void) {
+    return (_Atomic uint32_t *)(void *)atomic_load_explicit(&oot_scale_apply_cell_addr, memory_order_acquire);
+}
 static _Atomic uint64_t *oot_output_cell;
 static float oot_scale_listed;
 #if TARGET_OS_IPHONE
@@ -142,20 +148,34 @@ static int oot_aspect_write_unlocked(float r) {
     return 1;
 }
 float runtime_aspect_now(void) { if (!oot_aspect_cell) return 0; uint32_t b = atomic_load(oot_aspect_cell); float f; memcpy(&f, &b, 4); return f; }
+float runtime_oot_scale_now(void) {
+    _Atomic uint32_t *cell = oot_scale_cell_load();
+    if (!cell) return 0;
+    uint32_t bits = atomic_load_explicit(cell, memory_order_acquire);
+    float s;
+    memcpy(&s, &bits, sizeof s);
+    return s;
+}
+int runtime_oot_scale_live_ready(void) {
+    return atomic_load_explicit(&oot_scale_cell_addr, memory_order_acquire) != 0 &&
+           atomic_load_explicit(&oot_scale_apply_cell_addr, memory_order_acquire) != 0;
+}
 /* Any render scale, applied at once (also "flag oot_scale <scale * 10000>", to measure which scale gives which size). */
-static void oot_scale_write(float s) {
-    uint32_t bits; memcpy(&bits, &s, sizeof bits); atomic_store(oot_scale_cell, bits);
-    if (oot_scale_apply_cell) atomic_store(oot_scale_apply_cell, 1);   /* the game's frame code applies it (patch_oot_scale_live) */
+static void oot_scale_write(_Atomic uint32_t *cell, float s) {
+    uint32_t bits; memcpy(&bits, &s, sizeof bits); atomic_store_explicit(cell, bits, memory_order_release);
+    _Atomic uint32_t *apply = oot_scale_apply_cell_load();
+    if (apply) atomic_store_explicit(apply, 1, memory_order_release);   /* the game's frame code applies it (patch_oot_scale_live) */
     fprintf(stderr, "[oot] render scale %g\n", s);
 }
 void runtime_oot_scale_set(float s) {   /* before the patch: the scale it starts with */
     if (!(s > 0 && s <= 1)) return;
 #if TARGET_OS_IPHONE
-    if (atomic_load(&g_oot_ios_patches_bound) && !oot_scale_apply_cell)
+    if (atomic_load_explicit(&g_oot_ios_patches_bound, memory_order_acquire) && !oot_scale_apply_cell_load())
         runtime_fail("OOT live render scale veneer not bound (rebuild export-ios)");
 #endif
     oot_scale_listed = s;
-    if (oot_scale_cell) oot_scale_write(s);
+    _Atomic uint32_t *cell = oot_scale_cell_load();
+    if (cell) oot_scale_write(cell, s);
 }
 #else
 float runtime_aspect_now(void) { return 0; }
@@ -447,9 +467,10 @@ static float oot_internal_scale(int h) {
 int runtime_oot_internal_res(void) { return oot_internal_h; }
 void runtime_oot_internal_res_set(int h) {
     oot_internal_h = h; oot_scale_listed = 0;
-    if (!oot_scale_cell) return;
+    _Atomic uint32_t *cell = oot_scale_cell_load();
+    if (!cell) return;
     fprintf(stderr, "[oot] internal resolution setting %d\n", h);
-    oot_scale_write(oot_internal_scale(h));
+    oot_scale_write(cell, oot_internal_scale(h));
 }
 /* Changing the resolution while the game runs (2026-11-09). With its dynamic resolution off the game takes the scale only when
    the controller reports a change: main+0x31d3ee0 calls the controller (0x805aa0) and, on the report, writes the scale to the
@@ -598,7 +619,7 @@ static void patch_oot_scale_live(Module *m, uint64_t page) {
     if (stub + sizeof code > rx_end || page + OOT_SCALE_APPLY_CELL + 4 > m->size) runtime_fail("OOT live resolution: no room left");
     for (uint64_t k = stub; k < stub + sizeof code; k++) if (m->base[k]) runtime_fail("OOT live resolution: text padding already in use");
     for (uint64_t k = page + OOT_SCALE_APPLY_CELL; k < page + OOT_SCALE_APPLY_CELL + 4; k++) if (m->base[k]) runtime_fail("OOT live resolution: data page already in use");
-    oot_scale_apply_cell = (_Atomic uint32_t *)(void *)(m->base + page + OOT_SCALE_APPLY_CELL);
+    atomic_store_explicit(&oot_scale_apply_cell_addr, (uintptr_t)(void *)(m->base + page + OOT_SCALE_APPLY_CELL), memory_order_release);
     memcpy(m->base + stub, code, sizeof code);
     uint32_t b = oot_step_branch(site, stub); memcpy(m->base + site, &b, 4);
 }
@@ -621,10 +642,12 @@ static void patch_oot_fixed_res(Module *m) {
     if (stub + sizeof veneer > rx_end || page + OOT_SCALE_CELL + 4 > m->size) runtime_fail("OOT fixed resolution: no room left");
     for (uint64_t k = stub; k < stub + sizeof veneer; k++) if (m->base[k]) runtime_fail("OOT fixed resolution: text padding already in use");
     for (uint64_t k = page + OOT_SCALE_CELL; k < page + OOT_SCALE_CELL + 4; k++) if (m->base[k]) runtime_fail("OOT fixed resolution: data page already in use");
-    oot_scale_base = s; oot_scale_cell = (_Atomic uint32_t *)(void *)(m->base + page + OOT_SCALE_CELL);
+    oot_scale_base = s;
+    _Atomic uint32_t *slot = (_Atomic uint32_t *)(void *)(m->base + page + OOT_SCALE_CELL);
     if (oot_scale_listed > 0) memcpy(&bits, &oot_scale_listed, sizeof bits);
     else if (oot_internal_h) { float c = oot_internal_scale(oot_internal_h); memcpy(&bits, &c, sizeof bits); }
-    atomic_store(oot_scale_cell, bits);
+    atomic_store_explicit(slot, bits, memory_order_relaxed);
+    atomic_store_explicit(&oot_scale_cell_addr, (uintptr_t)(void *)slot, memory_order_release);
     uint32_t b = oot_step_branch(site, disabled), to_veneer = oot_step_branch(scale_site, stub);
     memcpy(m->base + stub, veneer, sizeof veneer); memcpy(m->base + site, &b, 4); memcpy(m->base + scale_site, &to_veneer, 4);
     fprintf(stderr, "[oot] fixed render scale %g (%s; OOT_FIXED_RES=0: the game's dynamic resolution)\n", s, runtime_handheld_mode() ? "handheld" : "docked");
@@ -830,8 +853,9 @@ static void oot_ios_fixed_res(Module *m) {
     if (page + OOT_SCALE_CELL + 4 > m->size) runtime_fail("OOT fixed resolution: no data page");
     _Atomic uint32_t *slot = (_Atomic uint32_t *)(void *)(m->base + page + OOT_SCALE_CELL);
     if (atomic_load(slot)) runtime_fail("OOT fixed resolution: data page already in use");
-    oot_scale_cell = slot;
-    uint32_t bits; memcpy(&bits, &s, sizeof bits); atomic_store(oot_scale_cell, bits);
+    uint32_t bits; memcpy(&bits, &s, sizeof bits);
+    atomic_store_explicit(slot, bits, memory_order_relaxed);
+    atomic_store_explicit(&oot_scale_cell_addr, (uintptr_t)(void *)slot, memory_order_release);
     fprintf(stderr, "[oot] fixed render scale %g (iOS, OOT_FIXED_RES)\n", s);
 }
 /* Verify exact exported branch instruction AND stub body inside the text padding bounds. */
@@ -858,10 +882,10 @@ static void oot_ios_patches(Module *m) {
         if (page + OOT_SCALE_APPLY_CELL + 4 > m->size) runtime_fail("OOT live resolution: no data page");
         _Atomic uint32_t *slot = (_Atomic uint32_t *)(void *)(m->base + page + OOT_SCALE_APPLY_CELL);
         if (atomic_load(slot)) runtime_fail("OOT live resolution: data page already in use");
-        oot_scale_apply_cell = slot;
+        atomic_store_explicit(&oot_scale_apply_cell_addr, (uintptr_t)(void *)slot, memory_order_release);
         fprintf(stderr, "[oot] live render scale veneer bound (iOS)\n");
     } else {
-        oot_scale_apply_cell = NULL;
+        atomic_store_explicit(&oot_scale_apply_cell_addr, 0, memory_order_release);
         fprintf(stderr, "[oot] embedded OOT code has no live scale veneer (rebuild export-ios)\n");
     }
 
@@ -935,7 +959,7 @@ static void oot_ios_patches(Module *m) {
         fprintf(stderr, "[oot] embedded OOT code has no output size veneer (rebuild export-ios)\n");
     }
 
-    atomic_store(&g_oot_ios_patches_bound, 1);
+    atomic_store_explicit(&g_oot_ios_patches_bound, 1, memory_order_release);
 }
 #endif
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE

@@ -124,6 +124,8 @@ class OOTUnifiedShell(unittest.TestCase):
             'Sources/advanced_view.h',
             'Sources/advanced_view.m',
             'Sources/main.m',
+            'Sources/oot_ingame_panel.h',
+            'Sources/oot_ingame_panel.m',
             'Sources/picture_profile.c',
             'Sources/picture_profile.h',
             'Sources/picture_settings.h',

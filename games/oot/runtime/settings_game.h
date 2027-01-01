@@ -661,7 +661,7 @@ static void settings_oot_ocarina_rows(NSMutableArray<TOTKSettingRow *> *rows) {
   NSString *guide=touchpad?oot_fingering(song):oot_score(song);
   r.text=^NSString *{return guide;};r.buttonTitle=settings_text("播放","Play");
   r.buttonAction=^{
-   double hz[6];for(int j=0;j<6;j++)hz[j]=oot_notes[song->phrase[j%3]].hz;
+   double hz[6];oot_song_fill_hz(song,hz);
    dm_audio_input_play_notes(hz,6,0.45,0.1);settings_refresh_all();
   };
   [rows addObject:r];

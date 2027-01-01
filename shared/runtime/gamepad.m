@@ -4593,6 +4593,25 @@ static PadSample sample_controller(GCController *controller) {
         s.rx = reach_axis(2, gamepad_hid_reach(&rawRightReach[0], rx)); s.ry = reach_axis(3, gamepad_hid_reach(&rawRightReach[1], ry));
         if (!wasActive) fprintf(stderr, "[totk-input] Switch right stick: native axes stuck at zero; using live HID input\n");
 #else
+#if defined(GAME_OOT) && TARGET_OS_IPHONE
+static _Atomic int g_oot_panel_open;
+void runtime_oot_panel_open_set(int open) {
+    int on = open ? 1 : 0;
+    atomic_store_explicit(&g_oot_panel_open, on, memory_order_release);
+    if (on) {
+        pthread_mutex_lock(&gamepadLock);
+        pressedEdges = 0;
+        pthread_mutex_unlock(&gamepadLock);
+    }
+    refresh_gamepads();
+}
+static inline uint64_t oot_ios_filter_buttons(GCExtendedGamepad *pad, uint64_t buttons) {
+    if (atomic_load_explicit(&g_oot_panel_open, memory_order_acquire)) return 0;
+    if (pad.leftShoulder.isPressed && pad.rightShoulder.isPressed && pad.buttonOptions.isPressed)
+        buttons &= ~((1ULL << 6) | (1ULL << 7) | (1ULL << 11));
+    return buttons;
+}
+#endif
 static void refresh_gamepads(void) {
 #if TARGET_OS_OSX
     /* The raw HID fallback must obey the same focus policy as GameController. Do not latch background presses. */
@@ -4614,6 +4633,9 @@ static void refresh_gamepads(void) {
     int32_t nativeLx = 0, nativeLy = 0, nativeRx = 0, nativeRy = 0;
     uint64_t rawAt = 0, rawRightAt = 0, rawButtonsAt = 0;
     int capture = captureDown;
+#if defined(GAME_OOT) && TARGET_OS_IPHONE
+    int ootComboHeld = 0;
+#endif
 #ifdef GAMEPAD_GAME_TOUCHPAD
     GamepadTouchpad touchpad = {0};
 #endif
@@ -4633,6 +4655,11 @@ static void refresh_gamepads(void) {
         }
         float lx = pad.leftThumbstick.xAxis.value, ly = pad.leftThumbstick.yAxis.value;
         float rx = pad.rightThumbstick.xAxis.value, ry = pad.rightThumbstick.yAxis.value;
+#if defined(GAME_OOT) && TARGET_OS_IPHONE
+        if (pad.leftShoulder.isPressed && pad.rightShoulder.isPressed && pad.buttonOptions.isPressed) ootComboHeld = 1;
+        padPhysical = oot_ios_filter_buttons(pad, padPhysical);
+        if (atomic_load_explicit(&g_oot_panel_open, memory_order_acquire)) { lx = ly = rx = ry = 0; }
+#endif
         const float axes[] = {lx, ly, rx, ry};
         gamepad_game_pad_input(controller, padPhysical, axes, atomic_load(&controllerType));
 #ifdef GAMEPAD_GAME_TOUCHPAD
@@ -5249,6 +5276,14 @@ static void refresh_gamepads(void) {
     gamepad_game_touchpad_update(touchpad);
 #endif
     pressedEdges |= next.buttons & ~gamepadState.buttons;
+#if defined(GAME_OOT) && TARGET_OS_IPHONE
+    if (atomic_load_explicit(&g_oot_panel_open, memory_order_acquire)) {
+        pressedEdges = 0;
+    } else if (ootComboHeld) {
+        uint64_t comboMapped = controller_map_apply(controllerMap, (1ULL << 6) | (1ULL << 7) | (1ULL << 11));
+        pressedEdges &= ~comboMapped;
+    }
+#endif
 #if (defined(GAME_BOTW) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
     int tiltCancel = !atomic_load(&textCapture) && (next.buttons & ~gamepadState.buttons & 2) != 0;   /* the game's B (Cancel) pressed, not a panel pick */
 #endif
@@ -7051,6 +7086,11 @@ void runtime_gamepad_read(RuntimeGamepadState *out) {
 #endif
         *out = (RuntimeGamepadState){.connected = out->connected};
     }
+#if defined(GAME_OOT) && TARGET_OS_IPHONE
+    if (atomic_load_explicit(&g_oot_panel_open, memory_order_acquire)) {
+        *out = (RuntimeGamepadState){.connected = out->connected};
+    }
+#endif
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 #else
     uint64_t trace = gamepad_game_trace_row();

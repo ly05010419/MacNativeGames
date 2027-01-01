@@ -7,13 +7,17 @@
 #include "runtime.h"
 #include "settings_map.h"
 #ifdef GAME_OOT
+#import "oot_ingame_panel.h"
 extern int nvn_fps_lock(void);
 extern int front_display_link_hz(void);
+extern void runtime_oot_panel_open_set(int open);
 static int oot_touch_active_fps(void) {
     if (runtime_phone_fps() == 30) return 30;
     if (nvn_fps_lock() == 40) return 40;
     return front_display_link_hz() >= 120 ? 120 : 60;
 }
+static const CGFloat kOotTopButtonGap = 10;
+static const CFTimeInterval kOotComboHoldSeconds = 0.35;
 #endif
 
 /* Layout inside the safe area (clear of the iPhone's notch, rounded corners and home indicator), like a Switch
@@ -41,6 +45,13 @@ static const CGFloat kPressedAlpha = .7, kPressedScale = .9;   // a held button:
     BOOL gamepad, concealed;                          // a controller is connected; the layer is hidden for it
     uint64_t held;                                    // the buttons a finger holds now: drawn pressed (user 2026-11-21: "点击 屏幕 按钮 没有 按下效果")
     NSTimer *hideTimer;
+#ifdef GAME_OOT
+    OOTInGamePanel *ootPanel;
+    NSTimer *ootComboTimer;
+    CFTimeInterval ootComboSince;
+    BOOL ootComboFired;
+    BOOL ootPanelOpen;
+#endif
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -79,10 +90,114 @@ static const CGFloat kPressedAlpha = .7, kPressedScale = .9;   // a held button:
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [self controllersChanged:nil];
         });
-    if (hidden == gamepad) return;
+    if (hidden == gamepad) {
+#ifdef GAME_OOT
+        [self syncOotComboTimer:connected];
+#endif
+        return;
+    }
     gamepad = hidden; [hideTimer invalidate]; hideTimer = nil;
+#ifdef GAME_OOT
+    [self syncOotComboTimer:connected];
+    if (gamepad) [self conceal]; else if (!ootPanelOpen) { concealed = NO; [self setNeedsDisplay]; }
+#else
     if (gamepad) [self conceal]; else { concealed = NO; [self setNeedsDisplay]; }
+#endif
 }
+
+#ifdef GAME_OOT
+- (void)dealloc {
+    [ootComboTimer invalidate];
+    if (ootPanelOpen) {
+        ootPanelOpen = NO;
+        runtime_oot_panel_open_set(0);
+    }
+    [ootPanel closePanel];
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)syncOotComboTimer:(BOOL)connected {
+    if (connected) {
+        if (!ootComboTimer) {
+            __weak TOTKTouchPad *weakSelf = self;
+            ootComboTimer = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+                (void)timer;
+                [weakSelf pollOotCombo];
+            }];
+        }
+    } else if (ootComboTimer) {
+        [ootComboTimer invalidate];
+        ootComboTimer = nil;
+        ootComboSince = 0;
+        ootComboFired = NO;
+    }
+}
+
+- (BOOL)ootInGame {
+    UIView *parent = self.superview;
+    if (!parent || !self.window) return NO;
+    NSUInteger idx = [parent.subviews indexOfObjectIdenticalTo:self];
+    if (idx == NSNotFound) return NO;
+    for (NSUInteger i = idx + 1; i < parent.subviews.count; i++) {
+        UIView *v = parent.subviews[i];
+        if (v != ootPanel && !v.hidden && v.alpha > 0.01) return NO;
+    }
+    return YES;
+}
+
+- (void)pollOotCombo {
+    if (![self ootInGame]) { ootComboSince = 0; ootComboFired = NO; return; }
+    BOOL down = NO;
+    for (GCController *c in GCController.controllers) {
+        GCExtendedGamepad *g = c.extendedGamepad;
+        if (g && g.leftShoulder.isPressed && g.rightShoulder.isPressed && g.buttonOptions.isPressed) {
+            down = YES;
+            break;
+        }
+    }
+    if (!down) { ootComboSince = 0; ootComboFired = NO; return; }
+    if (ootComboFired) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (ootComboSince == 0) { ootComboSince = now; return; }
+    if (now - ootComboSince >= kOotComboHoldSeconds) {
+        ootComboFired = YES;
+        ootComboSince = 0;
+        [self toggleOotPanel];
+    }
+}
+
+- (void)toggleOotPanel {
+    UIView *host = self.superview ?: self;
+    if (!ootPanel) {
+        __weak TOTKTouchPad *weakSelf = self;
+        ootPanel = [[OOTInGamePanel alloc] initWithFrame:host.bounds
+            onVisibility:^(BOOL open) {
+                TOTKTouchPad *pad = weakSelf;
+                runtime_oot_panel_open_set(open ? 1 : 0);
+                if (!pad) return;
+                pad->ootPanelOpen = open;
+                if (open) {
+                    [pad->hideTimer invalidate]; pad->hideTimer = nil;
+                    [pad conceal];
+                } else if (!pad->gamepad) {
+                    pad->concealed = NO;
+                    [pad setNeedsDisplay];
+                }
+            }
+            onFrameChange:^{
+                TOTKTouchPad *pad = weakSelf;
+                if (pad) [pad setNeedsDisplay];
+            }];
+        ootPanel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [host addSubview:ootPanel];
+    } else if (ootPanel.superview != host) {
+        [host addSubview:ootPanel];
+    }
+    ootPanel.frame = host.bounds;
+    [host bringSubviewToFront:ootPanel];
+    [ootPanel toggle];
+}
+#endif
 
 - (void)conceal {
     concealed = YES;
@@ -167,10 +282,20 @@ static const CGFloat kPressedAlpha = .7, kPressedScale = .9;   // a held button:
     for (int i = 0; i < kButtonCount; i++) b[i] = all[i];
 }
 
+#ifdef GAME_OOT
+- (CGPoint)fpsButton { return CGPointMake(CGRectGetMidX(self.area) - (kFpsButtonSize + kOotTopButtonGap) * .5, self.topRow); }
+- (CGPoint)ootPanelButton { return CGPointMake(CGRectGetMidX(self.area) + (kFpsButtonSize + kOotTopButtonGap) * .5, self.topRow); }
+- (BOOL)ootPanelButtonAt:(CGPoint)p {
+    CGPoint m = self.ootPanelButton; return hypot(p.x - m.x, p.y - m.y) < kFpsButtonSize * .6;
+}
+#else
 - (CGPoint)fpsButton { return CGPointMake(CGRectGetMidX(self.area), self.topRow); }   // in the top row
+#endif
 - (BOOL)fpsButtonAt:(CGPoint)p {
 #if SHELL_PORT   // a port's frame rate is chosen before it starts (Animal Crossing) or is the game's own (Super Mario Odyssey); Animal Crossing's frame rate is chosen before it starts (its 60 FPS text is mapped then; loader.c): no button
     (void)p; return NO;
+#elif defined(GAME_OOT)
+    CGPoint f = self.fpsButton; return hypot(p.x - f.x, p.y - f.y) < kFpsButtonSize * .6;
 #else
     CGPoint f = self.fpsButton; return hypot(p.x - f.x, p.y - f.y) < kFpsButtonSize * .75;
 #endif
@@ -210,11 +335,22 @@ static void stick_axes(CGPoint from, CGPoint to, CGFloat radius, int32_t *x, int
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    (void)event; concealed = NO; [hideTimer invalidate]; hideTimer = nil;
+    (void)event;
+#ifdef GAME_OOT
+    if (ootPanelOpen) return;
+#endif
+    concealed = NO; [hideTimer invalidate]; hideTimer = nil;
     totk_device_motion_note_touch();   // a finger on the screen takes the aiming from a controller's gyro (phone_motion.m)
     for (UITouch *t in touches) {
-        CGPoint p = [t locationInView:self]; NSValue *v = [NSValue valueWithCGPoint:p]; [points setObject:v forKey:t];
+        CGPoint p = [t locationInView:self]; NSValue *v = [NSValue valueWithCGPoint:p];
+#ifdef GAME_OOT
+        if ([self ootPanelButtonAt:p]) { [self toggleOotPanel]; return; }   // toggles quick panel without Npad input
+        if ([self fpsButtonAt:p]) { [self switchFrameRate]; continue; }     // pressed no Npad button and moves no stick
+#endif
+        [points setObject:v forKey:t];
+#ifndef GAME_OOT
         if ([self fpsButtonAt:p]) { [self switchFrameRate]; continue; }   // pressed no Npad button and moves no stick
+#endif
         if ([self buttonAt:p]) continue;
         [(p.x < CGRectGetMidX(self.bounds) ? leftOrigins : rightOrigins) setObject:v forKey:t];
     }
@@ -222,7 +358,15 @@ static void stick_axes(CGPoint from, CGPoint to, CGFloat radius, int32_t *x, int
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
-    for (UITouch *t in touches) [points setObject:[NSValue valueWithCGPoint:[t locationInView:self]] forKey:t];
+#ifdef GAME_OOT
+    if (ootPanelOpen) return;
+#endif
+    for (UITouch *t in touches) {
+#ifdef GAME_OOT
+        if (![points objectForKey:t]) continue;
+#endif
+        [points setObject:[NSValue valueWithCGPoint:[t locationInView:self]] forKey:t];
+    }
     [self updateState];
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -282,6 +426,16 @@ static void draw_stick(CGContextRef c, CGPoint o, CGPoint p, CGFloat r) {
 #endif
     NSDictionary *small = @{NSFontAttributeName: [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightSemibold], NSForegroundColorAttributeName: ink};
     CGSize z = [rate sizeWithAttributes:small]; [rate drawAtPoint:CGPointMake(f.x - z.width / 2, f.y - z.height / 2) withAttributes:small];
+#ifdef GAME_OOT
+    // Compact quick-panel trigger button (☰) beside the FPS pill in the top row.
+    CGPoint m = self.ootPanelButton; CGRect mbox = CGRectMake(m.x - kFpsButtonSize / 2, m.y - kFpsButtonSize / 2, kFpsButtonSize, kFpsButtonSize);
+    UIBezierPath *mkey = [UIBezierPath bezierPathWithRoundedRect:mbox cornerRadius:8];
+    CGContextSetStrokeColorWithColor(c, ink.CGColor); CGContextSetFillColorWithColor(c, fill);
+    [mkey fill]; [mkey stroke];
+    NSString *menuIcon = @"☰";
+    NSDictionary *menuAttrs = @{NSFontAttributeName: [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold], NSForegroundColorAttributeName: ink};
+    CGSize mz = [menuIcon sizeWithAttributes:menuAttrs]; [menuIcon drawAtPoint:CGPointMake(m.x - mz.width / 2, m.y - mz.height / 2) withAttributes:menuAttrs];
+#endif
 #endif
 }
 @end
