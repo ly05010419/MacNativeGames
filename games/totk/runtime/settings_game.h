@@ -150,10 +150,10 @@
    are 1.4.3's byte for byte, the job makes the mod into its own library (settings_clarity.h CLARITY_LIBRARY) */
 #define SETTINGS_HAS_CLARITY 1
 /* the 金手指 page on the NS2 Edition: the app's own cheats for its build (6FC84352F8FF2990, cheats_mng.h under
-   GAME_TOTK2, scripts/make_mng_cheats.py BUILDS['tk2']); 下载 asks the same collection as 1.4.3 for this build's file,
-   which it has none of yet (2026-12-12: the page says so) */
+   GAME_TOTK2, scripts/make_mng_cheats.py BUILDS['tk2']); 下载 fetches the ported NS2 collection from
+   NicolasV15/Switch2-cheats (cheats/totk2/<build id>.txt). */
 #define SETTINGS_HAS_CHEATS 1
-#define SETTINGS_CHEATS_SOURCE "https://raw.githubusercontent.com/Arch9SK7/MyNXCheats/main/The%%20Legend%%20Of%%20Zelda%%20Tears%%20Of%%20The%%20Kingdom/0100F2C0115B6000/cheats/%s.txt"
+#define SETTINGS_CHEATS_SOURCE "https://raw.githubusercontent.com/NicolasV15/Switch2-cheats/main/cheats/totk2/%s.txt"
 /* the 蓝图 page on the NS2 Edition: its saves are 1.4.3's format (0x49e946), its history in the same GameData tables
    (blueprint_live.h BL_MGR_AT); shared into Tears of the Kingdom's list (blueprint_site.h BLUEPRINT_GAME) */
 #define SETTINGS_HAS_BLUEPRINTS 1

@@ -90,7 +90,7 @@ class TheTwoZeldaGames(unittest.TestCase):
             self.assertEqual(len(re.findall(r'%(?!%|s)', source.replace('%%', ''))), 0)
         self.assertIn('v1.9.0_', sources[1])
         self.assertIn('v1.6.0_', sources[2])
-        self.assertEqual(sources[3], sources[0])   # the TotK NS2 Edition asks the same collection for its own build
+        self.assertEqual(sources[3], 'https://raw.githubusercontent.com/NicolasV15/Switch2-cheats/main/cheats/totk2/%s.txt')   # the TotK NS2 Edition fetches the ported NS2 collection
         self.assertEqual(sources[4], sources[1])   # the BotW NS2 Edition asks the same collection as 1.9.0 for its own build
 
     def test_built_into_the_zelda_binaries_only(self):
@@ -234,10 +234,16 @@ class ChineseNames(unittest.TestCase):
 #include <stdio.h>
 #include "cheat_names_zh.h"
 int main(void) {
-    const char *b = "277178B7DBA1B6D4";
+    const char *b = "277178B7DBA1B6D4", *tk2 = "6FC84352F8FF2990";
     int ok = cheat_name_zh(b, "\xE2\x84\x96 1. Inf. Health") && !strcmp(cheat_name_zh(b, "\xE2\x84\x96 1. Inf. Health"), "无限血量")
           && !strcmp(cheat_name_zh(b, "\xE2\x84\x96" "17. Hold (X) Moon Jump"), "按住 X 一直往上跳")
           && !strcmp(cheat_name_zh(b, "Combat"), "战斗")
+          && cheat_name_zh(tk2, "The Legend of Zelda: Tears of the Kingdom NS2 v1.4.3 TID=0400F2C0115B6001 BID=6FC84352F8FF2990")
+          && !strcmp(cheat_name_zh(tk2, "The Legend of Zelda: Tears of the Kingdom NS2 v1.4.3 TID=0400F2C0115B6001 BID=6FC84352F8FF2990"), "塞尔达传说 王国之泪 NS2 版 1.4.3")
+          && cheat_name_zh(tk2, "\xE2\x84\x96 1. Inf. Health") && !strcmp(cheat_name_zh(tk2, "\xE2\x84\x96 1. Inf. Health"), "无限血量")
+          && cheat_name_zh(tk2, "\xE2\x84\x96" "17. Hold (X) Moon Jump") && !strcmp(cheat_name_zh(tk2, "\xE2\x84\x96" "17. Hold (X) Moon Jump"), "按住 X 一直往上跳")
+          && cheat_name_zh(tk2, "Combat") && !strcmp(cheat_name_zh(tk2, "Combat"), "战斗")
+          && !cheat_name_zh(tk2, "Something new")
           && !cheat_name_zh("9B4E43650501A4D4", "\xE2\x84\x96 1. Inf. Health")
           && !cheat_name_zh(b, "Something new");
     puts(ok ? "pass" : "fail");
