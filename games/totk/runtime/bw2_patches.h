@@ -47,6 +47,7 @@ enum {   /* the veneer block, in bytes from its start */
     BW2_VENEERS = 624,
     BW2_MOUSE = 640, BW2_MOUSE_WORDS = 84,        /* bw2_patch_mouse_camera (640..976) */
     BW2_VENEERS_ALL = BW2_MOUSE + BW2_MOUSE_WORDS * 4,
+    BW2_PICKED_TAIL = 80,                         /* botw_picked.h: 5 x 16-byte jump pads at end - 80..end (1792..1872) */
 };
 _Static_assert(BW2_BLEND + BW2_BLEND_WORDS * 4 <= BW2_SOUND && BW2_SOUND + BW2_SOUND_WORDS * 4 <= BW2_ARROW &&
                BW2_ARROW + BW2_ARROW_WORDS * 4 <= BW2_ANGLE && BW2_ANGLE + BW2_ANGLE_WORDS * 4 <= BW2_EMIT &&
@@ -56,8 +57,8 @@ _Static_assert(BW2_BLEND + BW2_BLEND_WORDS * 4 <= BW2_SOUND && BW2_SOUND + BW2_S
                BW2_PHYS_WORLD_MT + BW2_PHYS_WORLD_WORDS * 4 <= BW2_PHYS_BODY_FREE &&
                BW2_PHYS_BODY_FREE + BW2_PHYS_BODY_WORDS * 4 <= BW2_PHYS_BODY_CONSTR &&
                BW2_PHYS_BODY_CONSTR + BW2_PHYS_BODY_WORDS * 4 <= BW2_VENEERS, "bw2 veneers overlap");
-_Static_assert(BW2_MOUSE >= BW2_VENEERS && (BW2_MOUSE & 15) == 0 && BW2_VENEERS_ALL <= 1872,
-               "bw2 mouse camera veneers must follow the others and fit in the 1,872-byte patch-area tail");
+_Static_assert(BW2_MOUSE >= BW2_VENEERS && (BW2_MOUSE & 15) == 0 && BW2_VENEERS_ALL <= 1872 - BW2_PICKED_TAIL,
+               "bw2 mouse camera veneers must follow the others and fit before the 80-byte picked-object tail");
 #define BW2_COUNT(a) ((unsigned)(sizeof(a) / sizeof *(a)))
 #define BW2_NOP 0xd503201fu
 
@@ -658,6 +659,7 @@ static void bw2_patch_phys_tick(Module *m, uint64_t page, uint64_t block) {
 }
 #include "botw_mouse_camera.h"
 _Static_assert(BW2_MOUSE_WORDS == BW2_MOUSE_CAMERA_VENEER_WORDS, "bw2 mouse camera veneer word count mismatch");
+#include "botw_picked.h"
 
 /* Pre-rendered movies (the memories, the intro; 30 WebM files in Movie/, all 1920x1080 at 30.000 fps): as in 1.9.0
    (game_patches_botw.c:2585), the movie player advances one movie frame per game frame, and MoviePlayer::start
@@ -700,6 +702,7 @@ static void bw2_patches(Module *m) {
     bw2_patch_pouch(m, page, block + BW2_POUCH);
     bw2_patch_fov(m, page, block + BW2_FOV);
     bw2_patch_mouse_camera(m, page, block + BW2_MOUSE);
+    patch_picked(m);
     if (bw2_off("TOTK_REALTIME")) {   /* the others read the page the step fills */
         fprintf(stderr, "[totk] " EDITION_NAME " frame step as shipped (TOTK_REALTIME=0): one fixed step per frame\n");
         return;

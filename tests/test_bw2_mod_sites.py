@@ -40,7 +40,7 @@ HEADER_COMMENT = (
 )
 
 
-SITE_HEADERS = ('bw2_patches.h', 'bw2_canvas.h', 'botw_mouse_camera.h')
+SITE_HEADERS = ('bw2_patches.h', 'bw2_canvas.h', 'botw_mouse_camera.h', 'botw_picked.h')
 
 
 def derive_bw2_sites():
@@ -207,7 +207,8 @@ class Bw2RuntimeSitesTable(unittest.TestCase):
         for offset in (0x1220, 0x52074, 0x252548, 0x8c9f68, 0x9eacc8, 0xb69760,
                        0xdb6df0, 0xdb6e20, 0xf36900, 0xf38f4c, 0xf3da48, 0xf59070,
                        0x1125f68, 0x13cc988, 0x1400fa8, 0x16606d0,
-                       0xf26600, 0xdb6de8, 0xfbfb6c, 0x1450f24, 0xfc3124, 0xfc4160, 0x1421464, 0x13cc998, 0x9ff660, 0x88a350):
+                       0xf26600, 0xdb6de8, 0xfbfb6c, 0x1450f24, 0xfc3124, 0xfc4160, 0x1421464, 0x13cc998, 0x9ff660, 0x88a350,
+                       0x7c03c0, 0xf3c7a4, 0x13ce22c, 0x13cfa50):
             self.assertTrue(patch_sites.overlaps([(offset, 4)], reserved), hex(offset))
 
     @unittest.skipUnless(sys.platform == 'darwin', 'compiles game_patches_ns2.c on macOS')

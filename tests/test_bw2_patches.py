@@ -56,6 +56,7 @@ class Bw2Patches(unittest.TestCase):
                        if k not in SWITCHES and k not in ('TOTK_REALTIME', 'TOTK_FOV_SCALE', 'TEST_FOV_FILE',
                                                           'TOTK_SHADOW_RES', 'TEST_SHADOW_FILE', 'TOTK_MOVIE_30')}
         environment['TOTK_MOUSE_DIRECT'] = '0'   # non-mouse patch fixture; mouse camera is tested in test_bw2_mouse_camera.py
+        environment['TOTK_PICKED'] = '0'   # non-picked patch fixture; picked object is tested in test_bw2_picked.py
         environment.update(env)
         return subprocess.run([str(self.executable), *arguments], capture_output=True, text=True, env=environment, timeout=60,
                               cwd=cwd or self.directory.name)

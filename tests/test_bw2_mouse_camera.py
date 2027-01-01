@@ -53,7 +53,8 @@ class Bw2MouseCameraTests(unittest.TestCase):
 
     def run_probe(self, *args, **env):
         clean_env = {k: v for k, v in os.environ.items()
-                     if k not in ('TOTK_MOUSE_DIRECT', 'TOTK_REALTIME', 'TOTK_OUTPUT_RES')}
+                     if k not in ('TOTK_MOUSE_DIRECT', 'TOTK_REALTIME', 'TOTK_OUTPUT_RES', 'TOTK_PICKED')}
+        clean_env['TOTK_PICKED'] = '0'   # non-picked patch fixture; picked object is tested in test_bw2_picked.py
         clean_env.update(env)
         return subprocess.run([str(self.probe), *args], capture_output=True, text=True,
                               env=clean_env, timeout=60, cwd=self.tmp.name)
