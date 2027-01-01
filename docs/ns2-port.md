@@ -480,13 +480,16 @@ needed beyond Tears of the Kingdom NS2:
   of 0.987 to 1.000 game minutes a second explains. As shipped (`TOTK_REALTIME=0`, which also holds the presenter at
   60 Hz: about 47 frames a second on this display) 0.80 to 0.85, as a fixed 1/60 s per frame gives. The physics needs no
   patch of its own: it already takes its substeps from the frame ratio. `tests/test_bw2_patches.py` runs the patched
-  code. The arrows, platforms and emitters were tested that way only, not looked at in the game; 1.9.0's Havok sleep
-  counters are not ported.
+  code. The arrows, platforms and emitters were tested that way only, not looked at in the game. High-fps Havok
+  deactivation / sleep-counter pacing and slow-body scaling (`runtime/botw_phys_tick.h`, `bw2_patches.h`) are now ported
+  across single- and multi-threaded world steps and free/constrained bodies, and pre-rendered movies hold the presenter
+  at 30 fps (`shared/runtime/movie_host.c`, `bw2_patches.h`, `tests/test_movie_pacing.py`).
 - **Resolution** (`runtime/bw2_canvas.h`; the settings panel's part is `ns2_edition_output.h`, shared with Tears of the
   Kingdom NS2). The game draws at 2560x1440 docked and lets its 3840x2160 swapchain show it. The docked branch of its
   display-mode routine (main+0xf3da48) now takes the size from the settings panel, and a change in play asks the game,
   once for each pick, to apply its display mode again (a pre-rendered movie has the canvas to itself: the game sets its
-  1920x1080 in every frame and applies its mode when it ends): 720p and 2560x1440 (its own, the default), each also with MetalFX, 4K, 4K with MetalFX to
+  1920x1080 in every frame and applies its mode when it ends): 720p, 1080p (`EDITION_OWN_IS_2K`,
+  `tests/test_bw2_1080p_mode.py`) and 2560x1440 (its own, the default), each also with MetalFX, 4K, 4K with MetalFX to
   5K, and native 5K in an app with the `native-5k` mark. The texture heaps grow for 4K at every start (+576 MiB of address space, committed on demand).
   `tests/test_bw2_patches.py` runs the patched branch at every size. One scripted run in the world (M6 Mac, 16 GB, Hebra):
   every choice but 5K, which this Mac does not include, pressed in the panel and drawn right; GPU time 5.4 ms a frame at
@@ -502,11 +505,42 @@ needed beyond Tears of the Kingdom NS2:
   world, pouch and map right at 16:10, 21:9, 32:9 and back at 16:9, also changed with the pouch open. Not looked at:
   cutscenes, shrines, the album and the other menus.
 
+- **Effects, post-processing, FOV and shadows** (`runtime/botw_effects.h`, `runtime/settings_game.h`,
+  `gfx/nvn/botw_finish.h`, `gfx/nvn/totk_ssao.h`, `gfx/nvn/totk_fx.h`, `runtime/bw2_patches.h`): `TAA_COMPOSE` and
+  scene-boundary shader mapping wire MetalFX upscaling and frame interpolation alongside the finish pass (Off / FXAA /
+  SMAA, RCAS sharpening, and an optional `color-filter.cube` 3D LUT colour filter), tunable 8-tap SSAO, and grass /
+  sun-shadow effect switches. Live field-of-view scaling (`1x`–`1.5x`, `botw_fov.h`) and 2048 per-cascade sun shadow
+  maps (`botw_shadow_res.h`, shipped 480/1080/1080/1440, applied from the next launch via `shadows.txt` or
+  `TOTK_SHADOW_RES=2048`) are exposed on the Effects page (`tests/test_botw_effects.py`, `tests/test_botw_finish.py`).
+- **Mods and Characters** (`runtime/aoc_romfs.c`, `runtime/bw2_overlay_guard.h`,
+  `games/totk/scripts/bw2_runtime_sites.txt`, `runtime/bw2_pchtxt_sites.h`, `shared/runtime/pchtxt.h`):
+  `TOTK_ROMFS_MODS` overlays onto `aocup:` as well as base RomFS (`tests/test_bw2_aocup_overlay.py`), MNG Launcher
+  exposes the Mods page (alongside Controls, Storage and Saves), and the in-game settings panel enables the
+  Characters/Models tab (GameBanana 6386). `bw2_runtime_sites.txt` records the runtime's own patched words (including
+  FOV, shadows, Havok and mouse camera) so `build_app.py --mod` rejects conflicting code mods, and runtime `.pchtxt`
+  patches are supported (`tests/test_bw2_mod_sites.py`, `tests/test_runtime_pchtxt.py`).
+- **Controls, haptics and cheats** (`runtime/botw_mouse_camera.h`, `shared/runtime/gamepad_mouse.h`,
+  `shared/runtime/gyro_tilt.h`, `shared/runtime/bow_state.h`, `runtime/cheats_mng.h`): direct Mac mouse camera control
+  (auto-enabled while no controller is connected; `tests/test_bw2_mouse_camera.py`), controller tilt mode for
+  motion-control puzzles (`tests/test_gyro_tilt.py`), DualSense R2 bow trigger resistance and BotW key labels
+  (`tests/test_bow_state.py`), and the in-game Cheats page for build `417ADA05F4C747CD` with 4 built-in cheats
+  (Equipment Never Wears Out, Invincible including ice water, Infinite Stamina, and Infinite Arrows;
+  `tests/test_cheats.py`).
+- **Runtime, replay and save thumbnails**: Metal 4 pipeline archive (`PSO4_BUILT`) with post-warmup archive close on
+  macOS and precompiled patched shader variants stamped during `build_app.py` packaging (`nvn_pso4.h`,
+  `totk_pipeline_archive.h`, `tests/test_bw2_pso4.py`, `tests/test_variant_libs.py`); write-back late-slots and sync-lag
+  with sbuf snapshot (`tests/test_bw2_writeback.py`), with guest queue ordering on and the async queue-order thread
+  (`OOT_QO_ASYNC`) kept off by default (opt-in via `OOT_QO_ASYNC=1`); sharded live copy index eliminating the
+  multi-threaded recording-handle boot race (`tests/test_nvn_recording_race.py`); pinned caption textures kept alive
+  across submissions to fix black thumbnails on the second and subsequent manual saves
+  (`tests/test_bw2_save_thumbnail.py`); plus transition hold, dirty-range splitting (`nvn_dirty.c`), memory saver,
+  `pt-BR` locale, and prebuilt rewritten-word table `games/botw2/assets/rewritten-words/bw2.bin`.
+
 Two runs of the packaged app (M6 Mac, 100 Hz display): the opening from a new game to Link in the Shrine of Resurrection
 (150 s), and a Switch 1 save of 1.6.0 (Hebra, 170 s): the save loads into the world, walking, climbing, the pouch and the
 map drawn right, both closed cleanly; footprint 5.2 GB. The build's structural check of the rewritten code passes for its
-three modules; the equivalence check (`verify_rewrites.py`, needs unicorn) was not run. Not played through. No iPhone or
-iPad build.
+three modules; the equivalence check (`verify_rewrites.py`, needs unicorn) was not run. Not played through. No VR or
+iPhone / iPad build yet.
 - **Pipelines: carried from the Switch 1 1.9.0 list**, as Tears of the Kingdom's (`ns2_carry_list.py --game botw`), and the
   rows the first runs met merged in. Its material shader file holds more programs than the Switch 1 one (28,800 and 28,296
   program stages) in another order, so a program there is found by its options, not its index. The option keys are in the
