@@ -305,7 +305,7 @@ static int input_game_command(char *line) {
         fprintf(stderr, "[totk-input] file: settings page %d\n", page); runtime_settings_page(page);
     } else if (sscanf(line, "settings press %d %n", &page, &used) == 1 && used && !line[used]) {   /* "settings press <n>": the open page's target n pressed (tests) */
         fprintf(stderr, "[totk-input] file: settings press %d\n", page); runtime_settings_press(page);
-#if defined(GAME_BOTW160) || defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
+#if defined(GAME_BOTW160) || defined(GAME_BOTW2) || defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
     } else if (!strncmp(line,"vr_resolution ",14)) {
         int w,h,n=0;extern int vr_set_resolution(int w,int h);
         if(sscanf(line+14,"%dx%d %n",&w,&h,&n)==2&&n&&!line[14+n]) {

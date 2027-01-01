@@ -4,6 +4,7 @@
 #pragma once
 static uint8_t *botw_stereo_main;
 
+#ifndef GAME_BOTW2
 static void botw_stereo_install(Module *m) {
     if (ios_code() || !vr_labo_enabled()) return;
 #ifdef GAME_BOTW190
@@ -32,10 +33,17 @@ static void botw_stereo_install(Module *m) {
     botw_stereo_main = m->base;
     fprintf(stderr, "[vr] BotW: our same-frame stereo renderer enabled independently of the game option\n");
 }
+#endif
 static void botw_stereo_tick(uint64_t now) {
+#ifdef GAME_BOTW2
+    if (!botw_stereo_main || !now) return;
+#else
     if (!botw_stereo_main || !now || ios_code()) return;
+#endif
     pthread_mutex_lock(&botw_vr_mu);botw_vr_epoch++;pthread_mutex_unlock(&botw_vr_mu);
-#ifdef GAME_BOTW190
+#ifdef GAME_BOTW2
+    const uint64_t root = 0x1f31520, mode_offset = 0x11bd;
+#elif defined(GAME_BOTW190)
     const uint64_t root = 0x1e43df0, mode_offset = 0x11bd;
 #else
     const uint64_t root = 0x2cceaf0, mode_offset = 0x123d;
@@ -57,6 +65,7 @@ static void botw_stereo_tick(uint64_t now) {
     }
     if (option) { /* This experiment must not silently use a Labo-option request. */
         static int said; if (!said++) fprintf(stderr, "[vr] game option unexpectedly set; refusing to use it for our renderer\n");
+        vr_labo_end();
         return;
     }
     if (current != 2 && pending == 0xff) {

@@ -151,10 +151,14 @@ static void patch_splr_display(Module *m) {
 #include "tk2_patches.h"
 #elif defined(GAME_BOTW2)
 /* Breath of the Wild NS2: the same for 1.9.0's code built again (bw2_patches.h), and runtime TOTK_PCHTXT (pchtxt.h). */
-#include "bw2_patches.h"
 #include "pchtxt.h"
+#include "bw2_patches.h"
 #include "bw2_pchtxt_sites.h"
-static void patch_pchtxt(Module *m) { pchtxt_apply(m, "botw", g_pchtxt_reserved, sizeof g_pchtxt_reserved / sizeof *g_pchtxt_reserved); }
+static void patch_pchtxt(Module *m) {
+    size_t vr_count = 0;
+    const PchtxtSite *vr = bw2_vr_pchtxt_reserved(&vr_count);
+    pchtxt_apply_extra(m, "botw", g_pchtxt_reserved, sizeof g_pchtxt_reserved / sizeof *g_pchtxt_reserved, vr, vr_count);
+}
 #endif
 #if defined(GAME_TOTK2) || defined(GAME_BOTW2)
 /* What the input file's "framestep" command (shared/runtime/input_file.h) and the present path (hle_nvn.c) call. */

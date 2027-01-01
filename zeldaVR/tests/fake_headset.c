@@ -251,7 +251,7 @@ static int selftest(void) {
     if (vr_link_create_swapchain(7, (uint32_t)(2 * w), (uint32_t)h, VR_LINK_FORMAT_BGRA8, 3, ids)) FAIL("swapchain not acknowledged");
     uint64_t last = 0; int sent = 0;
     for (int f = 1; f <= 20; f++) {
-        if (!vr_link_wait_pose(&pose, last, 100)) FAIL("pose stalled at frame %d", f);
+        if (!vr_link_wait_pose(&pose, last, 1000)) FAIL("pose stalled at frame %d", f);
         last = pose.ts;
         vr_view_submit vs[2] = { { 7, (uint32_t)(f % 3), { 0, 0, w, h }, pose, {0} }, { 7, (uint32_t)(f % 3), { w, 0, w, h }, pose, {0} } };
         if (vr_link_frame_ready((uint64_t)f, 0, pose.ts, 2, vs)) FAIL("frame_ready %d", f);

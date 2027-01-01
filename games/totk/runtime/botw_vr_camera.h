@@ -19,7 +19,9 @@ static vr_cam_state botw_vr_control;
 static float botw_vr_control_player[3];
 /* The same native eye-separation owner consumed by the guarded load below. */
 static float *botw_vr_native_half(void) {
-#ifdef GAME_BOTW190
+#ifdef GAME_BOTW2
+    const uint64_t slot=0x1f22ef8;
+#elif defined(GAME_BOTW190)
     const uint64_t slot=0x1e36008;
 #else
     const uint64_t slot=0x2cc1578;
@@ -44,7 +46,9 @@ static struct {
     float base_view[12]; int base_valid;
 } botw_vr_main_camera;
 static uintptr_t botw_vr_selected(void) {
-#ifdef GAME_BOTW190
+#ifdef GAME_BOTW2
+    const uint64_t slot=0x1f26c30;
+#elif defined(GAME_BOTW190)
     const uint64_t slot=0x1e39d10;
 #else
     const uint64_t slot=0x2cc4da0;
@@ -127,6 +131,14 @@ static void botw_vr_camera_update(uint8_t *camera,unsigned stage) {
     if(calls<5)fprintf(stderr,"[vr] BotW controlled main camera at %p, head sequence %u, view t %.3f %.3f %.3f\n",(void *)camera,control.seq,m[3],m[7],m[11]);
     pthread_mutex_unlock(&botw_vr_mu);
 }
+static void botw_vr_camera_state_init(Module *m) {
+    botw_vr_base=m->base;
+    const char *settings=getenv("TOTK_CAMERA_SETTINGS");FILE *f=settings?fopen(settings,"r"):NULL;
+    if(f){int cm;if(fscanf(f,"%d",&cm)==1&&cm>=-500&&cm<=1000)atomic_store(&botw_vr_distance,cm);fclose(f);}
+    g_vr_headlook=&botw_vr_cam;
+    runtime_player_init(m);
+}
+#ifndef GAME_BOTW2
 static void botw_vr_camera_install(Module *m) {
     if(ios_code()||!vr_labo_enabled())return;
 #ifdef GAME_BOTW190
@@ -152,10 +164,7 @@ static void botw_vr_camera_install(Module *m) {
     uintptr_t host=(uintptr_t)runtime_hle_wrap_named((void *)botw_vr_camera_update,"our BotW world-camera controller");memcpy(code+16,&host,8);
     put_words(m,stub,code,sizeof code/4,"our BotW camera controller");
     put_word(m,site,branch_to(site,stub)|0x80000000u,"our BotW camera update call"); /* BL */
-    botw_vr_base=m->base;
-    const char *settings=getenv("TOTK_CAMERA_SETTINGS");FILE *f=settings?fopen(settings,"r"):NULL;
-    if(f){int cm;if(fscanf(f,"%d",&cm)==1&&cm>=-500&&cm<=1000)atomic_store(&botw_vr_distance,cm);fclose(f);}
-    g_vr_headlook=&botw_vr_cam;
-    runtime_player_init(m);
+    botw_vr_camera_state_init(m);
     fprintf(stderr,"[vr] BotW: our camera controller installed at the native LookAt update; main-camera manager owns its identity\n");
 }
+#endif
