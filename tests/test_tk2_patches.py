@@ -102,6 +102,7 @@ class Tk2Patches(unittest.TestCase):
         self.assertIn('trampoline check at the game\'s own 60 Hz scale', result.stderr)
         self.assertIn('fade counters at least 1 at 4 sites', result.stderr)
         self.assertIn('at least one physics step a frame at 2 sites', result.stderr)
+        self.assertIn('a target with no ForSale link has an empty list', result.stderr)
         self.assertIn('resolution: up to 2560x1440 (the game\'s own heaps; no 3840x2160 heap overlay in this app)', result.stderr)
         self.assertIn('canvas: the settings panel picks it up to 2560x1440', result.stderr)
         self.assertIn('fixed resolution (TOTK_FIXED_RES): dynamic resolution held at 100 % (1 instruction at main+0x6b8b8c)', result.stderr)
@@ -333,6 +334,8 @@ class Tk2Patches(unittest.TestCase):
                                    ('prompt-tail-in-use', {}, 'prompt cache: veneer space occupied'),
                                    ('mismatch-physics', {}, 'physics-step code differs from verified 1.4.3'),
                                    ('physics-tail-in-use', {}, 'physics-step veneer space in use'),
+                                   ('mismatch-sale', {}, 'for-sale list code differs from verified 1.4.3'),
+                                   ('mismatch-sale-count', {}, 'for-sale list code differs from verified 1.4.3'),
                                    ('mismatch-fixed-res', {}, 'fixed resolution code differs from verified 1.4.3'),
                                    ('mismatch-render-res', {'TOTK_RENDER_RES': '1280x720'}, 'render-resolution code differs from verified 1.4.3'),
                                    ('mismatch-render-sync', {'TOTK_RENDER_RES': '1280x720'}, 'render-resolution scale code differs from verified 1.4.3'),

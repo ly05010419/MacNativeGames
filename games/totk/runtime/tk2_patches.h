@@ -464,6 +464,25 @@ static void patch_physics_steps(Module *m, uint64_t block) {
             (unsigned long long)stub);
 }
 
+/* A shop's list for a target without a "ForSale" link. main+0x21d828c looks the link up (main+0x21d817c, null when there
+   is none) and counts the link's items (main+0x2be5be0) without a look at the null, so the game stopped with a
+   read of 0xf4 at main+0x2be5be4: seen while building with Ultrahand, no shop near (2026-12-20). The count is never below
+   0, so one cbz does the work of the cmp and the b.lt after it, and the word this frees looks at the link first: without
+   one, the function leaves as it does for a link with no items. */
+static void patch_sale_list(Module *m) {
+    const EditionWord words[] = {
+        {0x21d8374, 0x9428361b /* bl main+0x2be5be0: the count */, 0xb4000c95 /* cbz x21, main+0x21d8504 */},
+        {0x21d8378, 0x7100041f /* cmp w0, #1 */, 0x9428361a /* bl main+0x2be5be0 */},
+        {0x21d837c, 0x54000c4b /* b.lt main+0x21d8504 */, 0x34000c40 /* cbz w0, main+0x21d8504 */},
+        {0x21d8334, 0x97ffff92 /* bl main+0x21d817c: the link */, 0x97ffff92}, {0x21d8338, 0xaa0003f5 /* mov x21, x0 */, 0xaa0003f5},
+        {0x21d8364, 0xaa1503e1 /* mov x1, x21 */, 0xaa1503e1}, {0x21d8504, 0xd10083a0 /* sub x0, x29, #0x20: the way out */, 0xd10083a0},
+        {0x2be5be0, 0xaa0003e8 /* mov x8, x0 */, 0xaa0003e8}, {0x2be5be4, 0xb940f42b /* ldr w11, [x1, #0xf4] */, 0xb940f42b},
+    };
+    edition_check(m, words, sizeof words / sizeof *words, "Tears of the Kingdom NS2: for-sale list code differs from verified 1.4.3");
+    edition_write(m, words, 3);
+    fprintf(stderr, "[totk] Tears of the Kingdom NS2: a target with no ForSale link has an empty list (3 words at main+0x21d8374)\n");
+}
+
 /* With mods, more memory for the game's loaded resources (resource_memory.h; app_pool in services.c grows by the same).
    Although Product.Nin_Ounce_NVN2.HeapDef lists VirtualAddressMemory as 2,076 MiB and nninitStartup loads w2 = 0x81c00000
    at main+0xca7138, its memory-config callee main+0xca7218 (only called at main+0xca714c) ignores x2/x3/x5 and copies x4
@@ -540,6 +559,7 @@ static void patch_bench_cam(Module *m, uint64_t block) {
 static void tk2_patches(Module *m) {
     runtime_survey_init(m);
     patch_realtime(m);
+    patch_sale_list(m);
     patch_resource_memory(m);
     const uint64_t data = (m->file_size + 0x3fff) & ~0x3fffULL;
     const uint64_t block = edition_veneer_block(m, TK2_VENEERS);
