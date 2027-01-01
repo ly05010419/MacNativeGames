@@ -20,7 +20,7 @@ The Legend of Zelda: Ocarina of Time for Nintendo Switch 2 (title `0400486024DEC
   The table was measured with the docked quality profile and the end-of-frame network running. In a busier place (about 2,200 draws a frame) at 1080p (native): 44 fps so, 52 fps with the handheld quality profile, 48 fps with the network skipped, 58 fps with both, which are the defaults now.
   Busier places and new areas are slower; the first visit to a place can stutter briefly.
 - MetalFX frame interpolation works: at 50+50 on a 100 Hz display 595 of 600 game frames got an interpolated frame, about 3.7 ms of GPU each.
-- iPhone and iPad: a build path exists (`--platform ios`) and is being tested; the install page does not cover it yet.
+- iPhone and iPad: supported on iOS / iPadOS 26 via `--platform ios`; see [iPhone / iPad (iOS)](#iphone--ipad-ios).
 
 ## Mods and save editing
 
@@ -61,6 +61,59 @@ In the game press **1**, open the input page and enable **Switch 2 Pro Controlle
 One Nintendo Switch 2 Pro Controller joins player 1 over Bluetooth LE. The regular button map, capture button, both sticks, gyro aiming and rumble settings apply. Home requests the settings panel. An active DSU source or another controller already supplying motion takes precedence. Joy-Con 2 and rear button bindings are outside this port.
 
 The setting lives in `switch2-pro.txt` alongside the controller layout. `DM_SW2=0` or `1` overrides it. For diagnostics use `TOTK_DEBUG_LOG=1` and `DM_SW2_VERBOSE=1` for one report sample per second and the estimated loss counter. The protocol and transport are adapted from [nxnative](https://github.com/seedds/nxnative/tree/e80b2518f/dm/host) under MIT. Run `tests/test_switch2_pro.m` as documented in its header with no device needed.
+
+## iPhone / iPad (iOS)
+
+### Prerequisites
+
+- **Build host**: an Apple silicon Mac running **macOS 26** or later with the full **Xcode** (Xcode 26+ with the iOS platform and Metal Toolchain) and your Apple ID added in Xcode › Settings › Accounts (a free Apple ID signs for 7 days; a paid developer account signs for a year).
+- **Device**: an **iOS / iPadOS 26.0** device with Developer Mode enabled. Primary target: **iPad Pro 11" (M5)**; iPhone is also supported with landscape safe-area layout.
+
+### Building and first-time install
+
+From a `.nup` or dump folder, `build_app.py` drives the full iOS build and calls `games/oot/ios/tools/build_ipa.py` with `--version oot --listed-shaders-only --image-outside --app-name OcarinaOfTime --bundle-id org.macnativegames.oot`:
+
+```sh
+python3.14 build_app.py "<Ocarina of Time.nup>" --platform ios --ios-game-data documents -o "<folder>/OcarinaOfTime.app"
+```
+
+You can also invoke `games/oot/ios/tools/build_ipa.py` directly on an already prepared work tree (for example, to use a custom bundle identifier or rebuild after runtime changes):
+
+```sh
+python3.14 games/oot/ios/tools/build_ipa.py \
+  --tree "<work folder>/oot" \
+  --out "<folder>/OcarinaOfTime.app" \
+  --version oot \
+  --listed-shaders-only \
+  --image-outside \
+  --app-name OcarinaOfTime \
+  --bundle-id "<your-id>" \
+  --logs "<work folder>/logs"
+```
+
+Keep the iPad or iPhone connected over USB-C while building so `build_ipa.py` compiles the device's GPU pipeline archive automatically (or pass `--device-gpu <arch>`). Passing `--image-outside` (or `--ios-game-data documents`) leaves the 26 GB `romfs.bin` out of `OcarinaOfTime.app` and writes the precompiled `OcarinaOfTime-shader-seed` folder beside it.
+
+Sign and install over USB-C with `games/oot/ios/tools/install_device.py`:
+
+```sh
+python3.14 games/oot/ios/tools/install_device.py "<folder>/OcarinaOfTime.app" --device "<device name as in Finder>" --game-data "<work folder>/oot/extracted/oot/romfs/romfs.bin"
+```
+
+- **First-time install**: `install_device.py` signs `OcarinaOfTime.app`, installs it on the device, and pushes `Documents/GameData` once over USB-C (`romfs.bin` in 1 GiB parts plus the precompiled `OcarinaOfTime-shader-seed`).
+- **Incremental updates**: reinstalling with the same team and bundle identifier only replaces the lightweight `OcarinaOfTime.app` and skips `romfs.bin` and `OcarinaOfTime-shader-seed` whenever their hashes match, preserving `Documents/GameData` and your saves.
+
+### iOS features and controls
+
+- **Unified iOS Start Screen and Advanced View**: decouples 3D render resolution (`480p`–`1440p`) from the MetalFX upscaled canvas inside the game's native `2560×1440` / `305 MiB` render-target pool, with **Handheld** vs **Docked** quality modes, **Fill** (native screen aspect) vs **16:9** framing, and a 5-level Performance HUD (Off, Bare FPS, FPS + playtime, All, and FPS and frame debug info).
+- **ProMotion displays (iPad Pro / iPhone Pro)**: selectable **30 / 40 / 60 / 120 fps** (30 / 60 fps on 60 Hz screens), including **40 fps** at an even `120/3` cadence (25 ms per frame), backed by static W^X real-time VFR, water substeps, and physics-step protection.
+- **On-device shader translation**: embeds `totk_xlate` (`ios-arm64`) so uncached shader variants encountered during play translate on the device without returning to a Mac.
+- **Ocarina microphone and built-in songs**: selectable **Off** / **Songs** (no-mic virtual input) / **Mic** (on-demand `PlayAndRecord` audio session), plus an in-game quick menu for adjusting settings while playing.
+- **Launcher and save sync**: answers the `mng-oot://` URL scheme for iOS MNG Launcher integration and adds a Home Screen icon shortcut (**Save sync folder**) to choose the save sync folder.
+
+### Known iOS W^X limitations
+
+- **Code mods and Character Select (`--mod`)**: iOS enforces W^X and cannot patch executable code pages at runtime. Code mods (including Character Select) must be merged at build time on macOS before `export-ios`.
+- **No 4K canvas on iOS**: the `4K (3840×2160)` canvas and expanded `686 MiB` render-target pool remain macOS-only to stay within iOS Jetsam memory limits; iOS stays inside the native `2560×1440` / `305 MiB` render-target pool.
 
 ## Shaders
 

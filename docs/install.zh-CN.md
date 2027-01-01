@@ -206,6 +206,28 @@ iPhone 默认掌机模式：内部按 960×540 渲染，放大到 1280×720，�
 - 手机不能边玩边翻译着色器。App 里没带的着色器变体会被跳过，所以还没有玩家报告过的地方可能少画一些东西。
 - iPhone 14 上，在复杂区域内存耗尽时 iOS 可能会关掉游戏。
 
+### 时之笛（iPhone 和 iPad）
+
+需要 Apple 芯片 Mac、完整 Xcode（含 iOS 平台与 Metal Toolchain）以及 **iOS / iPadOS 26.0** 设备（主要目标为 **iPad Pro 11" M5**，也支持 iPhone 横屏安全区）。
+
+**1. 打包**（用你的导出目录或 `.nup`；内部会调用 `games/oot/ios/tools/build_ipa.py --version oot --listed-shaders-only --image-outside --app-name OcarinaOfTime --bundle-id <your-id>`）：
+
+```sh
+python3.14 build_app.py "<Ocarina of Time.nup>" --platform ios --ios-game-data documents -o "<文件夹>/OcarinaOfTime.app"
+```
+
+打包时用 USB-C 数据线连着设备，脚本会自动为设备 GPU 编译管线存档（未连接时可加 `--device-gpu <架构>`）。如果工作目录已经准备好，也可以直接运行 `games/oot/ios/tools/build_ipa.py`，传入 `--tree "<工作目录>/oot" --out "<文件夹>/OcarinaOfTime.app" --version oot --listed-shaders-only --image-outside --app-name OcarinaOfTime --bundle-id "<your-id>" --logs "<工作目录>/logs"`。
+
+**2. 首次安装与后续更新**（通过 USB-C 数据线）：
+
+```sh
+python3.14 games/oot/ios/tools/install_device.py "<文件夹>/OcarinaOfTime.app" --device "<访达里显示的设备名>" --game-data "<工作目录>/oot/extracted/oot/romfs/romfs.bin"
+```
+
+首次安装会签名并安装 `OcarinaOfTime.app`，并通过 USB-C 将 `Documents/GameData`（`romfs.bin` 与 App 旁边的预编译 `OcarinaOfTime-shader-seed`）推送一次到设备。之后的增量更新只需重装轻量的 `.app`，在数据与着色器指纹未变化时自动跳过推送，保留 `Documents/GameData` 与存档。
+
+iOS 版《时之笛》支持统一的开始界面与高级视图（在原生 `2560×1440` / `305 MiB` 渲染目标池内提供 `480p`–`1440p` 3D 渲染与 MetalFX 画布解耦、掌机/底座模式、填满比例/16:9、5 档性能 HUD）、ProMotion `30 / 40 / 60 / 120 fps` 静态 W^X 实时可变帧率、设备端 `totk_xlate`（`ios-arm64`）着色器翻译、陶笛 `Off / Songs / Mic` 输入以及 `mng-oot://` 启动器 URL scheme。受 iOS W^X 与内存限制，代码模组（`--mod`）必须在 macOS 构建阶段 `export-ios` 之前合并，`4K（3840×2160）` 画布与 `686 MiB` 扩展渲染目标池仍仅限 macOS。完整说明见 [games/oot/README.md](../games/oot/README.md#iphone--ipad-ios)。
+
 ## Apple Vision Pro
 
 只支持王国之泪，16:9 窗口内用手柄游玩。
