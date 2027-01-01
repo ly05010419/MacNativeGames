@@ -997,7 +997,9 @@ def tools_python(work,run):
     """<work>/venv's Python with requirements.txt, made when it is missing or broken (a Launcher moved away, the folder
     tidied up): an update makes it as the full build does, not only tells of it (the website's reports 401-403)."""
     py=work/'venv/bin/python'
-    if not work_env.usable(work/'venv'):run([sys.executable,'-m','venv','--clear',work/'venv'],'python-environment',work)
+    # an environment of an older Python (no compression.zstd) is made again too, where this one is newer
+    old=lambda:sys.version_info>=(3,14) and subprocess.run([py,'-c','import compression.zstd'],capture_output=True).returncode
+    if not work_env.usable(work/'venv') or old():run([sys.executable,'-m','venv','--clear',work/'venv'],'python-environment',work)
     dependencies=subprocess.run([py,'-c','import lz4.block,capstone,zbic'],capture_output=True)
     if dependencies.returncode:run([py,'-m','pip','install','-r',GAME/'requirements.txt'],'python-dependencies',work)
     return py

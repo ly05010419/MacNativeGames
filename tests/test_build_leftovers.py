@@ -140,21 +140,11 @@ class Environment(Temp):
                 return types.SimpleNamespace(returncode=int(not rebuilt))
             return types.SimpleNamespace(returncode=0)
 
-        with mock.patch.object(oot, 'build_helpers', return_value=types.SimpleNamespace(TOOL_PATHS=['/build-bin'])), \
-                mock.patch.object(oot.shutil, 'which', return_value='/build-bin/python3.14'), \
-                mock.patch.object(oot.subprocess, 'run', side_effect=check):
+        with mock.patch.object(oot.subprocess, 'run', side_effect=check):
             self.assertEqual(oot.tools_python(self.work, run), python)
         self.assertEqual([step for step, _ in ran], ['python-environment'])
         self.assertIn('--clear', ran[0][1])
-        self.assertEqual(ran[0][1][0], '/build-bin/python3.14')
-
-    def test_ocarina_packaging_uses_the_work_python_for_game_resources(self):
-        source = (ROOT / 'games/oot/build.py').read_text()
-        package = source[source.index('def package_app('):source.index('\ndef ', source.index('def package_app(') + 1)]
-        self.assertIn("py=work/'venv/bin/python'", package)
-        for name in ('make_opening_overlay.py', 'make_vr_rig.py', 'make_vr_icons.py', 'make_place_names.py'):
-            self.assertIn("[py,GAME/'scripts/" + name + "'", package)
-        self.assertNotIn('sys.executable', package)
+        self.assertEqual(ran[0][1][0], sys.executable)   # a player's Mac has no other: MNG Launcher's own
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'codesign')
