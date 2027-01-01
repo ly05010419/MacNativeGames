@@ -4,6 +4,9 @@
 #include "ns2_resolution.h"
 #include "picture_settings.h"
 #include "port_features.h"
+#ifdef GAME_OOT
+#include "settings_map.h"
+#endif
 #import "advanced_view.h"
 
 static BOOL zh(void) { return totk_ui_zh(); }   // the language of the host's other text (boot screen, overlays; TOTK_UI_LANG overrides)
@@ -15,6 +18,9 @@ static NSString *T(NSString *z, NSString *e) { return zh() ? z : e; }
     UISegmentedControl *_profile, *_metalfx;   // Tears of the Kingdom / Breath of the Wild: the picture profile and MetalFX
     UIButton *_start, *_advanced;
     UILabel *_profileNote;   // what the chosen profile does
+#ifdef GAME_OOT
+    UILabel *_ootNote;       // active OOT mode / render -> canvas / aspect summary
+#endif
     TOTKAdvancedView *_advancedView;   // open over this screen; this screen's controller polling waits meanwhile
     pp_metalfx _lastMfxOn;   // what "On" saves: the last On value (Scene, or Scene + screen from Advanced)
     BOOL _hasProfiles;       // the pane has the picture profile (the two Zelda games)
@@ -25,6 +31,7 @@ static NSString *T(NSString *z, NSString *e) { return zh() ? z : e; }
     BOOL _hasPicture;        // the game's Settings pane has Full HD (docked): the picture row is shown
     BOOL _hasScene;          // and a docked scene row: 1080p comes as original and HD
     BOOL _hasResolution;     // the game's own width x height parameter
+    BOOL _hasOotResolution;  // Ocarina of Time: the Mac's resolution entries 0-3 (OOT_RESOLUTION, settings_map.c oot_picture_build)
     NSString *_sceneKey;     // that row's key: TOTK_BOTW_SCENE (Breath of the Wild) or TOTK_DOCKED_SCENE (Tears of the Kingdom)
 }
 
@@ -64,16 +71,28 @@ static NSString *T(NSString *z, NSString *e) { return zh() ? z : e; }
         NSString *size=[d stringForKey:@"TOTK_OUTPUT_RES"] ?: @"960x540";
         _picture.selectedSegmentIndex=[size isEqualToString:@"960x540"]?0:[size isEqualToString:@"1280x720"]?1:[size isEqualToString:@"1920x1080"]?2:3;
     }
+    _hasOotResolution = [self settingsPaneHas:@"OOT_RESOLUTION"];
+    if (_hasOotResolution) {   // the Mac's resolution row (user 2026-11-09), the lowest by default
+        _picture = [[UISegmentedControl alloc] initWithItems:@[T(@"720p（480p 放大）", @"720p (from 480p)"), T(@"720p（原生）", @"720p (native)"),
+                                                                T(@"1080p（720p 放大）", @"1080p (from 720p)"), T(@"1080p（原生）", @"1080p (native)")]];
+        _picture.apportionsSegmentWidthsByContent = YES;
+        _picture.selectedSegmentIndex = MAX(0, MIN(3, ([d stringForKey:@"OOT_RESOLUTION"] ?: @"0").integerValue));
+    }
     _fps = [[UISegmentedControl alloc] initWithItems:@[@"30 fps", @"60 fps"]];
     _fps.selectedSegmentIndex = [[d stringForKey:@"TOTK_PHONE_FPS"] isEqualToString:@"30"] ? 0 : 1;
     for (UISegmentedControl *s in @[_picture, _fps]) {
         s.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-        [s.widthAnchor constraintEqualToConstant:(_hasScene || _hasResolution) && s == _picture ? 420 : 340].active = YES;   // picture presets need the room
-        [s addTarget:self action:s==_picture && _hasResolution ? @selector(resolutionChanged:) : @selector(changed) forControlEvents:UIControlEventValueChanged];
+        if (!(_hasOotResolution && s == _picture)) {
+            [s.widthAnchor constraintEqualToConstant:(_hasScene || _hasResolution) && s == _picture ? 420 : 340].active = YES;   // picture presets need the room
+        }
+        SEL action = (s == _picture && _hasResolution) ? @selector(resolutionChanged:)
+                   : (s == _picture && _hasOotResolution) ? @selector(ootPictureChanged)
+                   : @selector(changed);
+        [s addTarget:self action:action forControlEvents:UIControlEventValueChanged];
     }
     UIStackView *pictureRow = [self row:T(@"画面", @"Picture") control:_picture];
     UIStackView *fpsRow = [self row:T(@"帧率", @"Frame rate") control:_fps];
-    _hasPicture = _hasResolution || [self settingsPaneHas:@"TOTK_DOCKED"];
+    _hasPicture = _hasResolution || _hasOotResolution || [self settingsPaneHas:@"TOTK_DOCKED"];
     /* Tears of the Kingdom and Breath of the Wild (user 2026-11-17): the picture
        profiles, a line on what the chosen one does, MetalFX on its own row (it never changes the profile), Advanced. */
     _hasProfiles = [self settingsPaneHas:@"TOTK_PICTURE_PROFILE"];
@@ -118,9 +137,23 @@ static NSString *T(NSString *z, NSString *e) { return zh() ? z : e; }
         [_advanced addTarget:self action:@selector(openAdvanced) forControlEvents:UIControlEventTouchUpInside];
         [self showProfile];
     }
+    if (_hasOotResolution && !_advanced) {
+        UIButtonConfiguration *ac = [UIButtonConfiguration plainButtonConfiguration];
+        ac.title = T(@"进阶 ›", @"Advanced ›"); ac.baseForegroundColor = [UIColor colorWithRed:0.45 green:0.75 blue:1.0 alpha:1];
+        _advanced = [UIButton buttonWithConfiguration:ac primaryAction:nil];
+        [_advanced addTarget:self action:@selector(openAdvanced) forControlEvents:UIControlEventTouchUpInside];
+    }
 
     UILabel *note = [UILabel new];
-    if (_hasResolution)
+    if (_hasOotResolution) {
+#ifdef GAME_OOT
+        _ootNote = note;
+        [self syncOotSelection];
+#else
+        note.text = T(@"和 Mac 相同的分辨率档位（不含 2K），默认最低的 720p（480p 放大）。也可以在“设置”App 里改。保留原始贴图及完整 mip。",
+                      @"The Mac's resolution entries (without 2K); the lowest, 720p from 480p, by default. The Settings app has them too. Original textures and full mip chains are preserved.");
+#endif
+    } else if (_hasResolution)
         note.text = T(@"默认 540p（960×540）。自定义宽×高可在这里或“设置”App 中修改。保留原始贴图及完整 mip。",
                       @"540p (960×540) by default. Enter a custom width × height here or in Settings. Original textures and full mip chains are preserved.");
     else if (_hasScene)
@@ -145,8 +178,11 @@ static NSString *T(NSString *z, NSString *e) { return zh() ? z : e; }
     NSMutableArray<UIView *> *rows = [NSMutableArray arrayWithObject:title];
     if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) [rows insertObject:icon atIndex:0];
     if (_hasProfiles) [rows addObjectsFromArray:@[profileRow, _profileNote, metalfxRow, mfxNote, _advanced, _start]];
+    else if (_hasOotResolution) [rows addObjectsFromArray:@[pictureRow, fpsRow, note, _advanced, _start]];
     else [rows addObjectsFromArray:_hasPicture ? @[pictureRow, fpsRow, note, _start] : @[fpsRow, _start]];
-    _controls = _hasProfiles ? @[_profile, _metalfx, _advanced, _start] : _hasPicture ? @[_picture, _fps, _start] : @[_fps, _start];
+    _controls = _hasProfiles ? @[_profile, _metalfx, _advanced, _start]
+              : _hasOotResolution ? @[_picture, _fps, _advanced, _start]
+              : _hasPicture ? @[_picture, _fps, _start] : @[_fps, _start];
     _row = (NSInteger)_controls.count - 1;   // the focus starts on Play
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:rows];
     stack.axis = UILayoutConstraintAxisVertical; stack.alignment = UIStackViewAlignmentCenter; stack.spacing = 18;
@@ -171,6 +207,13 @@ static NSString *T(NSString *z, NSString *e) { return zh() ? z : e; }
         [stack.topAnchor constraintGreaterThanOrEqualToAnchor:content.topAnchor constant:16],
         [stack.bottomAnchor constraintLessThanOrEqualToAnchor:content.bottomAnchor constant:-16],
         [stack.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:24]]];
+    if (_hasOotResolution) {
+        NSLayoutConstraint *ootPrefW = [_picture.widthAnchor constraintEqualToConstant:600];
+        ootPrefW.priority = UILayoutPriorityDefaultHigh;
+        [NSLayoutConstraint activateConstraints:@[
+            ootPrefW,
+            [_picture.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-154]]];
+    }
     [self focus];
     [self startPolling];
     return self;
@@ -208,9 +251,28 @@ static NSString *T(NSString *z, NSString *e) { return zh() ? z : e; }
     return image ?: [UIImage imageNamed:@"AppIcon"] ?: [UIImage systemImageNamed:@"gamecontroller.fill"];
 }
 
+- (void)ootPictureChanged {
+    if (!_hasOotResolution || _picture.selectedSegmentIndex < 0) return;
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    NSString *pick = [NSString stringWithFormat:@"%ld", (long)_picture.selectedSegmentIndex];
+    [d setObject:pick forKey:@"OOT_RESOLUTION"];
+#ifdef GAME_OOT
+    const char *renderStr = NULL, *upscaleStr = NULL;
+    if (oot_ios_legacy_resolution_to_decoupled(pick.UTF8String, &renderStr, &upscaleStr)) {
+        [d setObject:@(renderStr) forKey:@"OOT_RENDER_RES"];
+        [d setObject:@(upscaleStr) forKey:@"OOT_UPSCALE_TO"];
+        [d setObject:pick forKey:@"OOT_RESOLUTION_SYNCED"];
+    }
+    [self showOotSummary];
+#endif
+}
+
 - (void)changed {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    if (_hasResolution) {
+    if (_hasOotResolution) {
+        /* OOT picture settings are written only by ootPictureChanged and TOTKAdvancedView so FPS toggles and Play
+           never overwrite custom 1440p or Settings.app selections. */
+    } else if (_hasResolution) {
         if(_picture.selectedSegmentIndex>=0 && _picture.selectedSegmentIndex<3) [d setObject:@[@"960x540",@"1280x720",@"1920x1080"][_picture.selectedSegmentIndex] forKey:@"TOTK_OUTPUT_RES"];
     } else [d setBool:_picture.selectedSegmentIndex >= 1 forKey:@"TOTK_DOCKED"];
     if (_hasScene && _picture.selectedSegmentIndex >= 1)   // 720p keeps the docked scene the player chose last
@@ -236,17 +298,66 @@ static NSString *T(NSString *z, NSString *e) { return zh() ? z : e; }
 /* Back from Advanced: the profile may now be Custom and MetalFX another value. */
 - (void)closeAdvanced {
     [_advancedView removeFromSuperview]; _advancedView = nil;
-    pp_profile profile; pp_metalfx mfx;
-    totk_current_picture(&profile, &mfx);
-    if (profile == PP_CUSTOM && _profile.numberOfSegments < 4) [_profile insertSegmentWithTitle:T(@"自定义", @"Custom") atIndex:3 animated:NO];
-    _profile.selectedSegmentIndex = (NSInteger)profile;
-    if (mfx != PP_MFX_OFF) _lastMfxOn = mfx;
-    [_metalfx setTitle:_lastMfxOn == PP_MFX_SCREEN ? T(@"开（到屏幕）", @"On (to the screen)") : T(@"开", @"On") forSegmentAtIndex:1];
-    _metalfx.selectedSegmentIndex = mfx == PP_MFX_OFF ? 0 : 1;
-    [self showProfile];
+    if (_hasProfiles) {
+        pp_profile profile; pp_metalfx mfx;
+        totk_current_picture(&profile, &mfx);
+        if (profile == PP_CUSTOM && _profile.numberOfSegments < 4) [_profile insertSegmentWithTitle:T(@"自定义", @"Custom") atIndex:3 animated:NO];
+        _profile.selectedSegmentIndex = (NSInteger)profile;
+        if (mfx != PP_MFX_OFF) _lastMfxOn = mfx;
+        [_metalfx setTitle:_lastMfxOn == PP_MFX_SCREEN ? T(@"开（到屏幕）", @"On (to the screen)") : T(@"开", @"On") forSegmentAtIndex:1];
+        _metalfx.selectedSegmentIndex = mfx == PP_MFX_OFF ? 0 : 1;
+        [self showProfile];
+    }
+#ifdef GAME_OOT
+    if (_hasOotResolution) [self syncOotSelection];
+#endif
     _held = YES;   // the button that closed Advanced is still down
     if (!_done) [self startPolling];
 }
+#ifdef GAME_OOT
+- (void)ootCurrentRender:(const char **)renderOut upscale:(const char **)upscaleOut {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    NSString *savedPick = [d stringForKey:@"OOT_RESOLUTION"];
+    NSString *syncedPick = [d stringForKey:@"OOT_RESOLUTION_SYNCED"];
+    NSString *savedRender = [d stringForKey:@"OOT_RENDER_RES"];
+    NSString *savedUpscale = [d stringForKey:@"OOT_UPSCALE_TO"];
+    BOOL paneChanged = savedPick.length && syncedPick.length && ![savedPick isEqualToString:syncedPick];
+    if (!paneChanged && (savedRender.length || savedUpscale.length)) {
+        *renderOut = savedRender.UTF8String;
+        *upscaleOut = savedUpscale.UTF8String;
+        return;
+    }
+    NSString *pick = savedPick ?: @"0";
+    if (!oot_ios_legacy_resolution_to_decoupled(pick.UTF8String, renderOut, upscaleOut))
+        oot_ios_legacy_resolution_to_decoupled("0", renderOut, upscaleOut);
+}
+- (void)syncOotSelection {
+    const char *renderStr = NULL, *upscaleStr = NULL;
+    [self ootCurrentRender:&renderStr upscale:&upscaleStr];
+    const char *legacy = oot_ios_decoupled_to_legacy_resolution(renderStr, upscaleStr);
+    _picture.selectedSegmentIndex = legacy ? (NSInteger)(legacy[0] - '0') : UISegmentedControlNoSegment;
+    [self showOotSummary];
+}
+- (void)showOotSummary {
+    if (!_ootNote) return;
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    const char *renderStr = NULL, *upscaleStr = NULL;
+    [self ootCurrentRender:&renderStr upscale:&upscaleStr];
+    int docked = [[d stringForKey:@"OOT_OPERATION_MODE"] isEqualToString:@"docked"] ? 1 : 0;
+    int aspect169 = [d boolForKey:@"OOT_ASPECT_169"] ? 1 : 0;
+    oot_ios_picture_env env;
+    oot_ios_picture_env_build(renderStr, upscaleStr, docked, aspect169, &env);
+    NSString *modeText = docked ? T(@"底座", @"Docked") : T(@"掌机", @"Handheld");
+    NSString *resText = env.render_h == env.canvas_h
+        ? [NSString stringWithFormat:T(@"%up 原生", @"%up native"), env.render_h]
+        : [NSString stringWithFormat:T(@"%up → %up (MetalFX)", @"%up → %up (MetalFX)"), env.render_h, env.canvas_h];
+    NSString *aspectText = aspect169 ? @"16:9" : T(@"填满", @"Fill");
+    _ootNote.text = [NSString stringWithFormat:
+        T(@"当前：%@ · %@ · %@。可在“进阶”里调整 1440p、底座模式与画面比例。",
+          @"Active: %@ · %@ · %@. Use Advanced for 1440p, Docked mode, and aspect ratio."),
+        modeText, resText, aspectText];
+}
+#endif
 - (void)showProfile {
     pp_picture pic = totk_current_picture(NULL, NULL);
 #if SHELL_PORT   /* a port: no scene size or edge smoothing (port_features.h); Animal Crossing's 60 is the 60 FPS mod */
@@ -370,6 +481,7 @@ static NSString *T(NSString *z, NSString *e) { return zh() ? z : e; }
         if (s == _profile) [self profileChanged];
         else if (s == _metalfx) [self metalfxChanged];
         else if (_hasResolution && s == _picture) [self resolutionChanged:s];
+        else if (_hasOotResolution && s == _picture) [self ootPictureChanged];
         else [self changed];
     } else if (confirm && at == _advanced) { [self openAdvanced]; return; }
     else if (confirm && _row == last) { [self start]; return; }

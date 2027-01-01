@@ -30,6 +30,10 @@ void runtime_ios_sync_drawable(UIView *host);
 void runtime_ios_sync_safe_area(UIView *host);
 static char *host_argv[3];
 static BOOL outputResolutionFromEnvironment;
+#ifdef GAME_OOT
+static BOOL ootResolutionFromEnvironment;   /* OOT_RESOLUTION came from devicectl, not from the pane's handover */
+static BOOL ootOperationModeFromEnvironment; /* TOTK_OPERATION_MODE came from devicectl */
+#endif
 static NSString *g_no_game_data;   // set when there is no RomFS image to play from (didFinishLaunching)
 static NSString *g_seed_pack, *g_seed_unpack_to;   // a pushed shader pack to unpack before the game starts (seed_unpack)
 static NSString *g_seed_dir;       // the startup shaders' folder (game_data_ready): the app's own, or the one pushed
@@ -612,6 +616,67 @@ static void apply_display_settings(void) {
             pp_profile_key(profile), pp_metalfx_key(mfx), getenv("TOTK_OPERATION_MODE") ?: "?", getenv("TOTK_RENDER_RES") ?: "?",
             getenv("TOTK_TAA") ?: "?", pic.fps == 30 ? "30" : "60", getenv("TOTK_IOS_DRAWABLE_H") ?: "default");
 #else
+#ifdef GAME_OOT
+    /* The picture (user 2026-11-09; decoupled render × MetalFX output, docked/handheld & aspect in PR-2A):
+       - A devicectl OOT_RESOLUTION wins over saved settings (via oot_picture_build).
+       - Otherwise read OOT_RENDER_RES + OOT_UPSCALE_TO from NSUserDefaults; if neither is saved yet (or if the user
+         changed OOT_RESOLUTION in the Settings app), migrate from OOT_RESOLUTION (default "0": 480p -> 720p).
+       - OOT_OPERATION_MODE ("handheld" | "docked", default "handheld") and OOT_ASPECT_169 (BOOL, default NO -> "fill").
+       - Every devicectl env var wins (overwrite=0 / ootOperationModeFromEnvironment). */
+    const char *renderStr = NULL, *upscaleStr = NULL;
+    oot_picture ootLegacy;
+    BOOL useLegacyEnv = NO;
+    if (ootResolutionFromEnvironment) {
+        const char *envPick = getenv("OOT_RESOLUTION");
+        if (!oot_picture_build(envPick, &ootLegacy)) {
+            fprintf(stderr, "[oot] unknown resolution pick %s; using 0 (720p from 480p)\n", envPick ?: "");
+            envPick = "0"; oot_picture_build("0", &ootLegacy);
+        }
+        oot_ios_legacy_resolution_to_decoupled(envPick, &renderStr, &upscaleStr);
+        useLegacyEnv = YES;
+    } else {
+        NSString *savedPick = [d stringForKey:@"OOT_RESOLUTION"];
+        NSString *syncedPick = [d stringForKey:@"OOT_RESOLUTION_SYNCED"];
+        NSString *savedRender = [d stringForKey:@"OOT_RENDER_RES"];
+        NSString *savedUpscale = [d stringForKey:@"OOT_UPSCALE_TO"];
+        BOOL paneChanged = savedPick.length && syncedPick.length && ![savedPick isEqualToString:syncedPick];
+        if (!paneChanged && (savedRender.length || savedUpscale.length)) {
+            renderStr = savedRender.UTF8String;
+            upscaleStr = savedUpscale.UTF8String;
+        } else {
+            NSString *ootPick = savedPick ?: @"0";
+            if (!oot_ios_legacy_resolution_to_decoupled(ootPick.UTF8String, &renderStr, &upscaleStr)) {
+                fprintf(stderr, "[oot] unknown resolution pick %s; using 0 (720p from 480p)\n", ootPick.UTF8String);
+                ootPick = @"0";
+                oot_ios_legacy_resolution_to_decoupled("0", &renderStr, &upscaleStr);
+            }
+            [d setObject:@(renderStr) forKey:@"OOT_RENDER_RES"];
+            [d setObject:@(upscaleStr) forKey:@"OOT_UPSCALE_TO"];
+            [d setObject:ootPick forKey:@"OOT_RESOLUTION_SYNCED"];
+        }
+    }
+    NSString *opMode = [d stringForKey:@"OOT_OPERATION_MODE"];
+    int docked = [opMode isEqualToString:@"docked"] ? 1 : 0;
+    int aspect169 = [d boolForKey:@"OOT_ASPECT_169"] ? 1 : 0;
+    oot_ios_picture_env ootEnv;
+    oot_ios_picture_env_build(renderStr, upscaleStr, docked, aspect169, &ootEnv);
+    if (!ootOperationModeFromEnvironment) apply_operation_mode(ootEnv.operation);
+    setenv("OOT_GFX_SCALE", useLegacyEnv ? ootLegacy.tier : ootEnv.tier, 0);
+    setenv("OOT_OUTPUT_SIZE", ootEnv.output_size, 0);
+    setenv("OOT_FIXED_RES", useLegacyEnv ? ootLegacy.scale : ootEnv.scale, 0);
+    setenv("TOTK_IOS_DRAWABLE_H", useLegacyEnv ? ootLegacy.drawable : ootEnv.drawable, 0);
+    setenv("OOT_ASPECT", ootEnv.aspect, 0);
+    fprintf(stderr, "[oot] picture: %s, render %up -> canvas %s (scale %s, tier %s, drawable %s, aspect %s)\n",
+            getenv("TOTK_OPERATION_MODE") ?: ootEnv.operation, ootEnv.render_h,
+            getenv("OOT_OUTPUT_SIZE") ?: ootEnv.output_size,
+            getenv("OOT_FIXED_RES") ?: ootEnv.scale,
+            getenv("OOT_GFX_SCALE") ?: ootEnv.tier,
+            getenv("TOTK_IOS_DRAWABLE_H") ?: ootEnv.drawable,
+            getenv("OOT_ASPECT") ?: ootEnv.aspect);
+    NSString *ootFps = [d stringForKey:@"TOTK_PHONE_FPS"] ?: @"60";
+    totk_frame_env ootFrame;
+    if (totk_preset_frame_env_build(ootFps.UTF8String, &ootFrame)) apply_frame_env(&ootFrame, 1);
+#else
     totk_preset_env prenv;
     totk_preset_env_build([d boolForKey:@"TOTK_DOCKED"], &prenv);
     if (prenv.drawable) setenv("TOTK_IOS_DRAWABLE_H", prenv.drawable, 0);
@@ -627,6 +692,7 @@ static void apply_display_settings(void) {
     NSString *fps = [d stringForKey:@"TOTK_PHONE_FPS"] ?: @"60";
     totk_frame_env fe;
     if (totk_preset_frame_env_build(fps.UTF8String, &fe)) apply_frame_env(&fe, 1);
+#endif
 #endif
     /* The touch controls drew their 60 / 30 button before Play, and the runtime kept the hold it read then (hle_nvn.c
        phone_holds_30 reads TOTK_PHONE_FPS once): every game takes the hold from the environment just handed over (iPad
@@ -771,6 +837,10 @@ static void apply_settings(void) {
     if (debugLog) { if (freopen(log.fileSystemRepresentation,"w",stderr)) setvbuf(stderr,NULL,_IOLBF,0); setenv("TOTK_UW_CATALOG","1",0); }
     else { [fm removeItemAtPath:log error:nil]; if (freopen("/dev/null","w",stderr)) setvbuf(stderr,NULL,_IOFBF,1<<16); }
     outputResolutionFromEnvironment=getenv("TOTK_OUTPUT_RES")!=NULL;
+#ifdef GAME_OOT
+    ootResolutionFromEnvironment=getenv("OOT_RESOLUTION")!=NULL;
+    ootOperationModeFromEnvironment=getenv("TOTK_OPERATION_MODE")!=NULL;
+#endif
     apply_settings();
     setenv("TOTK_ROMFS",[res stringByAppendingPathComponent:@"romfs"].fileSystemRepresentation,1);
     setenv("TOTK_GAME_DATA",[res stringByAppendingPathComponent:@"game-data"].fileSystemRepresentation,1);   // runtime/game_data.h

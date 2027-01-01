@@ -26,7 +26,7 @@ STARTS = {
     'games/fefw/runtime/frontend.m': 'mng_active_start(@GAME_INBOX_ID, mng_active_version());',
     'games/ark/runtime/frontend.m': 'mng_active_start(@GAME_INBOX_ID, mng_active_version());',
     'games/totk/ios/Sources/main.m': 'mng_active_start(@GAME_INBOX_ID, mng_active_version());',
-    'games/oot/ios/Sources/main.m': 'mng_active_start(@"oot", mng_active_version());',
+    'games/oot/ios/Sources/main.m': 'mng_active_start(@GAME_INBOX_ID, mng_active_version());',
     # the other games: their id is the folder name (the same as GAME_INBOX_ID where the game has one)
     **{f'games/{g}/runtime/frontend.m': f'mng_active_start(@"{g}", mng_active_version());' for g in (
         'acnh', 'alc', 'aocx', 'by3', 'cp77', 'dave', 'dread', 'eow', 'kirby', 'lm3', 'mj2013', 'mk8dx', 'mvdk', 'odyssey', 'ori', 'ot0', 'p5r', 'pla', 'pokesv',
