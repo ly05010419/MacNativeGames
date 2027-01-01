@@ -20,14 +20,16 @@
 
 #ifdef GAME_OOT
 #include "oot_stub_area.h"   /* where this runtime's own code goes (not the text padding: code mods use it) */
+#include "oot_timestep.h"
 #endif
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
-#include "oot_timestep.h"
 #include "oot_gohma.h"      /* Gohma's fight held at 60 fps (#2434) */
 #else
+int oot_gohma_hold_fps(void) { return 0; }   /* oot_gohma.h is Mac only (ns2_codec.c asks it each frame) */
+#endif
+#ifndef GAME_OOT
 /* Other NS2 titles retain their native time-step policy. */
 void runtime_frame_step_pin(double ms) { (void)ms; }
-int oot_gohma_hold_fps(void) { return 0; }   /* oot_gohma.h is Mac only (ns2_codec.c asks it each frame) */
 #endif
 void runtime_frame_step_update(uint64_t now_ns) { (void)now_ns; }
 
@@ -845,6 +847,7 @@ static int oot_ios_veneer_present(const Module *m, uint64_t site, uint64_t stub,
    match the exact expected branch and stub body (PR-2A). Applies OOT_ASPECT (serialized with runtime_aspect_view via
    g_oot_ios_aspect_mu) and OOT_OUTPUT_SIZE (disabling duplicate post-canvas MetalFX). */
 static void oot_ios_patches(Module *m) {
+    oot_ios_timestep_bind(m);
     uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL;
     uint64_t stub = 0;
     uint32_t want_branch = 0;
@@ -1050,6 +1053,8 @@ void runtime_game_patches(Module *m) {
     patch_oot_render_target_pool(m);
     if (getenv("TOTK_EXPORT_IOS")) export_oot_fixed_res_ios(m);   /* only when exporting for the phone */
     if (getenv("TOTK_EXPORT_IOS")) {
+        export_oot_timestep_ios(m);
+        export_oot_physics_steps_ios(m);
         export_oot_aspect_ios(m);
         export_oot_scale_live_ios(m);
         export_oot_output_size_ios(m);

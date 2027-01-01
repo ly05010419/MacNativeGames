@@ -31,8 +31,15 @@ void runtime_ios_sync_safe_area(UIView *host);
 static char *host_argv[3];
 static BOOL outputResolutionFromEnvironment;
 #ifdef GAME_OOT
+extern int runtime_ios_screen_max_hz(void);
+extern void runtime_ios_set_link_hz(int hz);
+extern void nvn_fps_lock_set(int fps);
 static BOOL ootResolutionFromEnvironment;   /* OOT_RESOLUTION came from devicectl, not from the pane's handover */
 static BOOL ootOperationModeFromEnvironment; /* TOTK_OPERATION_MODE came from devicectl */
+static NSString *ootFpsFromEnvironment;     /* TOTK_PHONE_FPS came from devicectl */
+const char *oot_ios_env_fps(void) { return ootFpsFromEnvironment ? ootFpsFromEnvironment.UTF8String : NULL; }
+const char *oot_ios_env_resolution(void) { return ootResolutionFromEnvironment ? getenv("OOT_RESOLUTION") : NULL; }
+const char *oot_ios_env_operation_mode(void) { return ootOperationModeFromEnvironment ? getenv("TOTK_OPERATION_MODE") : NULL; }
 #endif
 static NSString *g_no_game_data;   // set when there is no RomFS image to play from (didFinishLaunching)
 static NSString *g_seed_pack, *g_seed_unpack_to;   // a pushed shader pack to unpack before the game starts (seed_unpack)
@@ -574,6 +581,7 @@ static NSDictionary *pref_row(NSDictionary *root, NSString *key) {
 static void apply_operation_mode(const char *mode) {
     setenv("TOTK_OPERATION_MODE", mode, 1);
 }
+#ifndef GAME_OOT
 /* overwrite: the custom layer owns its keys (1); the presets keep a devicectl value in place (0) and never clear. */
 static void apply_frame_env(const totk_frame_env *e, int overwrite) {
     if (e->present_hz) setenv("DM_PRESENT_HZ", e->present_hz, overwrite);
@@ -581,6 +589,7 @@ static void apply_frame_env(const totk_frame_env *e, int overwrite) {
     if (e->phone_fps) setenv("TOTK_PHONE_FPS", e->phone_fps, overwrite);
     else if (overwrite) unsetenv("TOTK_PHONE_FPS");
 }
+#endif
 #endif
 
 #if !TARGET_OS_VISION
@@ -673,9 +682,21 @@ static void apply_display_settings(void) {
             getenv("OOT_GFX_SCALE") ?: ootEnv.tier,
             getenv("TOTK_IOS_DRAWABLE_H") ?: ootEnv.drawable,
             getenv("OOT_ASPECT") ?: ootEnv.aspect);
-    NSString *ootFps = [d stringForKey:@"TOTK_PHONE_FPS"] ?: @"60";
-    totk_frame_env ootFrame;
-    if (totk_preset_frame_env_build(ootFps.UTF8String, &ootFrame)) apply_frame_env(&ootFrame, 1);
+    NSString *ootFps = ootFpsFromEnvironment ?: [d stringForKey:@"TOTK_PHONE_FPS"] ?: @"60";
+    int screenMaxHz = runtime_ios_screen_max_hz();
+    oot_ios_frame_env ootFrame;
+    if (!oot_ios_frame_env_build(ootFps.UTF8String, screenMaxHz, &ootFrame)) {
+        fprintf(stderr, "[oot] unknown frame rate pick %s; using 60\n", ootFps.UTF8String);
+        ootFps = @"60";
+        oot_ios_frame_env_build("60", screenMaxHz, &ootFrame);
+    }
+    runtime_ios_set_link_hz(ootFrame.link_hz);
+    setenv("OOT_IOS_LINK_HZ", ootFrame.link_hz == 120 ? "120" : "60", 1);
+    if (ootFrame.env_phone_fps) setenv("TOTK_PHONE_FPS", ootFrame.env_phone_fps, 1);
+    else unsetenv("TOTK_PHONE_FPS");
+    nvn_fps_lock_set(ootFrame.fps_lock);
+    fprintf(stderr, "[oot] frame rate: target %s -> effective %d fps (link %d Hz, lock %d, screen max %d Hz)\n",
+            ootFps.UTF8String, ootFrame.effective_fps, ootFrame.link_hz, ootFrame.fps_lock, screenMaxHz);
 #else
     totk_preset_env prenv;
     totk_preset_env_build([d boolForKey:@"TOTK_DOCKED"], &prenv);
@@ -772,6 +793,16 @@ static void apply_settings(void) {
        lost the row). */
     NSDictionary *fps_row = pref_row(root, @"TOTK_PHONE_FPS");
     NSString *preset_fps = [d stringForKey:@"TOTK_PHONE_FPS"] ?: fps_row[@"DefaultValue"] ?: @"60";
+#ifdef GAME_OOT
+    oot_ios_frame_env oot_pfenv;
+    if (!oot_ios_frame_env_build(preset_fps.UTF8String, 120, &oot_pfenv)) {
+        fprintf(stderr, "[oot] settings: frame rate \"%s\" is not a pane value; using 60\n", preset_fps.UTF8String);
+        preset_fps = @"60";
+        oot_ios_frame_env_build("60", 120, &oot_pfenv);
+    }
+    if (oot_pfenv.env_phone_fps) setenv("TOTK_PHONE_FPS", oot_pfenv.env_phone_fps, 0);
+    layer = [NSString stringWithFormat:@"oot (%@ fps)", preset_fps];
+#else
     totk_frame_env pfenv;
     if (!totk_preset_frame_env_build(preset_fps.UTF8String, &pfenv)) {
         fprintf(stderr, "[totk] settings: preset frame rate \"%s\" is not a pane value; using 60\n", preset_fps.UTF8String);
@@ -781,6 +812,7 @@ static void apply_settings(void) {
     apply_frame_env(&pfenv, 0);
     layer = [NSString stringWithFormat:@"presets (%@, %@ fps)",
              [d boolForKey:@"TOTK_DOCKED"] ? @"Full HD docked" : @"handheld", preset_fps];
+#endif
 #else
     layer = @"picture profile (handed over at game start)";
 #endif
@@ -840,6 +872,8 @@ static void apply_settings(void) {
 #ifdef GAME_OOT
     ootResolutionFromEnvironment=getenv("OOT_RESOLUTION")!=NULL;
     ootOperationModeFromEnvironment=getenv("TOTK_OPERATION_MODE")!=NULL;
+    const char *envFps=getenv("TOTK_PHONE_FPS");
+    ootFpsFromEnvironment=envFps?@(envFps):nil;
 #endif
     apply_settings();
     setenv("TOTK_ROMFS",[res stringByAppendingPathComponent:@"romfs"].fileSystemRepresentation,1);

@@ -83,6 +83,20 @@ def oot_pane(root):
          'Titles':['填满屏幕 · Fill the screen','16:9 黑边 · 16:9 letterbox'],
          'Values':[False,True],'DefaultValue':False},
     ]
+    fps_at=next(i for i,s in enumerate(specs) if s.get('Key')=='TOTK_PHONE_FPS')
+    specs[fps_at-1]['FooterText']=('30 fps 更省电；40 fps 在 ProMotion 120 Hz 屏幕上按均匀 120/3 节奏运行；'
+        '60 fps 均衡流畅；120 fps 在 ProMotion 屏幕上启用原生实时可变帧率。60 Hz 屏幕会自动回落到 60 fps。重新启动游戏后生效 · '
+        '30 fps saves battery; 40 fps runs at an even 120/3 cadence on ProMotion 120 Hz displays; '
+        '60 fps is balanced; 120 fps uses native real-time VFR on ProMotion displays. '
+        '60 Hz displays fall back to 60 fps automatically. Relaunch to apply.')
+    specs[fps_at]['Titles']=[
+        '30 fps',
+        '40 fps（ProMotion）· 40 fps (ProMotion)',
+        '60 fps（默认）· 60 fps (default)',
+        '120 fps（ProMotion）· 120 fps (ProMotion)',
+    ]
+    specs[fps_at]['Values']=['30','40','60','120']
+    specs[fps_at]['DefaultValue']='60'
     return root
 
 # The icon at one size, drawn with the system's AppKit through osascript (as MNG Launcher's tools/builder_app/

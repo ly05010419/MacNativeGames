@@ -115,10 +115,48 @@ void runtime_front_request_close(void){
 }
 void runtime_front_text_test(const char *op,const char *text){(void)text;fprintf(stderr,"[totk] text entry test \"%s\" ignored: iOS has no text entry bar (the keyboard request is cancelled)\n",op?op:"");}
 
-/* The display link's rate, which paces the game (mtl_display_hz): 60 on every iPhone / iPad, also a ProMotion one, whose
-   screen reports 120 (UIScreen.maximumFramesPerSecond with CADisableMinimumFrameDurationOnPhone). */
-#define TOTK_IOS_LINK_HZ 60
-int front_display_link_hz(void){return TOTK_IOS_LINK_HZ;}
+/* The display link's rate, which paces the game (mtl_display_hz): 60 Hz by default, or 120 Hz on ProMotion
+   displays (UIScreen.maximumFramesPerSecond >= 120 with CADisableMinimumFrameDurationOnPhone) when requested via
+   runtime_ios_set_link_hz (e.g. 40 fps 120/3 cadence or 120 fps native VFR). */
+static _Atomic int g_ios_link_hz = 60;
+int runtime_ios_screen_max_hz(void) {
+#if TARGET_OS_VISION
+ return 60;
+#else
+ __block NSInteger maxHz = 0;
+ void (^query)(void) = ^{
+  for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+   if ([s isKindOfClass:UIWindowScene.class]) {
+    NSInteger hz = ((UIWindowScene *)s).screen.maximumFramesPerSecond;
+    if (hz > maxHz) maxHz = hz;
+   }
+  }
+  if (maxHz < 60) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+   maxHz = UIScreen.mainScreen.maximumFramesPerSecond;
+#pragma clang diagnostic pop
+  }
+ };
+ if (NSThread.isMainThread) query();
+ else dispatch_sync(dispatch_get_main_queue(), query);
+ return maxHz >= 60 ? (int)maxHz : 60;
+#endif
+}
+int front_display_link_hz(void){return atomic_load(&g_ios_link_hz);}
+void runtime_ios_set_link_hz(int hz) {
+ int screenMax = runtime_ios_screen_max_hz();
+ int effective = (hz >= 120 && screenMax >= 120) ? 120 : 60;
+ atomic_store(&g_ios_link_hz, effective);
+ fprintf(stderr, "[oot] display link rate %d Hz (screen max %d Hz)\n", effective, screenMax);
+ void (^apply)(void) = ^{
+  if (displayLink) {
+   displayLink.preferredFrameRateRange = CAFrameRateRangeMake(effective, effective, effective);
+  }
+ };
+ if (NSThread.isMainThread) apply();
+ else dispatch_async(dispatch_get_main_queue(), apply);
+}
 
 @interface TOTKVsync:NSObject
 @end
@@ -181,8 +219,9 @@ void runtime_ios_attach_layer(CAMetalLayer *layer,UIView *host){
  NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
  [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n){(void)n;app_active_changed(0);}];
  [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n){(void)n;app_active_changed(1);}];
+ int linkHz = atomic_load(&g_ios_link_hz);
  vsyncTarget=[TOTKVsync new];displayLink=[CADisplayLink displayLinkWithTarget:vsyncTarget selector:@selector(tick:)];
- displayLink.preferredFrameRateRange=CAFrameRateRangeMake(TOTK_IOS_LINK_HZ,TOTK_IOS_LINK_HZ,TOTK_IOS_LINK_HZ);[displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+ displayLink.preferredFrameRateRange=CAFrameRateRangeMake(linkHz,linkHz,linkHz);[displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 /* The controller's capture button (runtime/gamepad.m): the picture goes into the system photo library, as a console's
    Capture button does -- not into a folder, which the player cannot reach on an iPhone. The frame is the one the renderer

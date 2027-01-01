@@ -6,6 +6,7 @@
 #include "fps_overlay.h"   /* the overlay modes (shared), as the Mac panel's "性能信息" row */
 #ifdef GAME_OOT
 #include "settings_map.h"
+extern int runtime_ios_screen_max_hz(void);
 #endif
 
 static NSString *T(NSString *z, NSString *e) { return totk_ui_zh() ? z : e; }
@@ -62,9 +63,10 @@ static NSString *oot_upscale_title(NSString *v) {
     UIButton *_scene, *_metalfx;
     UISwitch *_taa;
 #else
-    UISegmentedControl *_ootMode, *_ootAspect;
+    UISegmentedControl *_ootMode, *_ootAspect, *_ootFps;
     UIButton *_ootRender, *_ootUpscale;
-    NSString *_ootRenderVal, *_ootUpscaleVal;
+    NSString *_ootRenderVal, *_ootUpscaleVal, *_ootFpsVal;
+    NSArray<NSString *> *_ootFpsValues;
     BOOL _ootDocked, _ootAspect169;
 #endif
     UIButton *_hud, *_play;
@@ -103,6 +105,13 @@ static NSString *oot_upscale_title(NSString *v) {
         _ootUpscaleVal = @(oot_ios_upscale_clamp(_ootRenderVal.UTF8String, u));
         _ootDocked = [[d stringForKey:@"OOT_OPERATION_MODE"] isEqualToString:@"docked"];
         _ootAspect169 = [d boolForKey:@"OOT_ASPECT_169"];
+        BOOL proMotion = runtime_ios_screen_max_hz() >= 120;
+        _ootFpsValues = proMotion ? @[@"30", @"40", @"60", @"120"] : @[@"30", @"60"];
+        NSString *savedFps = [d stringForKey:@"TOTK_PHONE_FPS"] ?: @"60";
+        oot_ios_frame_env fenv;
+        if (!oot_ios_frame_env_build(savedFps.UTF8String, proMotion ? 120 : 60, &fenv))
+            oot_ios_frame_env_build("60", proMotion ? 120 : 60, &fenv);
+        _ootFpsVal = [NSString stringWithFormat:@"%d", fenv.effective_fps];
     }
 #endif
     _held = YES;   // the press that opened this screen is still down: wait for every button to be let go first
@@ -154,10 +163,16 @@ static NSString *oot_upscale_title(NSString *v) {
     _ootRender = [self menuButton];
     _ootUpscale = [self menuButton];
     _ootAspect = [self segments:@[T(@"填满", @"Fill"), @"16:9"] action:@selector(ootAspectChanged)];
+    NSArray<NSString *> *fpsTitles = _ootFpsValues.count > 2
+        ? @[@"30 fps", @"40 fps", @"60 fps", @"120 fps"]
+        : @[@"30 fps", @"60 fps"];
+    _ootFps = [self segments:fpsTitles action:@selector(ootFpsChanged)];
+    _ootFps.apportionsSegmentWidthsByContent = YES;
     [self add:T(@"模式", @"Mode") control:_ootMode rows:rows controls:controls];
     [self add:T(@"渲染分辨率", @"Render resolution") control:_ootRender rows:rows controls:controls];
     [self add:T(@"放大到 (MetalFX)", @"Upscale to (MetalFX)") control:_ootUpscale rows:rows controls:controls];
     [self add:T(@"画面比例", @"Aspect ratio") control:_ootAspect rows:rows controls:controls];
+    [self add:T(@"帧率", @"Frame rate") control:_ootFps rows:rows controls:controls];
 #endif
 
     /* The overlay (user 2026-11-20: "进阶 可以选 fps格式 比如 关闭"): the Mac panel's five choices, saved where the Settings
@@ -305,6 +320,23 @@ static NSString *metalfx_title(pp_metalfx m) {
     [self effect:_ootAspect text:_ootAspect169
         ? T(@"16:9，上下或左右加黑边。", @"16:9 with bars.")
         : T(@"填满屏幕，不拉伸：镜头按 iPad / iPhone 屏幕比例取景。", @"Fills the screen without stretching: the camera matches the iPad / iPhone screen aspect.")];
+    NSUInteger fpsIdx = [_ootFpsValues indexOfObject:_ootFpsVal];
+    if (fpsIdx == NSNotFound) fpsIdx = [_ootFpsValues indexOfObject:@"60"];
+    _ootFps.selectedSegmentIndex = fpsIdx == NSNotFound ? 0 : (NSInteger)fpsIdx;
+    NSString *fpsEffect;
+    if ([_ootFpsVal isEqualToString:@"30"])
+        fpsEffect = T(@"30 fps：更凉快、更省电，适合长时间游玩。",
+                      @"30 fps: cooler and easier on the battery for longer sessions.");
+    else if ([_ootFpsVal isEqualToString:@"40"])
+        fpsEffect = T(@"40 fps（ProMotion）：120 Hz 每 3 帧出 1 帧（25 ms 均匀节奏），比 30 更流畅、比 60 更省电。",
+                      @"40 fps (ProMotion): even 120/3 cadence (25 ms per frame), smoother than 30 and cooler than 60.");
+    else if ([_ootFpsVal isEqualToString:@"120"])
+        fpsEffect = T(@"120 fps（ProMotion）：原生实时可变帧率，含水面与物理子步修正，最高 120 Hz。",
+                      @"120 fps (ProMotion): native real-time VFR with water and physics substeps, up to 120 Hz.");
+    else
+        fpsEffect = T(@"60 fps：流畅、均衡，按 60 Hz 驱动以节省电量与发热。",
+                      @"60 fps: smooth and balanced, driven at 60 Hz to save power and heat.");
+    [self effect:_ootFps text:fpsEffect];
 #endif
     int hud = fps_overlay_hud_mode();
     NSMutableArray<UIAction *> *huds = [NSMutableArray array];
@@ -400,6 +432,12 @@ static NSString *metalfx_title(pp_metalfx m) {
 }
 - (void)ootModeChanged { _ootDocked = _ootMode.selectedSegmentIndex == 1; [self saveOotSettings]; }
 - (void)ootAspectChanged { _ootAspect169 = _ootAspect.selectedSegmentIndex == 1; [self saveOotSettings]; }
+- (void)ootFpsChanged {
+    if (_ootFps.selectedSegmentIndex < 0 || (NSUInteger)_ootFps.selectedSegmentIndex >= _ootFpsValues.count) return;
+    _ootFpsVal = _ootFpsValues[(NSUInteger)_ootFps.selectedSegmentIndex];
+    [NSUserDefaults.standardUserDefaults setObject:_ootFpsVal forKey:@"TOTK_PHONE_FPS"];
+    [self show];
+}
 - (void)setOotRender:(NSString *)val { _ootRenderVal = val; [self saveOotSettings]; }
 - (void)setOotUpscale:(NSString *)val { _ootUpscaleVal = val; [self saveOotSettings]; }
 #endif

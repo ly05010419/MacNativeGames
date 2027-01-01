@@ -59,4 +59,17 @@ int oot_ios_legacy_resolution_to_decoupled(const char *pick, const char **render
 
 /* Reverse map decoupled (render_res, upscale_to) to legacy OOT_RESOLUTION ("0".."3"), or NULL if custom (e.g. 1440p). */
 const char *oot_ios_decoupled_to_legacy_resolution(const char *render_res, const char *upscale_to);
+
+/* OOT iOS frame pacing configuration (30 / 40 / 60 / 120 fps, ProMotion-aware). */
+typedef struct {
+    int link_hz;        /* CADisplayLink Hz: 60 or 120 */
+    int phone_fps;      /* runtime_phone_fps_set: 30 or 60 (30 = phone hold 30, 60 = uncapped/lock path) */
+    int fps_lock;       /* nvn_fps_lock_set: 0 (none) or 40 (exact 120/3 cadence on ProMotion) */
+    const char *env_phone_fps; /* TOTK_PHONE_FPS: "30" or NULL */
+    int effective_fps;  /* 30, 40, 60, or 120 */
+} oot_ios_frame_env;
+
+/* Build OOT iOS frame pacing config from pick ("30", "40", "60", "120") and screen_max_hz (e.g. 60 or 120).
+   Returns 1 on valid pick, 0 on unknown pick. Clamps 40/120 safely to 60 when screen_max_hz < 120. */
+int oot_ios_frame_env_build(const char *pick, int screen_max_hz, oot_ios_frame_env *out);
 #endif

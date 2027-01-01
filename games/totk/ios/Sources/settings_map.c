@@ -127,4 +127,28 @@ const char *oot_ios_decoupled_to_legacy_resolution(const char *render_res, const
     if (rh == 1080 && !strcmp(clamped, "off")) return "3";
     return NULL;
 }
+
+int oot_ios_frame_env_build(const char *pick, int screen_max_hz, oot_ios_frame_env *out) {
+    if (!pick || !out) return 0;
+    int promotion = screen_max_hz >= 120;
+    if (!strcmp(pick, "30")) {
+        *out = (oot_ios_frame_env){60, 30, 0, "30", 30};
+        return 1;
+    }
+    if (!strcmp(pick, "40")) {
+        *out = promotion ? (oot_ios_frame_env){120, 60, 40, NULL, 40}
+                         : (oot_ios_frame_env){60, 60, 0, NULL, 60};
+        return 1;
+    }
+    if (!strcmp(pick, "60")) {
+        *out = (oot_ios_frame_env){60, 60, 0, NULL, 60};
+        return 1;
+    }
+    if (!strcmp(pick, "120")) {
+        *out = promotion ? (oot_ios_frame_env){120, 60, 0, NULL, 120}
+                         : (oot_ios_frame_env){60, 60, 0, NULL, 60};
+        return 1;
+    }
+    return 0;
+}
 #endif

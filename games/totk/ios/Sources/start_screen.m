@@ -6,6 +6,10 @@
 #include "port_features.h"
 #ifdef GAME_OOT
 #include "settings_map.h"
+extern int runtime_ios_screen_max_hz(void);
+extern const char *oot_ios_env_fps(void);
+extern const char *oot_ios_env_resolution(void);
+extern const char *oot_ios_env_operation_mode(void);
 #endif
 #import "advanced_view.h"
 
@@ -19,7 +23,8 @@ static NSString *T(NSString *z, NSString *e) { return zh() ? z : e; }
     UIButton *_start, *_advanced;
     UILabel *_profileNote;   // what the chosen profile does
 #ifdef GAME_OOT
-    UILabel *_ootNote;       // active OOT mode / render -> canvas / aspect summary
+    UILabel *_ootNote;       // active OOT mode / render -> canvas / aspect / fps summary
+    NSArray<NSString *> *_ootFpsValues;   // @[@"30", @"40", @"60", @"120"] on ProMotion, @[@"30", @"60"] on 60 Hz
 #endif
     TOTKAdvancedView *_advancedView;   // open over this screen; this screen's controller polling waits meanwhile
     pp_metalfx _lastMfxOn;   // what "On" saves: the last On value (Scene, or Scene + screen from Advanced)
@@ -78,15 +83,35 @@ static NSString *T(NSString *z, NSString *e) { return zh() ? z : e; }
         _picture.apportionsSegmentWidthsByContent = YES;
         _picture.selectedSegmentIndex = MAX(0, MIN(3, ([d stringForKey:@"OOT_RESOLUTION"] ?: @"0").integerValue));
     }
-    _fps = [[UISegmentedControl alloc] initWithItems:@[@"30 fps", @"60 fps"]];
-    _fps.selectedSegmentIndex = [[d stringForKey:@"TOTK_PHONE_FPS"] isEqualToString:@"30"] ? 0 : 1;
+#ifdef GAME_OOT
+    if (_hasOotResolution) {
+        BOOL proMotion = runtime_ios_screen_max_hz() >= 120;
+        _ootFpsValues = proMotion ? @[@"30", @"40", @"60", @"120"] : @[@"30", @"60"];
+        NSArray<NSString *> *fpsTitles = proMotion ? @[@"30 fps", @"40 fps", @"60 fps", @"120 fps"]
+                                                   : @[@"30 fps", @"60 fps"];
+        _fps = [[UISegmentedControl alloc] initWithItems:fpsTitles];
+        _fps.apportionsSegmentWidthsByContent = YES;
+        [self syncOotFpsSegment];
+    } else
+#endif
+    {
+        _fps = [[UISegmentedControl alloc] initWithItems:@[@"30 fps", @"60 fps"]];
+        _fps.selectedSegmentIndex = [[d stringForKey:@"TOTK_PHONE_FPS"] isEqualToString:@"30"] ? 0 : 1;
+    }
     for (UISegmentedControl *s in @[_picture, _fps]) {
         s.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-        if (!(_hasOotResolution && s == _picture)) {
+        if (!(_hasOotResolution && (s == _picture
+#ifdef GAME_OOT
+                                    || s == _fps
+#endif
+                                    ))) {
             [s.widthAnchor constraintEqualToConstant:(_hasScene || _hasResolution) && s == _picture ? 420 : 340].active = YES;   // picture presets need the room
         }
         SEL action = (s == _picture && _hasResolution) ? @selector(resolutionChanged:)
                    : (s == _picture && _hasOotResolution) ? @selector(ootPictureChanged)
+#ifdef GAME_OOT
+                   : (s == _fps && _hasOotResolution) ? @selector(ootFpsChanged)
+#endif
                    : @selector(changed);
         [s addTarget:self action:action forControlEvents:UIControlEventValueChanged];
     }
@@ -213,6 +238,13 @@ static NSString *T(NSString *z, NSString *e) { return zh() ? z : e; }
         [NSLayoutConstraint activateConstraints:@[
             ootPrefW,
             [_picture.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-154]]];
+#ifdef GAME_OOT
+        NSLayoutConstraint *fpsPrefW = [_fps.widthAnchor constraintEqualToConstant:_ootFpsValues.count > 2 ? 420 : 340];
+        fpsPrefW.priority = UILayoutPriorityDefaultHigh;
+        [NSLayoutConstraint activateConstraints:@[
+            fpsPrefW,
+            [_fps.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor constant:-154]]];
+#endif
     }
     [self focus];
     [self startPolling];
@@ -267,11 +299,25 @@ static NSString *T(NSString *z, NSString *e) { return zh() ? z : e; }
 #endif
 }
 
+#ifdef GAME_OOT
+- (void)ootFpsChanged {
+    if (!_hasOotResolution || _fps.selectedSegmentIndex < 0 ||
+        (NSUInteger)_fps.selectedSegmentIndex >= _ootFpsValues.count) return;
+    NSString *val = _ootFpsValues[(NSUInteger)_fps.selectedSegmentIndex];
+    [NSUserDefaults.standardUserDefaults setObject:val forKey:@"TOTK_PHONE_FPS"];
+    [self showOotSummary];
+}
+#endif
+
 - (void)changed {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     if (_hasOotResolution) {
         /* OOT picture settings are written only by ootPictureChanged and TOTKAdvancedView so FPS toggles and Play
            never overwrite custom 1440p or Settings.app selections. */
+#ifdef GAME_OOT
+        /* OOT frame-rate selection is written by ootFpsChanged / TOTKAdvancedView; never clobber 40/120 on Play. */
+        return;
+#endif
     } else if (_hasResolution) {
         if(_picture.selectedSegmentIndex>=0 && _picture.selectedSegmentIndex<3) [d setObject:@[@"960x540",@"1280x720",@"1920x1080"][_picture.selectedSegmentIndex] forKey:@"TOTK_OUTPUT_RES"];
     } else [d setBool:_picture.selectedSegmentIndex >= 1 forKey:@"TOTK_DOCKED"];
@@ -331,31 +377,76 @@ static NSString *T(NSString *z, NSString *e) { return zh() ? z : e; }
     if (!oot_ios_legacy_resolution_to_decoupled(pick.UTF8String, renderOut, upscaleOut))
         oot_ios_legacy_resolution_to_decoupled("0", renderOut, upscaleOut);
 }
+- (void)syncOotFpsSegment {
+    if (!_ootFpsValues.count) return;
+    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:@"TOTK_PHONE_FPS"] ?: @"60";
+    NSUInteger idx = [_ootFpsValues indexOfObject:saved];
+    if (idx == NSNotFound) {
+        idx = [_ootFpsValues indexOfObject:@"60"];
+        if (idx == NSNotFound) idx = _ootFpsValues.count - 1;
+    }
+    _fps.selectedSegmentIndex = (NSInteger)idx;
+}
 - (void)syncOotSelection {
     const char *renderStr = NULL, *upscaleStr = NULL;
     [self ootCurrentRender:&renderStr upscale:&upscaleStr];
     const char *legacy = oot_ios_decoupled_to_legacy_resolution(renderStr, upscaleStr);
     _picture.selectedSegmentIndex = legacy ? (NSInteger)(legacy[0] - '0') : UISegmentedControlNoSegment;
+    [self syncOotFpsSegment];
     [self showOotSummary];
 }
 - (void)showOotSummary {
     if (!_ootNote) return;
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    BOOL envOverride = NO;
     const char *renderStr = NULL, *upscaleStr = NULL;
-    [self ootCurrentRender:&renderStr upscale:&upscaleStr];
-    int docked = [[d stringForKey:@"OOT_OPERATION_MODE"] isEqualToString:@"docked"] ? 1 : 0;
+    const char *envRes = oot_ios_env_resolution();
+    if (envRes) {
+        envOverride = YES;
+        if (!oot_ios_legacy_resolution_to_decoupled(envRes, &renderStr, &upscaleStr))
+            oot_ios_legacy_resolution_to_decoupled("0", &renderStr, &upscaleStr);
+    } else {
+        [self ootCurrentRender:&renderStr upscale:&upscaleStr];
+    }
+    const char *envOp = oot_ios_env_operation_mode();
+    int docked;
+    if (envOp && *envOp) {
+        envOverride = YES;
+        docked = !strcmp(envOp, "docked") ? 1 : 0;
+    } else {
+        docked = [[d stringForKey:@"OOT_OPERATION_MODE"] isEqualToString:@"docked"] ? 1 : 0;
+    }
+    const char *envAspect = getenv("OOT_ASPECT");
     int aspect169 = [d boolForKey:@"OOT_ASPECT_169"] ? 1 : 0;
+    NSString *aspectText;
+    if (envAspect && *envAspect) {
+        envOverride = YES;
+        if (!strcmp(envAspect, "0") || !strcmp(envAspect, "16:9")) aspectText = @"16:9";
+        else if (!strcmp(envAspect, "fill") || !strcmp(envAspect, "auto") || !strcmp(envAspect, "screen"))
+            aspectText = T(@"填满", @"Fill");
+        else aspectText = @(envAspect);
+    } else {
+        aspectText = aspect169 ? @"16:9" : T(@"填满", @"Fill");
+    }
     oot_ios_picture_env env;
     oot_ios_picture_env_build(renderStr, upscaleStr, docked, aspect169, &env);
+    const char *envFps = oot_ios_env_fps();
+    if (envFps) envOverride = YES;
+    NSString *fpsPick = envFps ? @(envFps) : ([d stringForKey:@"TOTK_PHONE_FPS"] ?: @"60");
+    int maxHz = runtime_ios_screen_max_hz();
+    oot_ios_frame_env fenv;
+    if (!oot_ios_frame_env_build(fpsPick.UTF8String, maxHz, &fenv))
+        oot_ios_frame_env_build("60", maxHz, &fenv);
     NSString *modeText = docked ? T(@"底座", @"Docked") : T(@"掌机", @"Handheld");
     NSString *resText = env.render_h == env.canvas_h
         ? [NSString stringWithFormat:T(@"%up 原生", @"%up native"), env.render_h]
         : [NSString stringWithFormat:T(@"%up → %up (MetalFX)", @"%up → %up (MetalFX)"), env.render_h, env.canvas_h];
-    NSString *aspectText = aspect169 ? @"16:9" : T(@"填满", @"Fill");
+    NSString *fpsText = [NSString stringWithFormat:@"%d fps", fenv.effective_fps];
+    NSString *envSuffix = envOverride ? T(@"（环境变量）", @" (env)") : @"";
     _ootNote.text = [NSString stringWithFormat:
-        T(@"当前：%@ · %@ · %@。可在“进阶”里调整 1440p、底座模式与画面比例。",
-          @"Active: %@ · %@ · %@. Use Advanced for 1440p, Docked mode, and aspect ratio."),
-        modeText, resText, aspectText];
+        T(@"当前：%@ · %@ · %@ · %@%@。可在“进阶”里调整 1440p、底座模式、帧率与画面比例。",
+          @"Active: %@ · %@ · %@ · %@%@. Use Advanced for 1440p, Docked mode, frame rate, and aspect ratio."),
+        modeText, resText, aspectText, fpsText, envSuffix];
 }
 #endif
 - (void)showProfile {
@@ -482,6 +573,9 @@ static NSString *T(NSString *z, NSString *e) { return zh() ? z : e; }
         else if (s == _metalfx) [self metalfxChanged];
         else if (_hasResolution && s == _picture) [self resolutionChanged:s];
         else if (_hasOotResolution && s == _picture) [self ootPictureChanged];
+#ifdef GAME_OOT
+        else if (_hasOotResolution && s == _fps) [self ootFpsChanged];
+#endif
         else [self changed];
     } else if (confirm && at == _advanced) { [self openAdvanced]; return; }
     else if (confirm && _row == last) { [self start]; return; }

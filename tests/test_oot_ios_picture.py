@@ -413,6 +413,27 @@ int main(int argc, char **argv) {
     w = 0xbd414260u; memcpy(base + 0x4c5334, &w, 4);
     w = 0xd3609c08u; memcpy(base + 0x31d3ee4, &w, 4);
     w = 0x290227e8u; memcpy(base + 0x6505fc, &w, 4);
+    static const uint32_t input_ctx[] = {
+        0xbd42ca60u,0x52a84e08u,0x910be260u,0x1e270101u,0xf0008f88u,
+        0x913f2108u,0x5e21d800u,0x1e201820u,0xbd000100u
+    };
+    static const uint32_t logic_ctx[] = {
+        0xbd42caa0u,0xf9400114u,0x39493ea8u,0xb94d3a69u,0x5e21d800u,
+        0x7200011fu,0x52a84e08u,0x1e270101u,0x9134e268u,0xb82a1108u,
+        0x1e220c21u,0x1e201828u
+    };
+    static const uint32_t water_ctx[] = {
+        0xb9404e68u,0x1e380009u,0xf00261dbu,0xd0026238u,0xf946b37bu,
+        0xf9455718u,0x1b097d08u,0xb90037e8u,0x7100051fu,0x5400f94bu
+    };
+    static const uint32_t phys_ctx[] = {
+        0x1f010800u,0x1e380001u,0xb902c801u,0xf9404508u,0xd63f0100u
+    };
+    memcpy(base + 0x3b4eadc, input_ctx, sizeof input_ctx);
+    memcpy(base + 0x6e6c98, logic_ctx, sizeof logic_ctx);
+    memcpy(base + 0x475f4, water_ctx, sizeof water_ctx);
+    memcpy(base + 0x38aebf4 - 4, phys_ctx, sizeof phys_ctx);
+    memcpy(base + 0x38afd20 - 4, phys_ctx, sizeof phys_ctx);
 
     Module m = {0};
     m.name = "main"; m.base = base; m.size = map_size; m.file_size = file_size;
@@ -518,11 +539,18 @@ static void load_exported_blob(const char *path) {
 
 static void restore_exported_sites(uint8_t *base, uint64_t pad, int with_aspect, int with_live, int with_output) {
     uint32_t orig_aspect = 0xbd414260u, orig_live = 0xd3609c08u, orig_output = 0x290227e8u;
+    uint32_t orig_in = 0x1e201820u, orig_log = 0x1e201828u, orig_wat = 0x1b097d08u, orig_phys = 0x1e380001u;
     memcpy(base + 0x805bd0, &g_exp_hdr[0], 4);
     memcpy(base + 0x806420, &g_exp_hdr[1], 4);
     memcpy(base + 0x4c5334, with_aspect ? &g_exp_hdr[2] : &orig_aspect, 4);
     memcpy(base + 0x31d3ee4, with_live ? &g_exp_hdr[3] : &orig_live, 4);
     memcpy(base + 0x6505fc, with_output ? &g_exp_hdr[4] : &orig_output, 4);
+    /* Pre-PR-2B unpatched original update-131072 instructions at the 5 VFR/physics sites */
+    memcpy(base + 0x3b4eaf8, &orig_in, 4);
+    memcpy(base + 0x6e6cc4, &orig_log, 4);
+    memcpy(base + 0x4760c, &orig_wat, 4);
+    memcpy(base + 0x38aebf4, &orig_phys, 4);
+    memcpy(base + 0x38afd20, &orig_phys, 4);
     memcpy(base + pad + 248 + 8, g_exp_stubs, sizeof g_exp_stubs);
 }
 
