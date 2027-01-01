@@ -498,11 +498,11 @@ extern _Thread_local int botw_bra_attach;   /* tex_mtl for a render target: its 
 #endif
 /* Sharp UI art (ui_pack.h, included at the end of nvn_mtl.m): a texture pack's larger copy of a UI texture is the sampling
    base of the texture-pool slots that view it whole (tex_by_id); harvest mode writes the UI textures into a folder. On
-   for a Mac build of a Switch 1 game or Tears of the Kingdom NS2 (other Switch 2 games and iOS: off); -DMNG_UI_PACK=0
-   turns it off. g_ui_pack: -1 not yet set up (the first upload does it), 0 off. */
+   for a Mac build of a Switch 1 game, Tears of the Kingdom NS2 or Breath of the Wild NS2 (other Switch 2 games and iOS:
+   off); -DMNG_UI_PACK=0 turns it off. g_ui_pack: -1 not yet set up (the first upload does it), 0 off. */
 #ifndef MNG_UI_PACK
 #include <TargetConditionals.h>
-#if (!defined(GAME_NS2) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE
+#if (!defined(GAME_NS2) || defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
 #define MNG_UI_PACK 1
 #else
 #define MNG_UI_PACK 0

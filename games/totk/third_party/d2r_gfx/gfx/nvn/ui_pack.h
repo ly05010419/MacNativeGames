@@ -1,8 +1,8 @@
 /* Sharp UI art from a high-res texture pack, for every game built with MNG_UI_PACK (UI_PACK_* in nvn_obj.h; included at
-   the end of nvn_mtl.m; the guard is on for a Mac build of a Switch 1 game or Tears of the Kingdom NS2 and off for other
-   Switch 2 games and iOS; -DMNG_UI_PACK=0 turns it off). The pack is per game (key lists exist for Breath of the Wild
-   1.9.0 and 1.6.0, Tears of the Kingdom 1.4.3 and Tears of the Kingdom NS2); a game with no pack folder pays one
-   directory scan.
+   the end of nvn_mtl.m; the guard is on for a Mac build of a Switch 1 game, Tears of the Kingdom NS2 or Breath of the
+   Wild NS2 and off for other Switch 2 games and iOS; -DMNG_UI_PACK=0 turns it off). The pack is per game (key lists
+   exist for Breath of the Wild 1.9.0 and 1.6.0, Breath of the Wild NS2, Tears of the Kingdom 1.4.3 and Tears of the
+   Kingdom NS2); a game with no pack folder pays one directory scan.
 
    The UI's small textures (48x48 and 72x72 masks, colour icons) are magnified about 2x at 3456x1944 with linear
    filtering, which blurs their one-texel anti-aliased edges. The pack holds larger copies (the game's masks traced into
@@ -26,7 +26,8 @@
    - MNG_UI_PACK_HARVEST=<folder>: the first time a fragment shader of the list MNG_UI_PACK_HARVEST_FS (key prefixes
      separated by commas, or * for every fragment shader) samples a candidate, its texels are written there as
      "<key>.png" (decoded on the CPU from the guest bytes) with a line in harvest.tsv. Default list: Breath of the Wild
-     87d90016,e6a88e12,e1f8208d (the picture shaders and the temperature gauge's segment shader); any other game *.
+     87d90016,e6a88e12,e1f8208d and Breath of the Wild NS2 35e9939f,7f4774f3,f26e772b (the picture shaders and the
+     temperature gauge's segment shader); any other game *.
      Textures already in the folder are not written again, so it grows over runs. */
 /* GAME_FOLDER: the gfx objects of a game are built with its -D flags (-DGAME_BOTW160 for 1.6.0 too: Makefile), and the
    header comes by name through the build's -Iruntime (Makefile GFX_FLAGS). The end of the file is past every use of the
@@ -60,6 +61,9 @@ static void tp_setup(void) {
         g_tp_harv_fs = getenv("MNG_UI_PACK_HARVEST_FS"); if (!g_tp_harv_fs || !*g_tp_harv_fs) g_tp_harv_fs =
 #ifdef GAME_BOTW
             "87d90016,e6a88e12,e1f8208d";
+#elif defined(GAME_BOTW2)
+            /* ui2d_BuildinShader_Nvn2_Binary prog 1 & 15 (picture shaders) + Layout/Common.sblarc __ArchiveShader prog 0 (temp gauge) */
+            "35e9939f,7f4774f3,f26e772b";
 #else
             "*";
 #endif
@@ -120,9 +124,9 @@ static uint8_t *tp_load(NSString *path, int cls, uint32_t w, uint32_t h, uint32_
     return out;
 }
 
-/* a finalized texture's copy that stays after its submission: Breath of the Wild's, while a recording names it (botw_dead_keep) */
+/* a finalized texture's copy that stays after its submission: Breath of the Wild's (NS1 and NS2), while a recording names it (botw_dead_keep) */
 static int tp_kept(uint64_t serial) {
-#ifdef GAME_BOTW
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     extern int dm_nvn_pin_has_serial(uint64_t serial);
     return dm_nvn_pin_has_serial(serial);
 #else
