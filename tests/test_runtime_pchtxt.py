@@ -274,6 +274,20 @@ class RuntimePchtxtBw2(PchtxtCases, unittest.TestCase):
         build = {s.offset + i for s in patch_sites.sites('bw2') for i in range(s.size)}
         self.assertEqual(runtime, build)
 
+    def test_bw2_vr_sites_reserved_only_when_vr_enabled(self):
+        patch = self.dir / 'vr-mod.pchtxt'
+        # Representative VR anchor from each of the 4 BW2 VR subsystems (not in non-VR g_pchtxt_reserved).
+        for offset in (0xf3d444, 0xdb5788, 0xba9490, 0x96e170):
+            patch.write_text(HEADER + f'@enabled\n{offset:X} 1f2003d5\n@stop\n')
+            off_env = {k: v for k, v in os.environ.items() if k != 'TOTK_VR_CONTROL'}
+            off_env['TOTK_PCHTXT'] = str(patch)
+            off = subprocess.run([str(self.probe)], cwd=self.dir, env=off_env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(off.returncode, 0, (hex(offset), off.stdout))
+            on_env = dict(off_env, TOTK_VR_CONTROL='fake-ctl')
+            on = subprocess.run([str(self.probe)], cwd=self.dir, env=on_env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(on.returncode, 3, (hex(offset), on.stdout))
+            self.assertIn('touches a site the app patches or checks itself', on.stdout)
+
     def test_bw2_real_rewritten_words_table_blocks_rewritten_and_allows_retail(self):
         """Load all 10,359 real rewritten-word offsets from games/botw2/assets/rewritten-words/bw2.bin."""
         _, real_words = rewritten_words.decode((ROOT / 'games/botw2/assets/rewritten-words/bw2.bin').read_bytes())

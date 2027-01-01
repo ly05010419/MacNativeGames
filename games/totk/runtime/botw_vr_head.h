@@ -29,13 +29,23 @@
 #include <string.h>
 #include <mach/mach.h>
 
-#ifdef GAME_BOTW160
+#include <TargetConditionals.h>
+
+#if (defined(GAME_BOTW160) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
 enum {
-    BOTW_HEAD_PLAYER_ROOT = 0x2ca1140, BOTW_HEAD_PLAYER_STEP = 0x60, BOTW_HEAD_ACTOR_NAME = 0x10,
+#ifdef GAME_BOTW2
+    BOTW_HEAD_PLAYER_ROOT = 0x1efd308,
+    BOTW_HEAD_SAFE_STRING_VTABLE = 0x1c7bd90,
+    BOTW_HEAD_MAIN_SPAN = 0x2000000,
+#else
+    BOTW_HEAD_PLAYER_ROOT = 0x2ca1140,
+    BOTW_HEAD_SAFE_STRING_VTABLE = 0x2a6e6c0,
+    BOTW_HEAD_MAIN_SPAN = 0x2f00000,
+#endif
+    BOTW_HEAD_PLAYER_STEP = 0x60, BOTW_HEAD_ACTOR_NAME = 0x10,
     BOTW_HEAD_ACTOR_MODEL = 0x4e0, BOTW_HEAD_MODEL_UNIT_COUNT = 0x38, BOTW_HEAD_MODEL_UNITS = 0x40,
     BOTW_HEAD_UNIT_RES = 0xe0, BOTW_HEAD_RES_MATERIALS = 0x48,
     BOTW_HEAD_SEARCH_MATERIAL = 0xc0, BOTW_HEAD_SET_MATERIAL_VISIBLE = 0x1b0,
-    BOTW_HEAD_SAFE_STRING_VTABLE = 0x2a6e6c0,
     BOTW_HEAD_MAX_UNITS = 16, BOTW_HEAD_MAX_MATERIALS = 128, BOTW_HEAD_MAX_HITS = 256,
     BOTW_HEAD_PLAYER_SCAN = 0x3000,   /* the bytes of Link's actor looked through for the head gear's pointer */
 };
@@ -147,8 +157,7 @@ static void botw_headgear_resolve(uintptr_t actor) {
 /* The head gear actor reached from Link's actor: directly (a pointer in his first 64 KB) or through one object in
    between (a pointer in his first 12 KB, then one in that object's first 1 KB). The path is found by the actor's name
    once, then read again each frame; looked for again about every second while there is none. */
-enum { BOTW_HEAD_SCAN_DIRECT = 0x10000, BOTW_HEAD_SCAN_OUTER = 0x10000, BOTW_HEAD_SCAN_INNER = 0x400,
-       BOTW_HEAD_MAIN_SPAN = 0x2f00000 };   /* main's image: an actor's vtable is in it */
+enum { BOTW_HEAD_SCAN_DIRECT = 0x10000, BOTW_HEAD_SCAN_OUTER = 0x10000, BOTW_HEAD_SCAN_INNER = 0x400 };   /* main's image span is BOTW_HEAD_MAIN_SPAN */
 static intptr_t botw_headgear_path[2] = {-1, -1};   /* [0] in Link's actor, [1] in the object there (-1: direct) */
 static uintptr_t botw_headgear_follow(uintptr_t player) {
     if (botw_headgear_path[0] < 0) return 0;

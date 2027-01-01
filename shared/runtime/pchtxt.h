@@ -85,8 +85,9 @@ static int pchtxt_touches_rewritten(const uint32_t *rw, uint32_t count, uint64_t
     return 0;
 }
 
-/* tag: the log prefix ("totk", "botw"); reserved: the sites a line may not touch (none: NULL, 0). */
-static void pchtxt_apply(Module *m, const char *tag, const PchtxtSite *reserved, size_t reserved_count) {
+/* tag: the log prefix ("totk", "botw"); reserved / extra: sites a line may not touch (none: NULL, 0). */
+static void pchtxt_apply_extra(Module *m, const char *tag, const PchtxtSite *reserved, size_t reserved_count,
+                               const PchtxtSite *extra, size_t extra_count) {
     const char *path = getenv("TOTK_PCHTXT");
     if (!path || !*path) return;
     /* the player's own file: eight starts of one Mac ended at a path that was not there, with nothing on the screen */
@@ -149,6 +150,11 @@ static void pchtxt_apply(Module *m, const char *tag, const PchtxtSite *reserved,
                 fprintf(stderr, "[%s] TOTK_PCHTXT: main+%#llx touches main+%#x, which the app patches or checks itself\n", tag, at, reserved[i].off);
                 runtime_fail("TOTK_PCHTXT: a patch line touches a site the app patches or checks itself");
             }
+        for (size_t i = 0; i < extra_count; i++)
+            if (at < (uint64_t)extra[i].off + extra[i].size && (uint64_t)extra[i].off < at + byte_len) {
+                fprintf(stderr, "[%s] TOTK_PCHTXT: main+%#llx touches main+%#x, which the app patches or checks itself\n", tag, at, extra[i].off);
+                runtime_fail("TOTK_PCHTXT: a patch line touches a site the app patches or checks itself");
+            }
         uint32_t rw_hit = 0;
         if (pchtxt_touches_rewritten(rw, rw_count, at, byte_len, &rw_hit)) {
             fprintf(stderr, "[%s] TOTK_PCHTXT: main+%#llx touches rewritten word main+%#x\n", tag, at, rw_hit);
@@ -162,5 +168,9 @@ static void pchtxt_apply(Module *m, const char *tag, const PchtxtSite *reserved,
     if (!matched) runtime_fail("TOTK_PCHTXT has no @nsobid line");
     start_notice_off();
     fprintf(stderr, "[%s] TOTK_PCHTXT %s: %u patches, %u bytes in main (build id %s)\n", tag, path, count, bytes, want);
+}
+
+static inline void pchtxt_apply(Module *m, const char *tag, const PchtxtSite *reserved, size_t reserved_count) {
+    pchtxt_apply_extra(m, tag, reserved, reserved_count, NULL, 0);
 }
 #endif

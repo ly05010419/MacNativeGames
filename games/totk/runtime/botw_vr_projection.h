@@ -14,7 +14,12 @@ static void botw_vr_projection_prepare(uintptr_t holder) {
     if(projection!=holder+0x288)return;
     memcpy(&vt,(void *)projection,8);unsigned eye=(flags&0x1000)!=0;
     uintptr_t expected=botw_vr_selected();
-    int owned=expected&&camera==expected&&vt==(uintptr_t)botw_vr_base+0x2bb4d48;
+#ifdef GAME_BOTW2
+    const uint64_t perspective_vtable=0x1dc3978;
+#else
+    const uint64_t perspective_vtable=0x2bb4d48;
+#endif
+    int owned=expected&&camera==expected&&vt==(uintptr_t)botw_vr_base+perspective_vtable;
     extern _Atomic unsigned g_vr_quest_trace;
     static unsigned epoch,trace[2];unsigned requested=atomic_load(&g_vr_quest_trace);
     if(epoch!=requested){epoch=requested;trace[0]=trace[1]=0;}
@@ -34,6 +39,7 @@ static void botw_vr_projection_prepare(uintptr_t holder) {
     static unsigned fitted;if(fitted++<4)fprintf(stderr,"[vr-quest-projection] applied eye %u FOV %.6f %.6f %.6f %.6f, fovy %.6f aspect %.6f shift %.6f %.6f\n",eye,v.fov[eye][0],v.fov[eye][1],v.fov[eye][2],v.fov[eye][3],target[0],target[1],target[2],target[3]);
 }
 #endif
+#ifndef GAME_BOTW2
 static void botw_vr_projection_install(Module *m) {
 #ifdef GAME_BOTW190
     (void)m;
@@ -60,6 +66,7 @@ static void botw_vr_projection_install(Module *m) {
     fprintf(stderr,"[vr] Quest projection hook at the final native per-eye projection conversion\n");
 #endif
 }
+#endif
 
 /* Runs the game's own projection calculation, after the loader seals text.
  * No constructors, game entry, GPU work or headset is needed. */
@@ -74,7 +81,12 @@ void runtime_botw_projection_probe(void) {
     _Alignas(16) unsigned char projection[0xc0]={0};const float depth[2]={.1f,1000};memcpy(projection+0x98,depth,sizeof depth);
     float values[7]={target[0],sinf(target[0]*.5f),cosf(target[0]*.5f),tanf(target[0]*.5f),target[1],target[2],target[3]};
     memcpy(projection+0xa0,values,sizeof values);
-    void (*calculate)(const void *,float *)=(void *)((uintptr_t)botw_vr_base+0x12718b0);calculate(projection,matrix);
+#ifdef GAME_BOTW2
+    const uint64_t calc_off=0xb6d3e8;
+#else
+    const uint64_t calc_off=0x12718b0;
+#endif
+    void (*calculate)(const void *,float *)=(void *)((uintptr_t)botw_vr_base+calc_off);calculate(projection,matrix);
     int ok=vr_projection_fov(matrix,actual);
     if(ok)for(int i=0;i<4;i++)if(fabsf(tanf(actual[i])/tanf(f[i])-1.06f)>1e-5f)ok=0;
     if(!ok)runtime_fail("Quest projection ray coverage mismatch");

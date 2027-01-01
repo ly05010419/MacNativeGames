@@ -159,7 +159,7 @@ int vr_snap_ms(void) { return 0; }
 void vr_set_snap_ms(int ms) { (void)ms; }
 void vr_set_mirror_mode(int on) { (void)on; }
 void vr_set_offset_cm(int axis, int cm) { (void)axis; (void)cm; }
-#if !defined(TOTK_GAME_V143) && !defined(GAME_BOTW) && !defined(GAME_TOTK2)   /* 1.2.1 has no camera hook (1.4.3's and Breath of the Wild's are their own) */
+#if !defined(TOTK_GAME_V143) && !defined(GAME_BOTW) && !defined(GAME_TOTK2) && !defined(GAME_BOTW2)   /* 1.2.1 has no camera hook (1.4.3's, Breath of the Wild's and NS2 Editions' are their own) */
 int runtime_camera_distance_available(void) { return 0; }
 #endif
 void runtime_mouse_set_hook(void (*hook)(void)) { (void)hook; }

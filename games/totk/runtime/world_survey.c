@@ -182,6 +182,40 @@ void runtime_survey_init(Module *m) {
 }
 int runtime_survey_command(const char *line) { (void)line; return 0; }
 #endif
+#if defined(GAME_BOTW2)
+/* Breath of the Wild NS2 (1.9.0): live Player world position for VR first person.
+   PlayerInfo::sInstance (main+0x1efd308, vtable main+0x1d90670) -> +0x60 live uking::act::Player*
+   (vtable main+0x1d90698) -> +0x1788 contiguous float[3] mPos (updated every frame in Player::postCalc
+   main+0x96e170 alongside Actor::mMtx +0x3a4/+0x3b4/+0x3c4, and on init/warp at main+0x970b4c). */
+#include "bow_state.h"
+enum { BOTW2_PLAYER_POS = 0x1788 };
+static uintptr_t bw2_player_main;
+static int bw2_read_mem(uintptr_t address, void *out, size_t size) {
+    if (!address || address > UINTPTR_MAX - size) return 0;
+    mach_vm_size_t got = 0;
+    return mach_vm_read_overwrite(mach_task_self(), address, size, (uintptr_t)out, &got) == KERN_SUCCESS && got == size;
+}
+static uintptr_t bw2_read_ptr(uintptr_t address) { uintptr_t p = 0; return bw2_read_mem(address, &p, sizeof p) ? p : 0; }
+static int bw2_valid_xyz(const float xyz[3]) {
+    return isfinite(xyz[0]) && isfinite(xyz[1]) && isfinite(xyz[2]) &&
+           fabsf(xyz[0]) <= 6000 && xyz[1] >= -1000 && xyz[1] <= 3000 && fabsf(xyz[2]) <= 6000;
+}
+static uintptr_t bw2_player_position(void) {
+    if (!bw2_player_main) return 0;
+    uintptr_t info = bw2_read_ptr(bw2_player_main + BOTW2_PLAYER_INFO_SLOT);
+    uintptr_t info_vt = info ? bw2_read_ptr(info) : 0;
+    if (info_vt != bw2_player_main + BOTW2_PLAYER_INFO_VTABLE) return 0;
+    uintptr_t player = bw2_read_ptr(info + BOTW2_PLAYER_INFO_PLAYER);
+    uintptr_t player_vt = player ? bw2_read_ptr(player) : 0;
+    if (player_vt != bw2_player_main + BOTW2_PLAYER_VTABLE) return 0;
+    float xyz[3];
+    if (!bw2_read_mem(player + BOTW2_PLAYER_POS, xyz, sizeof xyz) || !bw2_valid_xyz(xyz)) return 0;
+    /* Re-verify root pointers after reading xyz to reject mid-unload pointer swaps. */
+    if (bw2_read_ptr(bw2_player_main + BOTW2_PLAYER_INFO_SLOT) != info ||
+        bw2_read_ptr(info + BOTW2_PLAYER_INFO_PLAYER) != player) return 0;
+    return player + BOTW2_PLAYER_POS;
+}
+#endif
 #if defined(GAME_OOT)
 void runtime_player_init(Module *m) { (void)m; }   /* VR first person: TOTK only */
 uintptr_t runtime_player_pos_address(void) { return 0; }
@@ -189,6 +223,8 @@ uintptr_t runtime_player_pos_address(void) { return 0; }
 void runtime_player_init(Module *m) {
 #ifdef GAME_BOTW160
     survey_main=(uintptr_t)m->base; /* Same authoritative Havok/player owner as the existing survey. */
+#elif defined(GAME_BOTW2)
+    bw2_player_main = (m && m->base && m->size >= BOTW2_PLAYER_INFO_SLOT + 8u) ? (uintptr_t)m->base : 0;
 #else
     (void)m;
 #endif
@@ -196,6 +232,8 @@ void runtime_player_init(Module *m) {
 uintptr_t runtime_player_pos_address(void) {
 #ifdef GAME_BOTW160
     return havok_position();
+#elif defined(GAME_BOTW2)
+    return bw2_player_position();
 #else
     return 0;
 #endif
