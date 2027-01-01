@@ -76,9 +76,7 @@ VERSIONS['botw190'] = BOTW190
 TITLES = {'0100F2C0115B6000': 'totk', '01007EF00011E000': 'botw'}
 # Per game: app name, bundle identifier, executable name (= the player's data folder under
 # ~/Library/Application Support/MacNativeGames, games/totk/runtime/game_version.h GAME_FOLDER)
-APPS = {'totk': ('Tears of the Kingdom', 'org.macnativegames.totk', 'TOTK'),
-        'botw': ('Breath of the Wild', 'org.macnativegames.botw', 'BotW'),
-        'oot': ('Ocarina of Time', 'org.macnativegames.oot', 'OcarinaOfTime')}
+APPS = {'totk': ('Tears of the Kingdom', 'org.macnativegames.totk', 'TOTK'), 'botw': ('Breath of the Wild', 'org.macnativegames.botw', 'BotW')}
 # Switch 2 games (docs/ns2-port.md), built from a dump folder (base/, updates/<version>/ with exefs/ and romfs/, as Switch 2
 # dumpers write it; no keys): the title ID in its main.npdm picks the game. Per game: the work folder name of its version
 # (runtime/game_version.h TOTK_GAME_DIR), its repository folder (expected values, shared shader list) and the defines
@@ -3091,7 +3089,8 @@ def install_player_cheats(path, main, game, home=None):
         data = source.read_bytes()
     except OSError as error:
         raise BuildError(f'--cheats: cannot read {source}: {error}') from None
-    folder = Path(home or Path.home()) / 'Library/Application Support/MacNativeGames' / APPS[game][2] / 'cheats'
+    app_data = 'OcarinaOfTime' if game == 'oot' else APPS[game][2]   # Ocarina of Time builds itself (games/oot/build.py): not in APPS
+    folder = Path(home or Path.home()) / 'Library/Application Support/MacNativeGames' / app_data / 'cheats'
     try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as error:
