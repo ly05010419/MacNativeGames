@@ -146,13 +146,19 @@ int main(void) {
         assert(raw_write_auto_grid_blocked(sh, gC) == 1);
 
         /* 10. Weak map drops deallocated shader cleanly */
+        __weak NvShader *wtemp = nil;
         @autoreleasepool {
             NvShader *temp = [NvShader new];
+            wtemp = temp;
             assert(raw_write_auto_note_result(temp, 0, err1, gA) == 0);
             assert(raw_write_auto_note_result(temp, 0, err1, gA) == 2);
             assert(raw_write_auto_grid_blocked(temp, gA) == 1);
             temp = nil;
         }
+        assert(wtemp == nil);
+        int live_keys = 0;
+        for (NvShader *k in g_raw_write_auto_fails) { assert(k == sh); live_keys++; }
+        assert(live_keys == 1);
         assert([g_raw_write_auto_fails objectForKey:sh] != nil);
     }
     return 0;
