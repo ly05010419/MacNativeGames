@@ -116,7 +116,7 @@ class BuildErrorTests(unittest.TestCase):
         with mock.patch('importlib.util.module_from_spec', return_value=Port), \
              mock.patch('importlib.util.spec_from_file_location', return_value=mock.Mock(loader=mock.Mock())):
             with self.assertRaisesRegex(build_app.BuildError, 'compute archive index omits planned pipelines'):
-                build_app.build_oot(mock.Mock(), Path('/game.nup'))
+                build_app.build_oot(mock.Mock(cheats=None), Path('/game.nup'))
 
 
 if __name__ == '__main__':
