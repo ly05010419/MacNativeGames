@@ -25,7 +25,9 @@
 #include "../runtime/game_version.h"
 #include "../runtime/controller_map.h"
 #include "../runtime/runtime.h"
+#ifdef TOTK_GAME_V143
 #include "../runtime/ui_layouts.h"   /* the 16:10 layouts */
+#endif
 #include "../runtime/autoload.h"   /* runtime_autoload_marker: back into the save after 重启游戏 */
 #include "../third_party/d2r_gfx/gfx/nvn/include/totk_ui_lang.h"
 #include "../third_party/d2r_gfx/gfx/nvn/totk_shader_contrib.h"

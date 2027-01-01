@@ -64,7 +64,7 @@ _Static_assert(BW2_MOUSE >= BW2_VENEERS && (BW2_MOUSE & 15) == 0 &&
                (BW2_FONT_TYPING & 15) == 0 &&
                BW2_FONT_TYPING + BW2_FONT_TYPING_WORDS * 4 <= BW2_CAPTURE &&
                (BW2_CAPTURE & 15) == 0 &&
-               BW2_VENEERS_ALL <= 1264,
+               BW2_VENEERS_ALL <= 1264 && BW2_VENEERS_ALL <= 1872 - BW2_PICKED_TAIL,
                "bw2 font/capture veneers must follow mouse camera and end by 1264, before the 80-byte picked-object tail");
 #define BW2_COUNT(a) ((unsigned)(sizeof(a) / sizeof *(a)))
 #define BW2_NOP 0xd503201fu
