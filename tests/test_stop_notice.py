@@ -43,7 +43,7 @@ class Words(unittest.TestCase):
         cls.folder = Path(cls.tmp.name)
         cls.programs = {}
         for name, flags in (('other', []), ('oot', ['-DGAME_OOT=1']), ('botw190', ['-DGAME_BOTW=1', '-DGAME_BOTW190=1']),
-                            ('bw2', ['-DGAME_BOTW2=1', '-DGAME_NS2=1'])):
+                            ('bw2', ['-DGAME_BOTW2=1', '-DGAME_NS2=1']), ('tk2', ['-DGAME_TOTK2=1', '-DGAME_NS2=1'])):
             cls.programs[name] = cls.folder / name
             built = subprocess.run(['xcrun', 'clang', '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
                                     '-fsanitize=undefined', '-fno-sanitize-recover=undefined', *flags, f'-I{ROOT / "shared/runtime"}',
@@ -110,11 +110,11 @@ class Words(unittest.TestCase):
         self.assertNotIn('内存', zh)
 
     def test_the_memory_saver_is_named_where_the_card_has_it(self):
-        self.assertEqual(memory_saver.SWITCHES['memory_saver'][1], ('oot', 'botw', 'bw2'))
+        self.assertEqual(memory_saver.SWITCHES['memory_saver'][1], ('oot', 'botw', 'bw2', 'tk2'))
         self.assertEqual(memory_saver.VERSIONS, {'botw': ('1.9.0',)})
         strings = (ROOT / 'launcher/Sources/MNGBuilder/Strings.swift').read_text()
         self.assertIn('static let memorySaver = s("Memory saver mode", "开启省内存模式")', strings)   # what the card calls it
-        for program in ('oot', 'botw190', 'bw2'):
+        for program in ('oot', 'botw190', 'bw2', 'tk2'):
             self.said('gpu-no-memory', '“Memory saver mode” in MNG Launcher', title='has stopped', program=program)
             self.said('gpu-no-memory', '“开启省内存模式”', title='停下了', lang='zh', program=program)
         self.assertNotIn('saver', self.said('gpu-no-memory', title='has stopped'))

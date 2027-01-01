@@ -9,7 +9,8 @@ memory_saver -- "开启省内存模式" (user 2026-11-16: "launcher 里 增加�
   of Time: the world entry about 9 s longer, a short hitch at a new place). Off ("off" in the file), it keeps every
   pipeline list in memory: on the user's Castle Town route 12.4-13.1 GB against the saver's 10.5-11.6 (nvn_warm_resident.h
   warm_saver_word, nvn_mtl.m warm_resident_mode). Breath of the Wild 1.9.0 reads it too: on a Kakariko route about 1.3 GB
-  less peak memory with the same frame times; 1.6.0 was not measured and does not read it.
+  less peak memory with the same frame times; 1.6.0 was not measured and does not read it. Tears of the Kingdom reads it
+  in its Nintendo Switch 2 Edition only: about 1 GB less at three places; the Switch 1 game was not measured.
 diagnostics -- "诊断模式" (user 2026-11-16: "诊断模式 也改成 CheckBox， 正常启动 可以带上 诊断模式"), diagnostics.txt, off by
   default. On, a full App starts with every diagnostic a quick App always has: the game log, long-frame detail, the
   per-pipeline log and the per-frame record in Logs/MacNativeGames/diagnostics (games/oot/app/launcher.m
@@ -20,7 +21,7 @@ import plistlib
 import tempfile
 
 # switch: (file, games that read it, what it is called, default)
-SWITCHES = {'memory_saver': ('memory-saver.txt', ('oot', 'botw', 'bw2'), 'memory saver mode', True),
+SWITCHES = {'memory_saver': ('memory-saver.txt', ('oot', 'botw', 'bw2', 'tk2'), 'memory saver mode', True),
             'diagnostics': ('diagnostics.txt', ('oot',), 'diagnostic mode', False)}
 FILE, GAMES = SWITCHES['memory_saver'][:2]   # the memory saver's, as before
 # a game whose switches only some versions read (nvn_mtl.m warm_resident_mode: GAME_BOTW190)

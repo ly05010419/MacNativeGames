@@ -652,8 +652,9 @@ static BOOL contrib_wanted(NSString *shader, NSString *variant) {
    shader, named after its depth slots only); any other is named as a build names a list row with its deps
    (totk_contrib_listed_name). Every name but the default one also writes the V row of the deps it stands for, so the
    shared list keeps the bind state behind it (shader_list.py A rows; 2026-10-30: rows naming variants whose bind states
-   the list had dropped could not be built, 6,855 of the Tears of the Kingdom list's). */
-NSString *totk_rt_portable_variant(NSString *name) {
+   the list had dropped could not be built, 6,855 of the Tears of the Kingdom list's). totk_rt_portable_name gives the name
+   alone, for a pipeline that may be in the lists already. */
+static NSString *portable_variant(NSString *name, BOOL note) {
     if (name.length < 66 || ![name hasSuffix:@"_b"]) return name;
     NSString *variant = [name substringToIndex:name.length - 2], *shader = [variant substringToIndex:64];
     if ([variant isEqualToString:default_variant(shader)]) return name;
@@ -665,10 +666,12 @@ NSString *totk_rt_portable_variant(NSString *name) {
     NSDictionary *tex = [deps[@"tex"] isKindOfClass:NSDictionary.class] ? deps[@"tex"] : @{};
     for (NSString *slot in tex) if ([tex[slot] isEqual:@"*_depth"]) depth[slot] = @"*_depth";
     NSDictionary *named = depth.count && [variant isEqualToString:totk_contrib_listed_name(shader, @{@"tex": depth})] ? @{@"tex": depth} : deps;
-    if (totk_contrib_path()) totk_contrib_add(shader, named);   // the bind state behind the name (under the lock its writers hold)
+    if (note && totk_contrib_path()) totk_contrib_add(shader, named);   // the bind state behind the name (under the lock its writers hold)
     pthread_mutex_unlock(&g_rt_lock);
     return named == deps ? [totk_contrib_listed_name(shader, deps) stringByAppendingString:@"_b"] : name;
 }
+NSString *totk_rt_portable_variant(NSString *name) { return portable_variant(name, YES); }
+NSString *totk_rt_portable_name(NSString *name) { return portable_variant(name, NO); }
 int totk_rt_contrib_on(void) { return totk_contrib_path() != nil; }
 void totk_rt_contrib_line(NSString *line) {   // totk_contrib_add_line under the lock its other writers hold
     pthread_mutex_lock(&g_rt_lock);

@@ -8796,18 +8796,23 @@ static NSMutableSet<NSNumber *> *g_pso_shipped_seen;   // !warm_shared(): the sh
    warm_fill_archive): kept, 6,813 render pipelines put an iPhone 14 in the world at 3.82-3.89 GB with p99 117-200 ms
    (2026-10-23). One drawn comes from the archive. TOTK_WARM_SHARED=1 / 0 forces either. */
 extern int runtime_setting_word(const char *name, char *word, size_t size) __attribute__((weak));   // runtime/gamepad.m
-static int warm_resident_mode(void) {   // nvn_warm_resident.h: everything on the Mac; Ocarina of Time's memory saver (on by default) keeps the title and the kinds
+static int warm_resident_mode(void) {   // nvn_warm_resident.h: everything on the Mac; the memory saver (on by default, the games below) keeps the title and the kinds
     static int v = -1;
     if (v < 0) {
 #if TARGET_OS_IPHONE
         const int fallback = WARM_RESIDENT_TITLE_LOCAL;
-#elif defined(GAME_OOT) || defined(GAME_BOTW190) || defined(GAME_BOTW2)
+#elif defined(GAME_OOT) || defined(GAME_BOTW190) || defined(GAME_BOTW2) || defined(GAME_TOTK2)
         /* user 2026-11-16: "launcher 里 增加一个 CheckBox 叫 开启省内存模式 我可以随时打开和关闭"; default on since the night
            ("目标 12g": every list kept is 12.4-13.1 GB on the user's route, the saver 10.5-11.6; nvn_warm_resident.h).
            Breath of the Wild 1.9.0 on the Mac, a recorded Kakariko route at 3840x2160, two runs each: footprint about 600 MB
            lower and peak RSS about 1.3 GB lower, frame times and the long frames around the world entry the same; the
            first start without a played list had about 370 ms more of long frames at the entry. Other regions not measured;
-           1.6.0 (not measured) keeps every list. */
+           1.6.0 (not measured) keeps every list.
+           Tears of the Kingdom NS2 on the Mac, 1.4.3 at 2560x1440, two runs each way at three places (2026-12-31): footprint
+           about 1.0-1.1 GB lower (a field 7.0 GB against 8.0 after running, a gloom patch 6.5 against 7.5, a shrine 5.1 against
+           6.1-6.2), the world 5-8 s sooner after the start, frame rates in the same range (limit 120). The first
+           start without a played list had three frames over 100 ms at the entry (longest 223) and four over 33 ms while running
+           (longest 47). The Switch 1 game was not measured and keeps every list. */
         char word[32] = "";
         int saver = runtime_setting_word && runtime_setting_word(WARM_SAVER_FILE, word, sizeof word) ? warm_saver_word(word) : WARM_SAVER_DEFAULT;
         if (saver < 0) { MLOG("【红】%s 写的是“%s”：只认 on / off，按默认（%s）", WARM_SAVER_FILE, word, WARM_SAVER_DEFAULT ? "开" : "关"); saver = WARM_SAVER_DEFAULT; }
@@ -12698,7 +12703,7 @@ static int pso_pend_state(const pso_key *k) {   // -1 not predicted, 0 compiling
 /* A new pipeline into the cache and the warm lists (submit thread). */
 /* Render pipelines into the player's contribution file, collected with the shaders (user 2026-10-22): one the game builds
    in play that the app's warm-up lists (pso_title.tsv, pso_manifest.tsv, and on iOS pso_list.tsv) lack, with its border recipe, its shaders named
-   as another player's build names them (totk_rt_portable_variant). On a serial background queue: the renaming takes the
+   as another player's build names them (totk_rt_portable_name). On a serial background queue: the renaming takes the
    translation lock and the file is appended to (a file write on the submit thread cost 10-30 ms).
    Its B row (brec, border recipes) and T row (trec, tile reads) go in when the lists lack that row, also when they have
    the plain R row: they were written only with a new R row, so the tile-reading variants of listed pipelines never
@@ -12711,7 +12716,11 @@ static dispatch_queue_t pso_contrib_queue(void) {
     return on ? q : nil;
 }
 static NSMutableSet<NSNumber *> *g_pso_shipped;
-static void pso_contrib_send(NSString *dir, NSString *const *rows, NSString *const *locals, int n) {   // on pso_contrib_queue
+/* shaders: the pipeline's variants as this build names them. The bind state behind a renamed one (its V row,
+   totk_rt_portable_variant) goes with a row that is written, so a pipeline the lists hold writes nothing. The renaming wrote
+   it before the lists were looked at: with the memory saver, which makes the App list's pipelines in play, a Tears of the
+   Kingdom NS2 session left 151 V rows and no pipeline row (2026-12-31). */
+static void pso_contrib_send(NSString *dir, NSArray<NSString *> *shaders, NSString *const *rows, NSString *const *locals, int n) {   // on pso_contrib_queue
     if (!g_pso_shipped) {
         NSMutableSet *have = [NSMutableSet set];
         for (NSString *name in @[@"pso_title.tsv", @"pso_manifest.tsv", @"pso_list.tsv"]) @autoreleasepool {   // pso_list: iOS's copy of the shared list's pipelines
@@ -12723,27 +12732,32 @@ static void pso_contrib_send(NSString *dir, NSString *const *rows, NSString *con
         }
         g_pso_shipped = have;
     }
-    for (int i = 0; i < n; i++) {
+    for (int i = 0, noted = 0; i < n; i++) {
         if (!rows[i] || [g_pso_shipped containsObject:seen_key_str(rows[i])] || (locals[i] && [g_pso_shipped containsObject:seen_key_str(locals[i])])) continue;
         [g_pso_shipped addObject:seen_key_str(rows[i])];
+        if (!noted) for (NSString *name in shaders) totk_rt_portable_variant(name);
+        noted = 1;
         totk_rt_contrib_line(rows[i]);
     }
 }
-/* A variant as another player's build names it (totk_rt_portable_variant); the name itself when it has no other. */
+/* A variant as another player's build names it (totk_rt_portable_name); the name itself when it has no other. */
 static NSString *pso_portable_name(NSString *name) {
-    NSString *portable = name.length ? totk_rt_portable_variant(name) : name;
+    NSString *portable = name.length ? totk_rt_portable_name(name) : name;
     return portable.length ? portable : name;
 }
 /* A pipeline key with its two shaders named so (shader_list.py rename names the exported lists as this build does). */
-static void pso_skey_portable(pso_skey *key) {
+static NSArray<NSString *> *pso_skey_portable(pso_skey *key) {   // returns the names it had
+    NSMutableArray<NSString *> *had = [NSMutableArray array];
     for (int st = 0; st < 2; st++) {
         char *field = st ? key->fs : key->vs;
         NSString *name = [[NSString alloc] initWithBytes:field length:strnlen(field, sizeof key->vs) encoding:NSASCIIStringEncoding];
+        if (name.length) [had addObject:name];
         NSString *portable = pso_portable_name(name);
         if (portable && ![portable isEqualToString:name] && portable.length < sizeof key->vs) {
             memset(field, 0, sizeof key->vs); memcpy(field, portable.UTF8String, portable.length);
         }
     }
+    return had;
 }
 static void pso_contribute(const pso_skey *sk, NSString *brec, NSString *trec) {
     dispatch_queue_t q = pso_contrib_queue();
@@ -12752,13 +12766,13 @@ static void pso_contribute(const pso_skey *sk, NSString *brec, NSString *trec) {
     dispatch_async(q, ^{
         pso_skey key = copy;
         char local[sizeof key * 2 + 1]; pso_skey_hex(&key, local);   // as this build names its shaders: the exported lists are renamed so (shader_list.py rename)
-        pso_skey_portable(&key);
+        NSArray<NSString *> *shaders = pso_skey_portable(&key);
         char hexs[sizeof key * 2 + 1]; pso_skey_hex(&key, hexs);
         NSString *rows[3] = {[NSString stringWithFormat:@"R\t%s", hexs], brec ? [NSString stringWithFormat:@"B\t%s\t%@", hexs, brec] : nil,
                              trec ? [NSString stringWithFormat:@"T\t%s\t%@", hexs, trec] : nil};
         NSString *locals[3] = {[NSString stringWithFormat:@"R\t%s", local], brec ? [NSString stringWithFormat:@"B\t%s\t%@", local, brec] : nil,
                                trec ? [NSString stringWithFormat:@"T\t%s\t%@", local, trec] : nil};
-        pso_contrib_send(dir, rows, locals, 3);
+        pso_contrib_send(dir, shaders, rows, locals, 3);
     });
 }
 /* A mesh pipeline a draw built (mtk_pso: its M row, the task shader's variant or "-") and a compute pipeline a dispatch
@@ -12773,11 +12787,11 @@ static void pso_contribute_mesh(const char *task, const pso_skey *sk) {
     dispatch_async(q, ^{
         pso_skey key = copy;
         char local[sizeof key * 2 + 1]; pso_skey_hex(&key, local);
-        pso_skey_portable(&key);
+        NSArray<NSString *> *shaders = pso_skey_portable(&key);
         char hexs[sizeof key * 2 + 1]; pso_skey_hex(&key, hexs);
         NSString *pt = [t isEqualToString:@"-"] ? t : pso_portable_name(t);
         NSString *rows[1] = {[NSString stringWithFormat:@"M\t%@\t%s", pt, hexs]}, *locals[1] = {[NSString stringWithFormat:@"M\t%@\t%s", t, local]};
-        pso_contrib_send(dir, rows, locals, 1);
+        pso_contrib_send(dir, [t isEqualToString:@"-"] ? shaders : [shaders arrayByAddingObject:t], rows, locals, 1);
     });
 }
 static void pso_contribute_compute(const char *variant) {
@@ -12786,7 +12800,7 @@ static void pso_contribute_compute(const char *variant) {
     NSString *dir = g_shmap_path.stringByDeletingLastPathComponent, *v = @(variant);
     dispatch_async(q, ^{
         NSString *rows[1] = {[@"C\t" stringByAppendingString:pso_portable_name(v)]}, *locals[1] = {[@"C\t" stringByAppendingString:v]};
-        pso_contrib_send(dir, rows, locals, 1);
+        pso_contrib_send(dir, @[v], rows, locals, 1);
     });
 }
 /* Diagnostic TOTK_PSO_TRACE=<file> (off unless set; 2026-11-16, the 47 pipelines a TOTK_WARM_SHARED=0 run of Ocarina of
