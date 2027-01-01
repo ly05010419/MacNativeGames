@@ -4177,8 +4177,8 @@ static int uncapped_now(void) { int m = mfx_enabled(); return g_uncapped && !gam
    late for tens of seconds (12.5 + 20.8 ms) with the GPU half idle, and 60+60 lost real pictures. Ocarina of
    Time, M4 Max, Low Power Mode, 2026-12-27: pictures as long as the one before 7-84 % by the refreshes, 58-98 % by our clock;
    60+60 showed 51 of 60 real pictures a second, 58-59 by our clock. 30+30 got worse (22 % uneven against none) and stays on
-   the refreshes. Default on in Ocarina of Time only, the one game measured; TOTK_OWN_CLOCK=0 / 1, flag own_clock. */
-#ifdef GAME_OOT
+   the refreshes. Default on in Ocarina of Time and Breath of the Wild NS2 on macOS; TOTK_OWN_CLOCK=0 / 1, flag own_clock. */
+#if defined(GAME_OOT) || (defined(GAME_BOTW2) && !TARGET_OS_IPHONE)
 enum { OWN_CLOCK_DEFAULT = 1 };
 #else
 enum { OWN_CLOCK_DEFAULT = 0 };
