@@ -22,7 +22,7 @@ One folder holds Tears of the Kingdom and Breath of the Wild side by side. A fol
 
 iCloud Drive can keep a file only in the cloud until a device asks for it. This is always so on an iPhone or iPad, and on a Mac when "Optimise Mac Storage" removed the local copy or the folder comes from another Apple ID. When the folder has a newer save, the game asks iCloud for it at start and waits up to 60 seconds. If the download does not finish, the game plays this device's save and does not upload it. At the next start, the game takes the folder's save and keeps this device's save in `cloud-backups`.
 
-If two devices upload at the same time, iCloud Drive keeps the losing files as conflict copies, such as `progress 2.sav`. The game ignores these copies and removes them from the shared folder.
+If two devices upload at the same time, iCloud Drive keeps the losing files as conflict copies, such as `progress 2.sav`. The shared save runtime removes these copies only after checking the shared save. If two devices independently publish the same generation with different contents, a device that detects the conflict leaves both versions and any conflict copies in place. New progress stays local while the conflict persists. Back up both versions before choosing which to keep. When the local and shared saves match at launch, sync can resume.
 
 ## 中文
 
@@ -46,4 +46,4 @@ iCloud 云盘可以作为共享目录，App 不需要单独的 iCloud 设置。
 
 iCloud 云盘可能只把文件留在云端，等设备请求时才下载：iPhone、iPad 总是如此；Mac 上开启“优化 Mac 储存空间”后移走了本地副本，或文件夹来自另一个 Apple ID 时也是如此。共享目录里有较新的存档时，游戏启动时会请求下载，最多等 60 秒。没有下载完时，这一局使用本机存档，也不上传；下次启动时换成共享目录里的存档，本机存档备份到 `cloud-backups`。
 
-两台设备同时上传时，iCloud 云盘会把冲突的文件另存为 `progress 2.sav` 这样的冲突副本。游戏不使用这些副本，并会从共享目录中删掉它们。
+两台设备同时上传时，iCloud 云盘会把冲突的文件另存为 `progress 2.sav` 这样的冲突副本。共享存档模块会先核对共享存档，再清理冲突副本。两台设备各自保存后，如果存档代数相同、内容不同，检测到冲突的设备会保留两份进度和冲突副本。冲突期间，新进度只保存在本机。请先备份两份进度，再选择要保留的版本。启动时本机与共享存档内容一致后，就能继续同步。

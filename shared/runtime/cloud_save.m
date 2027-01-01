@@ -200,6 +200,13 @@ static NSDictionary *read_state(void) {
     if (d && [folder isKindOfClass:NSString.class] && ![folder isEqualToString:g_folder]) return nil;   // another folder's
     return d;
 }
+/* Two offline devices can each publish the same generation. Compare the folder with the last
+   synced hash, not the local files the player may have changed since then. */
+static BOOL generation_conflict(NSDictionary *meta, NSDictionary *state) {
+    if (![meta[@"gen"] isEqual:state[@"gen"]] || [meta[@"hash"] isEqual:state[@"hash"]]) return NO;
+    LOG("different saves at generation %lld, keeping both copies until they agree or a newer save arrives\n", [meta[@"gen"] longLongValue]);
+    return YES;
+}
 static void write_state(NSNumber *gen, NSString *hash) {
     [@{@"gen": gen ?: @0, @"hash": hash ?: @"", @"folder": g_folder} writeToFile:g_state atomically:YES];
 }
@@ -249,7 +256,7 @@ static void push(void) {
     NSDictionary *state = read_state();
     __block NSDictionary *meta = read_cloud_meta([cur stringByAppendingPathComponent:@"sync.plist"]);
     if (!hash || !save_files(g_local).count) return;
-    if (g_superseded || g_identity_conflict) return;
+    if (g_superseded || g_identity_conflict || generation_conflict(meta, state)) return;
     if (!meta && [NSFileManager.defaultManager fileExistsAtPath:cur]) {
         LOG("remote save has no complete metadata; upload waits rather than replacing it\n"); return;
     }
@@ -361,6 +368,7 @@ void runtime_cloud_save_start(const char *save_dir, const char *profile_dir) {
         if ([meta[@"hash"] isEqualToString:local]) { write_state(meta[@"gen"], local); LOG("in sync (generation %lld)\n", [meta[@"gen"] longLongValue]); clean_cloud_checked(cur, meta[@"hash"]); return; }
         long long cloudGen = [meta[@"gen"] longLongValue], ownGen = [state[@"gen"] longLongValue];
         BOOL localChanged = localSaves && !(state && [state[@"hash"] isEqualToString:local]);
+        if (generation_conflict(meta, state)) return;
         if (state && cloudGen == ownGen) { LOG("the folder has this device's last upload (generation %lld)\n", cloudGen); clean_cloud_checked(cur, meta[@"hash"]); return; }   // new progress goes up with the next save
         if (state && cloudGen < ownGen) {
             /* An older generation than this device synced: another device wrote from an out-of-date view of the folder. This
@@ -637,6 +645,13 @@ static NSDictionary *read_state(void) {
     if (d && [folder isKindOfClass:NSString.class] && ![folder isEqualToString:g_folder]) return nil;   // another folder's
     return d;
 }
+/* Two offline devices can each publish the same generation. Compare the folder with the last
+   synced hash, not the local files the player may have changed since then. */
+static BOOL generation_conflict(NSDictionary *meta, NSDictionary *state) {
+    if (![meta[@"gen"] isEqual:state[@"gen"]] || [meta[@"hash"] isEqual:state[@"hash"]]) return NO;
+    LOG("different saves at generation %lld, keeping both copies until they agree or a newer save arrives\n", [meta[@"gen"] longLongValue]);
+    return YES;
+}
 static void write_state(NSNumber *gen, NSString *hash) {
     [@{@"gen": gen ?: @0, @"hash": hash ?: @"", @"folder": g_folder} writeToFile:g_state atomically:YES];
 }
@@ -686,7 +701,7 @@ static void push(void) {
     NSDictionary *state = read_state();
     __block NSDictionary *meta = read_cloud_meta([cur stringByAppendingPathComponent:@"sync.plist"]);
     if (!hash || !save_files(g_local).count) return;
-    if (g_superseded || g_identity_conflict) return;
+    if (g_superseded || g_identity_conflict || generation_conflict(meta, state)) return;
     if (!meta && [NSFileManager.defaultManager fileExistsAtPath:cur]) {
         LOG("remote save has no complete metadata; upload waits rather than replacing it\n"); return;
     }
@@ -798,6 +813,7 @@ void runtime_cloud_save_start(const char *save_dir, const char *profile_dir) {
         if ([meta[@"hash"] isEqualToString:local]) { write_state(meta[@"gen"], local); LOG("in sync (generation %lld)\n", [meta[@"gen"] longLongValue]); clean_cloud_checked(cur, meta[@"hash"]); return; }
         long long cloudGen = [meta[@"gen"] longLongValue], ownGen = [state[@"gen"] longLongValue];
         BOOL localChanged = localSaves && !(state && [state[@"hash"] isEqualToString:local]);
+        if (generation_conflict(meta, state)) return;
         if (state && cloudGen == ownGen) { LOG("the folder has this device's last upload (generation %lld)\n", cloudGen); clean_cloud_checked(cur, meta[@"hash"]); return; }   // new progress goes up with the next save
         if (state && cloudGen < ownGen) {
             /* An older generation than this device synced: another device wrote from an out-of-date view of the folder. This
