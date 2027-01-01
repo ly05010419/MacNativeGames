@@ -28,13 +28,20 @@ U+E040-E08F, with Tears of the Kingdom's code points past U+E04C (the stick pres
 U+E060-E065) and its cross at U+E08F; icons_plan.BOTW_TABLES holds each version's. Its action guide is laid out as 1.9.0's.
 A code point is only pointed at an icon the font has, so a plan made for the other version stops the run.
 
-Checked on 1.9.0 and 1.6.0 (the font's icons and the guide's parts read from each version's files). Needs no package
+Breath of the Wild – Nintendo Switch 2 Edition (bw2) carries higher-resolution Font/Font_*.sbfarc (89x77 BC4 cells on
+a 512x1024 sheet) and Pack/Bootup.pack (96x96 R8 key textures) in its Upgrade Pack (extracted/bw2/aoc/3, mounted as
+aocup: over conorig:), with 1.6.0's code point layout (U+E056 E057, U+E060-E065, U+E08F). When aocup: is present, this
+script reads Font/Font_*.sbfarc and Pack/Bootup.pack from aocup: first so the generated mod preserves the Switch 2
+Edition's higher-resolution assets and matches what the game actually loads.
+
+Checked on 1.9.0, 1.6.0 and bw2 (the font's icons and the guide's parts read from each version's files). Needs no package
 beyond the standard library.
 usage: make_botw_button_icons.py <mod folder> (--app <Breath of the Wild.app> | --romfs <folder>)
-                                 [--version botw190|botw160]
+                                 [--aocup <folder>] [--version botw190|botw160|bw2]
                                  [--controls <controls.txt> | --plan <json>] [--style xbox|playstation] [--write-all]
 """
 import argparse
+import contextlib
 import json
 from pathlib import Path
 import struct
@@ -51,7 +58,7 @@ ARCHIVES = 'Font/Font_'                             # Font/Font_<region>.sbfarc
 MEMBER = 'External_00.bffnt'
 STYLES = ('xbox', 'playstation')
 DATA = Path.home()/'Library/Application Support/MacNativeGames/BotW'
-VERSIONS = ('botw190', 'botw160')
+VERSIONS = ('botw190', 'botw160', 'bw2')
 
 
 def sarc_member(sarc, name):
@@ -309,6 +316,12 @@ def layout_plan(controls, version='botw190'):
     return icons_plan.botw_glyphs(inputs, version), icons_plan.botw_diamond(inputs)
 
 
+def default_controls(version):
+    """The game's default controls.txt path: BotW2/ for bw2, BotW/ for Switch 1 Breath of the Wild."""
+    folder = 'BotW2' if version == 'bw2' else 'BotW'
+    return Path.home() / 'Library/Application Support/MacNativeGames' / folder / 'controls.txt'
+
+
 def default_style(kind):
     """playstation when controller-type.txt (kind) says so; else xbox."""
     return 'playstation' if kind.is_file() and kind.read_text().strip() == 'playstation' else 'xbox'
@@ -320,10 +333,12 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--app', type=Path, help='the built Breath of the Wild.app')
     source.add_argument('--romfs', type=Path, help='a folder holding romfs.bin and runtime-index.bin')
+    parser.add_argument('--aocup', type=Path, help='optional Upgrade Pack (aoc/3) overlay folder holding romfs.bin and '
+                        'runtime-index.bin (auto-detected next to romfs for bw2)')
     parser.add_argument('--version', choices=VERSIONS, help='the game version (default: the one the app was built '
                         'from, botw190 with --romfs)')
-    parser.add_argument('--controls', type=Path, default=DATA/'controls.txt',
-                        help='the layout (default: the game\'s controls.txt; a missing file is the default layout)')
+    parser.add_argument('--controls', type=Path, default=None,
+                        help='the layout (default: the game\'s controls.txt in BotW/ or BotW2/; a missing file is the default layout)')
     parser.add_argument('--plan', type=Path, help='JSON {"glyphs": [[code point, code point shown], ...], "diamond": '
                         '{switch letter: bottom|right|left|top}} (the builder\'s plan; replaces --controls)')
     parser.add_argument('--style', choices=STYLES, help='the button icons: xbox (the font\'s letters) or playstation '
@@ -345,20 +360,38 @@ def main():
     for need in (image_file(romfs), romfs/'runtime-index.bin'):
         if not need.is_file():
             parser.error(f'{need} not found')
-    kind = args.controls.with_name('controller-type.txt')
+    aocup = args.aocup
+    if aocup is None and args.version == 'bw2':
+        candidate = romfs.parent/'aoc/3'
+        if (candidate/'runtime-index.bin').is_file():
+            aocup = candidate
+    aocup_image = None
+    if aocup is not None:
+        aocup_image = aocup/'romfs.bin'
+        if not aocup_image.is_file() and make_mod_manifest.IMAGE_DIR is not None:
+            alt = make_mod_manifest.IMAGE_DIR/'aoc/3/romfs.bin'
+            if alt.is_file():
+                aocup_image = alt
+        for need in (aocup_image, aocup/'runtime-index.bin'):
+            if not need.is_file():
+                parser.error(f'{need} not found')
+    controls = args.controls or default_controls(args.version)
+    kind = controls.with_name('controller-type.txt')
     style = args.style or ('xbox' if args.plan else default_style(kind))   # the builder's plan names its style
-    if style == 'playstation' and args.version != 'botw190':
-        sys.exit("the PlayStation icons are drawn for 1.9.0's sheet only (1.6.0's cells are smaller and not checked)")
+    if style == 'playstation' and args.version not in ('botw190', 'bw2'):
+        sys.exit("the PlayStation icons are drawn for 1.9.0 / bw2's sheet only (1.6.0's cells are smaller and not checked)")
     if args.plan:
         plan = json.loads(args.plan.read_text())
         glyphs, slots = {cp: shown for cp, shown in plan['glyphs']}, plan['diamond']
     else:
         if kind.is_file() and kind.read_text().strip() == 'switch':
             sys.exit(f'{kind} says switch: a Nintendo controller\'s face buttons go by label, which this does not draw')
-        glyphs, slots = layout_plan(args.controls.read_bytes() if args.controls.is_file() else None, args.version)
+        glyphs, slots = layout_plan(controls.read_bytes() if controls.is_file() else None, args.version)
     assert set(slots) <= set(PARTS) and set(slots.values()) <= set(BUTTON), f'bad diamond plan {slots}'
     index = read_index(romfs/'runtime-index.bin')
-    archives = sorted(p for p in index if p.startswith(ARCHIVES) and p.endswith('.sbfarc'))
+    aocup_index = read_index(aocup/'runtime-index.bin') if aocup is not None else {}
+    all_paths = set(index) | set(aocup_index)
+    archives = sorted(p for p in all_paths if p.startswith(ARCHIVES) and p.endswith('.sbfarc'))
     if not archives:
         sys.exit(f'no {ARCHIVES}*.sbfarc in {romfs}')
     if args.mod.is_dir():   # checked before anything is written: a refused run changes nothing
@@ -366,15 +399,20 @@ def main():
         if misspelt:
             sys.exit('nothing written: ' + ', '.join(f'{a} (the RomFS has {b})' for a, b in misspelt))
     work, cache = [], {}
-    with open(image_file(romfs), 'rb') as image:
+    with open(image_file(romfs), 'rb') as base_image, \
+            (open(aocup_image, 'rb') if aocup_image is not None else contextlib.nullcontext()) as ov_image:
+        def read_entry(path):
+            if path in aocup_index:
+                offset, size = aocup_index[path]; ov_image.seek(offset); return ov_image.read(size)
+            offset, size = index[path]; base_image.seek(offset); return base_image.read(size)
         for path in archives:
-            offset, size = index[path]; image.seek(offset); packed = image.read(size)
+            packed = read_entry(path)
             sarc = yaz0(packed); a, b = sarc_member(sarc, MEMBER)
             if (args.mod/path).exists() and not own(args.mod/path, sarc):
                 sys.exit(f'nothing written: {args.mod/path} is another mod\'s font archive (move it away first)')
             work.append((path, packed, sarc, sarc[:a] + font_remap(sarc[a:b], glyphs, style, cache) + sarc[b:]))
-        if LAYOUT_PACK in index:
-            offset, size = index[LAYOUT_PACK]; image.seek(offset); pack = image.read(size)
+        if LAYOUT_PACK in all_paths:
+            pack = read_entry(LAYOUT_PACK)
             a, b = sarc_member(pack, LAYOUT); blarc = yaz0(pack[a:b]); guide = layout_remap(blarc, slots, style, glyphs)
             if (args.mod/LAYOUT_PACK).exists() and not own_pack(args.mod/LAYOUT_PACK, pack, blarc):
                 sys.exit(f'nothing written: {args.mod/LAYOUT_PACK} is another mod\'s pack (move it away first)')

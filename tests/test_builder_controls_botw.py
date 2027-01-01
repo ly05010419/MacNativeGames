@@ -84,8 +84,11 @@ class Files(unittest.TestCase):
         self.assertTrue(self.save('totk').ok)
 
     def test_icons_only_for_the_listed_games_and_names_for_every_game(self):     # C2, C5
-        self.assertEqual(ICONS, ('totk', 'botw', 'tk2'))                  # make_botw_button_icons.py; tk2: NVN2 files
+        from tools.builder.games import BW2
+        self.assertEqual(ICONS, ('totk', 'botw', 'tk2', 'bw2'))          # make_botw_button_icons.py; tk2: NVN2 files
         self.assertEqual(icons_info(self.dirs['botw'], self.store, None, BOTW, None, self.tmp, self.tmp),
+                         IconsInfo(False, 'no_app'))
+        self.assertEqual(icons_info(self.dirs['botw'], self.store, None, BW2, None, self.tmp, self.tmp),
                          IconsInfo(False, 'no_app'))
         old = self.tmp / 'Breath of the Wild.app'
         (old / 'Contents/Resources/totk/extracted/botw160').mkdir(parents=True)

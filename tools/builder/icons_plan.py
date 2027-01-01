@@ -62,14 +62,16 @@ BOTW_SHOWN = {('face', 'A'): 0xE040, ('face', 'B'): 0xE041, ('face', 'X'): 0xE04
 BOTW_ARMS = {('up',): 0xE05C, ('down',): 0xE05D, ('left',): 0xE05E, ('right',): 0xE05F, ('down', 'up'): 0xE060,
              ('left', 'right'): 0xE061, ('down', 'left', 'right', 'up'): 0xE049}
 
-# Breath of the Wild 1.6.0: a smaller External_00.bffnt (49 icons of 44x39, U+E040-E08F) whose code points are Tears of
-# the Kingdom's (SINGLE, COMBINED): the stick presses at U+E056 E057, the d-pad arms at U+E060-E063, up+down and
-# left+right at U+E064 E065. It has no U+E05C or U+E070; its cross is U+E08F.
+# Breath of the Wild 1.6.0 and the Nintendo Switch 2 Edition (bw2, both base RomFS and Upgrade Pack aoc/3):
+# their External_00.bffnt code points past U+E04C match Tears of the Kingdom's (SINGLE, COMBINED): the stick presses at
+# U+E056 E057, the d-pad arms at U+E060-E063, up+down and left+right at U+E064 E065, and the cross at U+E08F (neither
+# has U+E05C or U+E070).
 BOTW160_SHOWN = {**BOTW_SHOWN, ('face', 'L3'): 0xE056, ('face', 'R3'): 0xE057, ('none',): 0xE08F}
 BOTW160_ARMS = {('up',): 0xE060, ('down',): 0xE061, ('left',): 0xE062, ('right',): 0xE063, ('down', 'up'): 0xE064,
                 ('left', 'right'): 0xE065, ('down', 'left', 'right', 'up'): 0xE049}
 BOTW_TABLES = {'botw190': (BOTW_SINGLE, BOTW_COMBINED, BOTW_SHOWN, BOTW_ARMS),
-               'botw160': (SINGLE, COMBINED, BOTW160_SHOWN, BOTW160_ARMS)}
+               'botw160': (SINGLE, COMBINED, BOTW160_SHOWN, BOTW160_ARMS),
+               'bw2': (SINGLE, COMBINED, BOTW160_SHOWN, BOTW160_ARMS)}
 
 
 BOTW_SLOTS = {'south': 'bottom', 'east': 'right', 'west': 'left', 'north': 'top'}
