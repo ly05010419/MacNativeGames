@@ -732,14 +732,15 @@ static void shots_probe(void) {
     /* A run the launcher named no folder for: the switch greyed out and out of the controller's way. */
     unsetenv("TOTK_BOARD_DIR"); g_settings_page = SETTINGS_PAGE_SHOTS; settings_show(1);
     TOTKShotsPage *page = shots_page();
-    assert(settingsOpen && settingsPanel.page == SETTINGS_PAGE_SHOTS && settingsPanel.tabs.selectedSegment == SETTINGS_PAGE_SHOTS && !page.hidden);
-    assert([[settingsPanel.tabs labelForSegment:SETTINGS_PAGE_SHOTS] isEqualToString:@"Screenshots"] && SETTINGS_PAGE_SHOTS == SETTINGS_PAGE_BOARD + 1);
-    assert(settingsPanel.tabs.segmentCount == settings_pages() && settings_tab_page(settings_pages() - 1) == (vr_enabled() ? SETTINGS_PAGE_VR : SETTINGS_HAS_BLUEPRINTS ? SETTINGS_PAGE_BLUEPRINTS : SETTINGS_HAS_CLARITY ? SETTINGS_PAGE_CLARITY : SETTINGS_HAS_CHARACTERS && SETTINGS_SHOW_CHARACTERS ? SETTINGS_PAGE_CHARACTERS : SETTINGS_HAS_CHEATS ? SETTINGS_PAGE_CHEATS : SETTINGS_PAGE_SHOTS));
+    assert(settingsOpen && settingsPanel.page == SETTINGS_PAGE_SHOTS && settingsPanel.tabs.selectedSegment == settings_group_tab_index(SETTINGS_GROUP_SYSTEM) && !page.hidden);
+    assert(settingsPanel.subTabs && [[settingsPanel.subTabs labelForSegment:settingsPanel.subTabs.selectedSegment] isEqualToString:@"Screenshots"] && SETTINGS_PAGE_SHOTS == SETTINGS_PAGE_BOARD + 1);
+    { NSInteger activeGroups[SETTINGS_GROUPS]; assert(settingsPanel.tabs.segmentCount == settings_active_groups(activeGroups)); }
+    assert(settings_tab_page(settings_pages() - 1) == (vr_enabled() ? SETTINGS_PAGE_VR : SETTINGS_HAS_BLUEPRINTS ? SETTINGS_PAGE_BLUEPRINTS : SETTINGS_HAS_CLARITY ? SETTINGS_PAGE_CLARITY : SETTINGS_HAS_CHARACTERS && SETTINGS_SHOW_CHARACTERS ? SETTINGS_PAGE_CHARACTERS : SETTINGS_HAS_CHEATS ? SETTINGS_PAGE_CHEATS : SETTINGS_PAGE_SHOTS));
     for (int t = 0; t < settings_pages(); t++) assert(settings_tab_page(t) != SETTINGS_PAGE_CHARACTERS || SETTINGS_SHOW_CHARACTERS);   /* hidden (user 2026-12-06) */
 #if SETTINGS_HAS_CLARITY
     {   /* the 画面清晰度 page (settings_clarity.h): four rows; what is in force read from the mod library's record */
         NSUInteger n = 0; for (TOTKSettingRow *r in settingsPanel.allRows) n += r.page == SETTINGS_PAGE_CLARITY;
-        assert(n == 4 && [[settingsPanel.tabs labelForSegment:settings_page_tab(SETTINGS_PAGE_CLARITY)] isEqualToString:@"Clarity"]);
+        assert(n == 4 && [settings_page_title(SETTINGS_PAGE_CLARITY) isEqualToString:@"Clarity"] && settings_page_group(SETTINGS_PAGE_CLARITY) == SETTINGS_GROUP_GRAPHICS);
         const char *profile = getenv("TOTK_PROFILE_DIR"); char *kept = profile ? strdup(profile) : NULL;
         NSString *data = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"clarity-probe-%d", getpid()]];
         setenv("TOTK_PROFILE_DIR", [data stringByAppendingPathComponent:@"profile"].fileSystemRepresentation, 1);
@@ -1558,7 +1559,8 @@ static void blueprints_probe(void) {
     g_settings_page = SETTINGS_PAGE_BLUEPRINTS; settings_show(1);
     TOTKBlueprintsPage *page = (TOTKBlueprintsPage *)settingsPanel.pages[SETTINGS_PAGE_BLUEPRINTS];
     assert(settingsOpen && settingsPanel.page == SETTINGS_PAGE_BLUEPRINTS && !page.hidden);
-    assert([[settingsPanel.tabs labelForSegment:settings_page_tab(SETTINGS_PAGE_BLUEPRINTS)] isEqualToString:@"Blueprints"]);
+    assert([settings_page_title(SETTINGS_PAGE_BLUEPRINTS) isEqualToString:@"Blueprints"] && settings_page_group(SETTINGS_PAGE_BLUEPRINTS) == SETTINGS_GROUP_PLAY);
+    assert(settingsPanel.tabs.selectedSegment == settings_group_tab_index(SETTINGS_GROUP_PLAY));
     /* 网站分享 first: nothing shared yet */
     wait_for(^BOOL { return page.siteList != nil; });
     assert(blueprint_tab_view == BLUEPRINT_VIEW_SITE && page.siteButton.state == NSControlStateValueOn && page.cells.count == 0);
@@ -2442,6 +2444,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     NSView *first=settingsPanel.rows.firstObject.control.superview;
     assert(NSContainsRect(effects.documentVisibleRect,first.frame));
     settingsPanel.controllerIndex=(NSInteger)[settingsPanel.rows indexOfObject:row(@"Anti-aliasing method")];
+    [row(@"Anti-aliasing method").control.superview scrollRectToVisible:row(@"Anti-aliasing method").control.superview.bounds];
     [settingsPanel controllerHighlight];
     uint64_t heldButtons=settingsPanel.previousButtons;BOOL armed=settingsPanel.controllerArmed;
     pick(@"Anti-aliasing method",@"Off");tick();
@@ -2486,7 +2489,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     [settingsPanel selectPage:SETTINGS_PAGE_INPUT];
     assert(!starButton.hidden && settingsPanel.controllerTargets.lastObject == starButton);   /* every page */
     assert(settingsPanel.rows.count == 15 + 2*TOTK_V143 && !settingsPanel.pages[SETTINGS_PAGE_INPUT].hidden && settingsPanel.pages[SETTINGS_PAGE_DISPLAY].hidden);   /* the screenshot folder is on the 截图分享 page */
-    assert(settingsPanel.tabs.selectedSegment == SETTINGS_PAGE_INPUT);
+    assert(settingsPanel.tabs.selectedSegment == settings_group_tab_index(SETTINGS_GROUP_CONTROLS));
     press(18); press(18); assert(settingsOpen && settingsPanel.page == SETTINGS_PAGE_INPUT);
 
     /* Mouse sensitivity: a slider from 1 to 100, at once; greyed out while TOTK_MOUSE_SENSITIVITY decides. */
@@ -2631,12 +2634,25 @@ int main(int argc, const char **argv) { @autoreleasepool {
     assert(settingsPanel.capturing && settingsPanel.capturing.slot == 2);
     settings_pointer_used(); assert(settingsPanel.controllerTargets[0].layer.borderWidth == 0);   /* a click: the highlight goes */
     [settingsPanel endCapture];
-    [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:102 active:YES];
-    [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1, .buttons = 1u << 7} time:102.1 active:YES];
-    assert(settingsPanel.page == SETTINGS_PAGE_CONTRIB);
-    [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:103 active:YES];
-    [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1, .buttons = 1u << 6} time:103.1 active:YES];
-    assert(settingsPanel.page == SETTINGS_PAGE_BINDINGS);
+    { NSInteger nextAfterBindings = settings_step_page(SETTINGS_PAGE_BINDINGS, 1);
+      [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:102 active:YES];
+      [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1, .buttons = 1u << 7} time:102.1 active:YES];
+      assert(settingsPanel.page == nextAfterBindings);
+      [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:103 active:YES];
+      [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1, .buttons = 1u << 6} time:103.1 active:YES];
+      assert(settingsPanel.page == SETTINGS_PAGE_BINDINGS);
+      /* L2 / R2 jump across active top-level groups. */
+      NSInteger activeGroups[SETTINGS_GROUPS]; int groupCount = settings_active_groups(activeGroups);
+      if (groupCount > 1) {
+        NSInteger curG = settings_group_tab_index(settings_page_group(settingsPanel.page));
+        NSInteger nextG = activeGroups[(curG + 1) % groupCount];
+        [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:103.5 active:YES];
+        [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1, .buttons = 1u << 9} time:103.6 active:YES];
+        assert(settings_page_group(settingsPanel.page) == nextG);
+        [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:103.8 active:YES];
+        [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1, .buttons = 1u << 8} time:103.9 active:YES];
+        assert(settingsPanel.page == SETTINGS_PAGE_BINDINGS);
+      } }
     [settingsPanel selectPage:SETTINGS_PAGE_DISPLAY];
 
     /* Key bindings as drawings (PR #1210): the panel made wider for them; the keyboard and mouse, or the controller,
@@ -2646,7 +2662,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     for (NSView *v in settingsPanel.controllerTargets) assert(v.layer.borderWidth == 0);   /* nothing looks picked at the opening */
     [settingsPanel selectPage:SETTINGS_PAGE_BINDINGS]; tick();
     assert(settingsPanel.drawings && settingsPanel.page == SETTINGS_PAGE_BINDINGS && settingsPanel.frame.size.width == SETTINGS_WIDE_W);
-    assert(NSContainsRect(window.contentView.bounds, settingsPanel.frame) && settingsPanel.tabs.selectedSegment == SETTINGS_PAGE_BINDINGS);
+    assert(NSContainsRect(window.contentView.bounds, settingsPanel.frame) && settingsPanel.tabs.selectedSegment == settings_group_tab_index(SETTINGS_GROUP_CONTROLS));
     assert(!settingsPanel.keyboardDiagram.hidden && settingsPanel.padDiagram.hidden && !settingsPanel.resetButtons[0].hidden && settingsPanel.resetButtons[1].hidden);
     assert([settingsPanel.listToggle.title isEqualToString:@"Show as list"] && [settingsPanel.drawingsHelp.stringValue hasPrefix:@"Click a key"]);
     TOTKKeyboardDiagram *kb = settingsPanel.keyboardDiagram;

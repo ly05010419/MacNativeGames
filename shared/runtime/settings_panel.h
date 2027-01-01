@@ -389,8 +389,102 @@ static BOOL settings_page_present(NSInteger page) {
 }
 /* The number of tabs (L1 / R1 go round them), a page's tab and a tab's page. */
 static int settings_pages(void){int n=0;for(NSInteger p=0;p<SETTINGS_PAGES;p++)n+=settings_page_present(p);return n;}
-static NSInteger settings_page_tab(NSInteger page){NSInteger t=0;for(NSInteger p=0;p<page&&p<SETTINGS_PAGES;p++)t+=settings_page_present(p);return t;}
+static __attribute__((unused)) NSInteger settings_page_tab(NSInteger page){NSInteger t=0;for(NSInteger p=0;p<page&&p<SETTINGS_PAGES;p++)t+=settings_page_present(p);return t;}
 static NSInteger settings_tab_page(NSInteger tab){for(NSInteger p=0;p<SETTINGS_PAGES;p++)if(settings_page_present(p)&&tab--==0)return p;return SETTINGS_PAGE_DISPLAY;}
+/* Four top-level groups (iPadOS / controller friendly) with per-group sub-tabs; keeps all SETTINGS_PAGE_* indices intact. */
+enum { SETTINGS_GROUP_GRAPHICS, SETTINGS_GROUP_CONTROLS, SETTINGS_GROUP_PLAY, SETTINGS_GROUP_SYSTEM, SETTINGS_GROUPS };
+static NSInteger g_settings_group_last[SETTINGS_GROUPS] = {-1, -1, -1, -1};
+static NSInteger settings_page_group(NSInteger page) {
+ switch(page){
+  case SETTINGS_PAGE_DISPLAY:
+  case SETTINGS_PAGE_EFFECTS:
+  case SETTINGS_PAGE_CLARITY:
+  case SETTINGS_PAGE_VR:
+   return SETTINGS_GROUP_GRAPHICS;
+  case SETTINGS_PAGE_INPUT:
+  case SETTINGS_PAGE_BINDINGS:
+   return SETTINGS_GROUP_CONTROLS;
+  case SETTINGS_PAGE_CHEATS:
+  case SETTINGS_PAGE_BLUEPRINTS:
+  case SETTINGS_PAGE_TRAVEL:
+  case SETTINGS_PAGE_OCARINA:
+  case SETTINGS_PAGE_CHARACTERS:
+  case SETTINGS_PAGE_MODELS:
+  case SETTINGS_PAGE_MMD:
+   return SETTINGS_GROUP_PLAY;
+  default:
+   return SETTINGS_GROUP_SYSTEM;
+ }
+}
+static int settings_group_pages(NSInteger group, NSInteger out[SETTINGS_PAGES]) {
+ static const NSInteger order[SETTINGS_GROUPS][8] = {
+  {SETTINGS_PAGE_DISPLAY, SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_CLARITY, SETTINGS_PAGE_VR, -1, -1, -1, -1},
+  {SETTINGS_PAGE_INPUT, SETTINGS_PAGE_BINDINGS, -1, -1, -1, -1, -1, -1},
+  {SETTINGS_PAGE_CHEATS, SETTINGS_PAGE_BLUEPRINTS, SETTINGS_PAGE_TRAVEL, SETTINGS_PAGE_OCARINA, SETTINGS_PAGE_CHARACTERS, SETTINGS_PAGE_MODELS, SETTINGS_PAGE_MMD, -1},
+  {SETTINGS_PAGE_USERS, SETTINGS_PAGE_CONTRIB, SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, -1, -1, -1, -1}
+ };
+ if(group<0||group>=SETTINGS_GROUPS)return 0;
+ int n=0;
+ for(int i=0;i<8&&order[group][i]>=0;i++){
+  NSInteger p=order[group][i];
+  if(settings_page_present(p))out[n++]=p;
+ }
+ return n;
+}
+static NSString *settings_group_title(NSInteger group) {
+ switch(group){
+  case SETTINGS_GROUP_GRAPHICS:return settings_text("画面","Graphics");
+  case SETTINGS_GROUP_CONTROLS:return settings_text("操控","Controls");
+  case SETTINGS_GROUP_PLAY:return settings_text("金手指与蓝图","Cheats & Builds");
+  default:return settings_text("社区与系统","System");
+ }
+}
+static NSString *settings_page_title(NSInteger page) {
+ switch(page){
+  case SETTINGS_PAGE_DISPLAY:return settings_text("显示","Display");
+  case SETTINGS_PAGE_INPUT:return settings_text("输入","Input");
+  case SETTINGS_PAGE_USERS:return settings_text("用户","User");
+  case SETTINGS_PAGE_EFFECTS:return settings_text("画面效果","Effects");
+  case SETTINGS_PAGE_BINDINGS:return settings_text("按键设置","Key bindings");
+  case SETTINGS_PAGE_CONTRIB:return settings_text("着色器贡献","Shaders");
+  case SETTINGS_PAGE_BOARD:return settings_text("性能排行榜","Performance");
+  case SETTINGS_PAGE_SHOTS:return settings_text("截图分享","Screenshots");
+  case SETTINGS_PAGE_CHEATS:return settings_text("金手指","Cheats");
+  case SETTINGS_PAGE_CHARACTERS:return settings_text("角色替换","Characters");
+  case SETTINGS_PAGE_MODELS:return settings_text("模型选择","Models");
+  case SETTINGS_PAGE_OCARINA:return settings_text("陶笛","Ocarina");
+  case SETTINGS_PAGE_CLARITY:return settings_text("画面清晰度","Clarity");
+  case SETTINGS_PAGE_BLUEPRINTS:return settings_text("蓝图分享","Blueprints");
+  case SETTINGS_PAGE_TRAVEL:return settings_text("瞬移","Fast Travel");
+  case SETTINGS_PAGE_MMD:return settings_text("换模型","Models (MMD)");
+  case SETTINGS_PAGE_VR:return @"VR";
+  default:return @"";
+ }
+}
+static int settings_ordered_pages(NSInteger out[SETTINGS_PAGES]) {
+ int total=0;
+ for(NSInteger g=0;g<SETTINGS_GROUPS;g++){
+  NSInteger gp[SETTINGS_PAGES];int n=settings_group_pages(g,gp);
+  for(int i=0;i<n;i++)out[total++]=gp[i];
+ }
+ return total;
+}
+static NSInteger settings_step_page(NSInteger cur, int delta) {
+ NSInteger seq[SETTINGS_PAGES];int n=settings_ordered_pages(seq);
+ if(!n)return SETTINGS_PAGE_DISPLAY;
+ int idx=0;for(int i=0;i<n;i++)if(seq[i]==cur){idx=i;break;}
+ return seq[(idx+delta+n)%n];
+}
+static int settings_active_groups(NSInteger out[SETTINGS_GROUPS]) {
+ int n=0;NSInteger tmp[SETTINGS_PAGES];
+ for(NSInteger g=0;g<SETTINGS_GROUPS;g++)if(settings_group_pages(g,tmp)>0)out[n++]=g;
+ return n;
+}
+static NSInteger settings_group_tab_index(NSInteger group) {
+ NSInteger active[SETTINGS_GROUPS];int n=settings_active_groups(active);
+ for(int i=0;i<n;i++)if(active[i]==group)return i;
+ return 0;
+}
 #if SETTINGS_HAS_AA_ROWS
 static void settings_aa_rebuild(void);   /* the quality row follows the method without losing controller focus */
 #endif
@@ -602,6 +696,8 @@ enum { SETTINGS_TABS_MAX = 16 };
 @property NSPoint grab;   /* where in the panel the drag started */
 @property BOOL dragging;   /* the press being dragged was the panel's own */
 @property(strong) TOTKTabs *tabs;
+@property(strong) TOTKTabs *subTabs;
+@property NSInteger activeGroup;
 @property(strong) NSView *tint;   /* the panel's colour over the glass (SETTINGS_PANEL_ALPHA 1: solid) */
 @property(strong) NSArray<NSView *> *pages;
 @property(strong) NSTextField *versionLabel;   /* the bottom-left corner */
@@ -735,7 +831,7 @@ static NSString *settings_version_text(void) {
    spills over its margins, and under about 708 pt labels are cut to "…"). A window too narrow for it gets a narrower panel,
    down to SETTINGS_NARROW_W (the width before the 截图分享 tab). */
 enum { SETTINGS_RADIUS = RUNTIME_GLASS_RADIUS };   /* hud_box.h: the glass's one corner */
-enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_GAP = 6, SETTINGS_TOP = 90, SETTINGS_BOTTOM = 34, SETTINGS_POP_W = 260, SETTINGS_POP_MAX_W = 304, SETTINGS_LABEL_W = 350,
+enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_GAP = 6, SETTINGS_TOP = 124, SETTINGS_BOTTOM = 34, SETTINGS_POP_W = 260, SETTINGS_POP_MAX_W = 304, SETTINGS_LABEL_W = 350,
        SETTINGS_CELL_W = 118, SETTINGS_CELL_MAX_W = 140, SETTINGS_CELL_GAP = 6, SETTINGS_BIND_ROW_H = 28, SETTINGS_SECTION_H = 24 };
 -(instancetype)init{return [self initWithRows:settings_rows()];}
 -(instancetype)initWithRows:(NSArray<TOTKSettingRow *> *)rows{
@@ -770,7 +866,7 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
  NSView *tint=[[NSView alloc] initWithFrame:NSMakeRect(0,0,W,h)];tint.wantsLayer=YES;tint.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;self.tint=tint;
  BOOL solid=SETTINGS_PANEL_ALPHA>=1,system=NO;
  NSView *systemGlass=solid?nil:runtime_glass_view(NSMakeRect(0,0,W,h),&tint);   /* hud_box.h */
- if(systemGlass){system=YES;self.tint=tint;[self addSubview:systemGlass];}
+ if(systemGlass){system=YES;self.tint=tint;tint.wantsLayer=YES;tint.layer.backgroundColor=[NSColor colorWithCalibratedRed:0.04 green:0.08 blue:0.12 alpha:0.80].CGColor;[self addSubview:systemGlass];}
  if(!system){
   self.layer.shadowColor=NSColor.blackColor.CGColor;self.layer.shadowOpacity=0.4;self.layer.shadowRadius=28;self.layer.shadowOffset=NSMakeSize(0,-14);
   CGPathRef outline=CGPathCreateWithRoundedRect(CGRectMake(0,0,W,h),SETTINGS_RADIUS,SETTINGS_RADIUS,NULL);self.layer.shadowPath=outline;CGPathRelease(outline);
@@ -778,7 +874,7 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
   glass.state=NSVisualEffectStateActive;glass.material=NSVisualEffectMaterialHUDWindow;
   glass.wantsLayer=YES;glass.layer.cornerRadius=SETTINGS_RADIUS;glass.layer.masksToBounds=YES;
   glass.layer.borderWidth=1;glass.layer.borderColor=[NSColor colorWithCalibratedWhite:1 alpha:0.16].CGColor;
-  tint.layer.backgroundColor=[NSColor colorWithCalibratedRed:0.10 green:0.16 blue:0.20 alpha:solid?1:0.62].CGColor;[glass addSubview:tint];
+  tint.layer.backgroundColor=[NSColor colorWithCalibratedRed:0.06 green:0.11 blue:0.15 alpha:solid?1:0.80].CGColor;[glass addSubview:tint];
   [self addSubview:glass];
  }
  self.autoresizingMask=NSViewMinXMargin|NSViewMaxXMargin|NSViewMinYMargin|NSViewMaxYMargin;
@@ -786,11 +882,12 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
  title.textColor=NSColor.whiteColor;title.frame=NSMakeRect(18,h-38,300,24);[self addSubview:title];
  NSButton *close=[NSButton buttonWithTitle:@"✕" target:self action:@selector(close:)];close.bordered=NO;close.refusesFirstResponder=YES;
  close.font=[NSFont systemFontOfSize:15 weight:NSFontWeightBold];close.contentTintColor=NSColor.whiteColor;close.frame=NSMakeRect(W-40,h-40,28,28);[self addSubview:close];
- NSArray<NSString *> *pageNames=@[settings_text("画面","Display"),settings_text("输入","Input"),settings_text("用户","User"),settings_text("画面效果","Effects"),settings_text("按键设置","Key bindings"),settings_text("着色器贡献","Shaders"),settings_text("性能排行榜","Performance"),settings_text("截图分享","Screenshots"),settings_text("金手指","Cheats"),settings_text("角色替换","Characters"),settings_text("模型选择","Models"),settings_text("陶笛","Ocarina"),settings_text("画面清晰度","Clarity"),settings_text("蓝图下载和分享","Blueprints"),settings_text("瞬移","Fast Travel"),settings_text("换模型","Models (MMD)"),@"VR"];   /* SETTINGS_PAGE_* order */
- NSMutableArray<NSString *> *tabNames=[NSMutableArray array];   /* the pages this game has (settings_page_present) */
- for(NSInteger p=0;p<SETTINGS_PAGES;p++)if(settings_page_present(p))[tabNames addObject:pageNames[(NSUInteger)p]];
+ NSInteger activeGroups[SETTINGS_GROUPS];int groupCount=settings_active_groups(activeGroups);
+ NSMutableArray<NSString *> *tabNames=[NSMutableArray array];
+ for(int i=0;i<groupCount;i++)[tabNames addObject:settings_group_title(activeGroups[i])];
  TOTKTabs *tabs=[[TOTKTabs alloc] initWithLabels:tabNames target:self action:@selector(tabChanged:)];
  tabs.refusesFirstResponder=YES;tabs.frame=NSMakeRect(14,h-82,W-28,30);[self addSubview:tabs];self.tabs=tabs;
+ self.activeGroup=-1;
  NSMutableArray<NSView *> *pages=[NSMutableArray array];
  /* the menus widen with the panel up to 304 pt ("Handheld (less vegetation, faster, default)" whole) while the titles keep
     350 ("GPU keep-alive (holds the clock up; hotter, more power)" is 348); 260 in a narrower panel */
@@ -995,7 +1092,39 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
  list.frame=NSMakeRect(0,0,w,y+4);scroll.documentView=list;[page addSubview:scroll];self.bindingsScroll=scroll;
  return page;
 }
--(void)tabChanged:(TOTKTabs *)tabs{[self selectPage:settings_tab_page(tabs.selectedSegment)];}
+-(void)rebuildSubTabsForGroup:(NSInteger)group selectedPage:(NSInteger)page{
+ NSInteger gp[SETTINGS_PAGES];int n=settings_group_pages(group,gp);
+ if(self.activeGroup!=group||!self.subTabs){
+  [self.subTabs removeFromSuperview];self.subTabs=nil;self.activeGroup=group;
+  if(n>1){
+   NSMutableArray<NSString *> *subNames=[NSMutableArray array];
+   for(int i=0;i<n;i++)[subNames addObject:settings_page_title(gp[i])];
+   TOTKTabs *sub=[[TOTKTabs alloc] initWithLabels:subNames target:self action:@selector(subTabChanged:)];
+   sub.refusesFirstResponder=YES;
+   sub.frame=NSMakeRect(14,self.bounds.size.height-116,self.panelW-28,26);
+   [self addSubview:sub];self.subTabs=sub;
+  }
+ }
+ if(self.subTabs){
+  NSInteger subIdx=0;for(int i=0;i<n;i++)if(gp[i]==page){subIdx=i;break;}
+  self.subTabs.selectedSegment=subIdx;
+ }
+}
+-(void)tabChanged:(TOTKTabs *)tabs{
+ NSInteger active[SETTINGS_GROUPS];int n=settings_active_groups(active);
+ if(tabs.selectedSegment<0||tabs.selectedSegment>=n)return;
+ NSInteger group=active[tabs.selectedSegment];
+ NSInteger target=g_settings_group_last[group];
+ if(target<0||!settings_page_present(target)||settings_page_group(target)!=group){
+  NSInteger gp[SETTINGS_PAGES];int gn=settings_group_pages(group,gp);
+  target=gn>0?gp[0]:SETTINGS_PAGE_DISPLAY;
+ }
+ [self selectPage:target];
+}
+-(void)subTabChanged:(TOTKTabs *)sub{
+ NSInteger gp[SETTINGS_PAGES];int n=settings_group_pages(self.activeGroup,gp);
+ if(sub.selectedSegment>=0&&sub.selectedSegment<n)[self selectPage:gp[sub.selectedSegment]];
+}
 -(void)selectPage:(NSInteger)page{
  [self endCapture];
  page=page<0?settings_tab_page(0):settings_page_present(page)?page:settings_tab_page(settings_pages()-1);   /* a page without a tab: the last tab's */
@@ -1003,7 +1132,11 @@ enum { SETTINGS_W = 740, SETTINGS_NARROW_W = 600, SETTINGS_ROW_H = 34, SETTINGS_
     method's feet), on that page */
  if(settings_drawings_for(page)!=self.drawings){g_settings_page=page;dispatch_async(dispatch_get_main_queue(),^{settings_rebuild();});return;}
  BOOL turned=self.window&&self.pages&&self.page!=page;
- self.page=page;g_settings_page=page;self.tabs.selectedSegment=settings_page_tab(page);
+ self.page=page;g_settings_page=page;
+ NSInteger group=settings_page_group(page);
+ g_settings_group_last[group]=page;
+ self.tabs.selectedSegment=settings_group_tab_index(group);
+ [self rebuildSubTabsForGroup:group selectedPage:page];
  for(NSInteger i=0;i<(NSInteger)self.pages.count;i++)self.pages[(NSUInteger)i].hidden=i!=page;
  if(turned&&page<(NSInteger)self.pages.count){NSView *shown=self.pages[(NSUInteger)page];shown.alphaValue=0;   /* the page turned to fades in */
   [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c){c.duration=0.22;shown.animator.alphaValue=1;}];}
@@ -1542,8 +1675,21 @@ static void settings_footer_note(NSString *text, BOOL bad) { (void)bad; [setting
   g_settings_controller_active=YES;[self controllerHighlight];
   self.previousDirection=direction;self.repeatAt=now+0.4;return;
  }
- if(edges&(1ull<<6)){[self selectPage:settings_tab_page((settings_page_tab(self.page)+settings_pages()-1)%settings_pages())];return;}   /* L1 / R1: the tabs */
- if(edges&(1ull<<7)){[self selectPage:settings_tab_page((settings_page_tab(self.page)+1)%settings_pages())];return;}
+ if(edges&(1ull<<6)){[self selectPage:settings_step_page(self.page,-1)];return;}   /* L1 / R1: sub-tabs in visual order */
+ if(edges&(1ull<<7)){[self selectPage:settings_step_page(self.page,1)];return;}
+ if(edges&(1ull<<8)||edges&(1ull<<9)){   /* L2 / R2: jump across the 4 top-level groups */
+  NSInteger active[SETTINGS_GROUPS];int gn=settings_active_groups(active);
+  if(gn>1){
+   NSInteger gi=settings_group_tab_index(settings_page_group(self.page));
+   NSInteger nextG=active[(gi+(edges&(1ull<<8)?gn-1:1))%gn];
+   NSInteger target=g_settings_group_last[nextG];
+   if(target<0||!settings_page_present(target)||settings_page_group(target)!=nextG){
+    NSInteger gp[SETTINGS_PAGES];int cnt=settings_group_pages(nextG,gp);
+    target=cnt>0?gp[0]:SETTINGS_PAGE_DISPLAY;
+   }
+   [self selectPage:target];return;
+  }
+ }
  if(edges&cancel){settings_show(0);return;}
  if(direction&&(direction!=self.previousDirection||now>=self.repeatAt)){
   if(direction<=2)[self controllerMove:direction==1?-1:1];else [self controllerChange:direction==3?-1:1 select:NO];

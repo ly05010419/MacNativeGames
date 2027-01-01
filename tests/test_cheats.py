@@ -25,9 +25,14 @@ class EveryPageIsRegistered(unittest.TestCase):
         self.pages = [p.strip() for p in enum.split(',') if p.strip() != 'SETTINGS_PAGES']
 
     def test_one_tab_name_per_page(self):
-        names = re.search(r'pageNames=@\[(.*?)\];', self.panel).group(1)
-        count = len(re.findall(r'settings_text\(|@"VR"', names))
-        self.assertEqual(count, len(self.pages))
+        titles = re.search(r'static NSString \*settings_page_title\(NSInteger page\)\s*\{(.*?)\n\}', self.panel, re.S).group(1)
+        titled = re.findall(r'case (SETTINGS_PAGE_\w+):return (?:settings_text\(|@"VR")', titles)
+        self.assertEqual(set(titled), set(self.pages))
+        self.assertEqual(len(titled), len(self.pages))
+        order = re.search(r'static const NSInteger order\[SETTINGS_GROUPS\]\[\d+\]\s*=\s*\{(.*?)\n \};', self.panel, re.S).group(1)
+        grouped = re.findall(r'SETTINGS_PAGE_\w+', order)
+        self.assertEqual(set(grouped), set(self.pages))
+        self.assertEqual(len(grouped), len(self.pages))
 
     def test_optional_pages_answer_present(self):
         for page, flag in (('SETTINGS_PAGE_CHEATS', 'SETTINGS_HAS_CHEATS'), ('SETTINGS_PAGE_CHARACTERS', 'SETTINGS_HAS_CHARACTERS')):
