@@ -78,6 +78,7 @@ class Bw2FontCaptureTests(unittest.TestCase):
         clean_env = {k: v for k, v in os.environ.items() if not k.startswith('TOTK_')}
         clean_env['TOTK_REALTIME'] = '0'
         clean_env['TOTK_MOUSE_DIRECT'] = '0'
+        clean_env['TOTK_PICKED'] = '0'   # the made-up main has no picked object; tested in test_bw2_picked.py
         clean_env.update(env)
         return subprocess.run([str(self.probe), *args], capture_output=True, text=True,
                               env=clean_env, timeout=60, cwd=cwd or self.tmp.name)

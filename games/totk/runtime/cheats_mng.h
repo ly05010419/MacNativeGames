@@ -4186,7 +4186,13 @@ static const char mng_cheats_text[] =
 #endif
 /* Their Chinese names (shown when the UI is Chinese). */
 static const struct { const char *name, *zh; } mng_cheat_names_zh[] = {
-#if defined(GAME_BOTW190) || defined(GAME_BOTW2)
+#if defined(GAME_BOTW190)
+    {"MacNativeGames", "MacNativeGames 自带"},
+    {"MNG: Equipment Never Wears Out", "武器、弓和盾的耐久不减"},
+    {"MNG: Invincible (Including Ice Water)", "生命不减（含冰水）"},
+    {"MNG: Infinite Stamina", "无限耐力"},
+    {"MNG: Infinite Arrows", "箭矢不减"},
+#elif defined(GAME_BOTW2)
     {"MacNativeGames", "MacNativeGames 自带"},
     {"MNG: Equipment Never Wears Out", "武器、弓和盾的耐久不减"},
     {"MNG: Invincible (Including Ice Water)", "生命不减（含冰水）"},
