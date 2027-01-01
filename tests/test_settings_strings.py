@@ -33,6 +33,10 @@ class SettingsStrings(unittest.TestCase):
         root = build_ipa.botw_pane(plistlib.loads(ROOT.read_bytes()))
         self.check(root)
 
+    def test_oot_pane(self):
+        root = build_ipa.oot_pane(plistlib.loads(ROOT.read_bytes()))
+        self.check(root)
+
     def test_written_bundle(self):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "Root.plist").write_bytes(ROOT.read_bytes())

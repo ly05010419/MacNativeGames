@@ -406,9 +406,9 @@ static int input_game_flag(const char *name, int v) {
     else if (!strcmp(name,"model_pick")) {   /* what the 模型选择 page does (oot_model_select.h): be OoT Character Select's character v */
         if (oot_model_pick(v)) fprintf(stderr, "[model] character %d not picked: OoT Character Select's code is not merged into this app\n", v);
     }
+    else if (!strcmp(name,"vr_noturn") || !strcmp(name,"vr_fovdeg") || !strcmp(name,"vr_lodk") || !strcmp(name,"vr_blade_kind") || !strcmp(name,"vr_blade_suspend")) { extern void runtime_oot_vr_debug(const char *, int) __attribute__((weak)); if (runtime_oot_vr_debug) runtime_oot_vr_debug(name, v); }   /* oot_vr.h diagnostics */
 #endif
     else if (!strcmp(name,"yield_backoff")) { extern void runtime_yield_backoff_set(int,int); runtime_yield_backoff_set(v,-1); }   /* µs a polling thread sleeps at most (0 = off; threads.c yield_backoff_ns) */
-    else if (!strcmp(name,"vr_noturn") || !strcmp(name,"vr_fovdeg") || !strcmp(name,"vr_lodk") || !strcmp(name,"vr_blade_kind") || !strcmp(name,"vr_blade_suspend")) { extern void runtime_oot_vr_debug(const char *, int) __attribute__((weak)); if (runtime_oot_vr_debug) runtime_oot_vr_debug(name, v); }   /* oot_vr.h diagnostics */
     else if (!strcmp(name,"yield_fast")) { extern void runtime_yield_fast_set(int); runtime_yield_fast_set(v); }
     else if (!strcmp(name,"yield_start")) { extern void runtime_yield_backoff_set(int,int); runtime_yield_backoff_set(-1,v); }   /* µs of yields before the first sleep */
     else if (!strcmp(name,"fps_lock")) { extern void nvn_fps_lock_set(int); nvn_fps_lock_set(v); }   /* the frame lock (0 = off), as the settings panel's row: one run can try every lock */

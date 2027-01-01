@@ -6,6 +6,15 @@
 #include <stdlib.h>
 #include "runtime.h"
 #include "settings_map.h"
+#ifdef GAME_OOT
+extern int nvn_fps_lock(void);
+extern int front_display_link_hz(void);
+static int oot_touch_active_fps(void) {
+    if (runtime_phone_fps() == 30) return 30;
+    if (nvn_fps_lock() == 40) return 40;
+    return front_display_link_hz() >= 120 ? 120 : 60;
+}
+#endif
 
 /* Layout inside the safe area (clear of the iPhone's notch, rounded corners and home indicator), like a Switch
    controller: ZL/L and R/ZR along the top with − and + between them, and two columns mirroring each other: on the left
@@ -170,7 +179,9 @@ static const CGFloat kPressedAlpha = .7, kPressedScale = .9;   // a held button:
     int fps = totk_frame_button_target(runtime_phone_fps() == 30);
     runtime_phone_fps_set(fps);
 #ifdef GAME_NS2
+#ifndef GAME_OOT
     [NSUserDefaults.standardUserDefaults setObject:fps == 30 ? @"30" : @"60" forKey:@"TOTK_PHONE_FPS"];
+#endif
 #endif
     [self setNeedsDisplay];
 }
@@ -264,7 +275,11 @@ static void draw_stick(CGContextRef c, CGPoint o, CGPoint p, CGFloat r) {
     CGContextSetFillColorWithColor(c, fill); [key fill]; [key stroke];
     /* The runtime only knows "held at 30" or not, so the label shows that state: after a tap that lifts the pane's cap
        it agrees with the pacing instead of repeating the stale pane value. */
+#ifdef GAME_OOT
+    NSString *rate = [NSString stringWithFormat:@"%d", oot_touch_active_fps()];
+#else
     NSString *rate = runtime_phone_fps() == 30 ? @"30" : @"60";
+#endif
     NSDictionary *small = @{NSFontAttributeName: [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightSemibold], NSForegroundColorAttributeName: ink};
     CGSize z = [rate sizeWithAttributes:small]; [rate drawAtPoint:CGPointMake(f.x - z.width / 2, f.y - z.height / 2) withAttributes:small];
 #endif

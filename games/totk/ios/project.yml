@@ -34,6 +34,7 @@ targets:
       - sdk: CoreHaptics.framework   # the iPhone's Taptic Engine while the touch controls are used
       - sdk: CoreMotion.framework    # the iPhone's own gyro while the touch controls are used
       - sdk: Photos.framework        # a controller's capture button saves to the photo library (runtime/frontend_ios.m)
+      - sdk: AVFAudio.framework      # AVAudioSession and OOT's AVAudioEngine ocarina microphone capture
     info:
       path: Sources/Info.plist
       properties:
