@@ -78,8 +78,8 @@ def runtime_source_digest(root=None):
         for name in sorted(files):
             if name=='Makefile' or Path(name).suffix in RUNTIME_SOURCE_SUFFIXES:
                 h.update(f'{rel/name}\0{sha(Path(top)/name)}\n'.encode())
-    if root.resolve()==GAME.resolve():
-        for rel in RUNTIME_EXTERNAL_FILES:
+    for rel in RUNTIME_EXTERNAL_FILES:
+        if (root/rel).is_file():   # make itself stops when one is missing
             h.update(f'{rel.as_posix()}\0{sha(root/rel)}\n'.encode())
     return h.hexdigest()
 
@@ -640,21 +640,20 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     prepared=shader_bundle(tree,shader_record,mode) if shader_record else None
     piped=pipeline_bundle(tree,pipelines,suffix) if pipelines else None
     took('shader data and pipeline bundles')
-    py=work/'venv/bin/python'
     opening_overlay=tree/'extracted/oot/opening-patches'
-    subprocess.run([py,GAME/'scripts/make_opening_overlay.py','--romfs',tree/'extracted/oot/romfs',
+    subprocess.run([sys.executable,GAME/'scripts/make_opening_overlay.py','--romfs',tree/'extracted/oot/romfs',
                     '--output',opening_overlay],check=True)
     took('opening overlay')
     vr_rig=tree/'extracted/oot/vr-rig'   # Link's two models for the VR body; a game without them plays on with him drawn whole
-    made=subprocess.run([py,GAME/'scripts/make_vr_rig.py','--romfs',tree/'extracted/oot/romfs','--output',vr_rig])
+    made=subprocess.run([sys.executable,GAME/'scripts/make_vr_rig.py','--romfs',tree/'extracted/oot/romfs','--output',vr_rig])
     if made.returncode:print('   VR models could not be made: first person in VR shows his whole body',flush=True)
     took('VR models')
     vr_icons=tree/'extracted/oot/vr-icons'   # the game's item icons for the VR item wheel; without them it shows the names
-    iconed=subprocess.run([py,GAME/'scripts/make_vr_icons.py','--romfs',tree/'extracted/oot/romfs','--output',vr_icons])
+    iconed=subprocess.run([sys.executable,GAME/'scripts/make_vr_icons.py','--romfs',tree/'extracted/oot/romfs','--output',vr_icons])
     if iconed.returncode:print('   VR item icons could not be made: the VR item wheel shows names',flush=True)
     took('VR item icons')
     place_names=tree/'extracted/oot/place-names.json'   # the game's Chinese names for the 瞬移 page; without them it is English
-    named=subprocess.run([py,GAME/'scripts/make_place_names.py','--romfs',tree/'extracted/oot/romfs','--output',place_names])
+    named=subprocess.run([sys.executable,GAME/'scripts/make_place_names.py','--romfs',tree/'extracted/oot/romfs','--output',place_names])
     if named.returncode:print('   瞬移: the game\'s Chinese names could not be read: the page shows English names',flush=True)
     took('瞬移 names')
     temporary=build_helpers().new_app_staging(out)
@@ -997,19 +996,7 @@ def tools_python(work,run):
     """<work>/venv's Python with requirements.txt, made when it is missing or broken (a Launcher moved away, the folder
     tidied up): an update makes it as the full build does, not only tells of it (the website's reports 401-403)."""
     py=work/'venv/bin/python'
-    def make_environment():
-        paths=os.pathsep.join(build_helpers().TOOL_PATHS)
-        python=None
-        for name in ('python3.14','python3.15'):
-            python=shutil.which(name,path=paths)
-            if python:break
-        if not python or subprocess.run([python,'-c','import compression.zstd'],capture_output=True).returncode:
-            raise RuntimeError('Ocarina build tools need Python 3.14 or later (compression.zstd)')
-        run([python,'-m','venv','--clear',work/'venv'],'python-environment',work)
-    if not work_env.usable(work/'venv'):
-        make_environment()
-    elif subprocess.run([py,'-c','import compression.zstd'],capture_output=True).returncode:
-        make_environment()
+    if not work_env.usable(work/'venv'):run([sys.executable,'-m','venv','--clear',work/'venv'],'python-environment',work)
     dependencies=subprocess.run([py,'-c','import lz4.block,capstone,zbic'],capture_output=True)
     if dependencies.returncode:run([py,'-m','pip','install','-r',GAME/'requirements.txt'],'python-dependencies',work)
     return py

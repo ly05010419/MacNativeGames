@@ -9,6 +9,7 @@ pipelines failed. These tests run games/oot/build.py's own functions.
 import importlib.util
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -104,6 +105,17 @@ class RuntimeChainCheck(unittest.TestCase):
         self.assertLess(body.index('check_runtime_chain('), body.index("'pipeline-archive'"))
         self.assertEqual(source.count("['make','-C'"), 1)   # every runtime build goes through build_runtime
 
+
+class BuildEnvironment(unittest.TestCase):
+    def test_it_is_made_with_the_python_that_runs_the_build(self):
+        """On a player's Mac that is MNG Launcher's own Python, and no python3.14 is on PATH (PR #2739 looked there)."""
+        build = load_build()
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {'PATH': '/usr/bin:/bin'}), \
+                mock.patch.object(build.work_env, 'usable', lambda folder: False), \
+                mock.patch.object(build.subprocess, 'run', lambda cmd, **_: subprocess.CompletedProcess(cmd, 0)):
+            build.tools_python(Path(tmp), lambda cmd, *_: calls.append(cmd))
+        self.assertEqual(calls[0][:3], [sys.executable, '-m', 'venv'])
 
 if __name__ == '__main__':
     unittest.main()

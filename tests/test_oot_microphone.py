@@ -42,7 +42,7 @@ class Microphone(unittest.TestCase):
         ocarina = SETTINGS[SETTINGS.index('static void settings_oot_ocarina_rows('):]
         self.assertTrue(ocarina.split('\n')[1].strip().startswith('[rows addObject:settings_oot_mic_row()];'))
         self.assertEqual(SETTINGS.count('[rows addObject:settings_oot_mic_row()];'), 1)   # not on the Input page too
-        self.assertIn('#if !TARGET_OS_IPHONE\n#define SETTINGS_HAS_OCARINA 1', SETTINGS)
+        self.assertRegex(SETTINGS, r'#if !TARGET_OS_IPHONE\n(?:#define .*\n)*#define SETTINGS_HAS_OCARINA 1')
         self.assertIn('rows[i].page=SETTINGS_PAGE_OCARINA', SETTINGS)
 
     def test_permission_is_asked_before_the_game_and_described(self):
