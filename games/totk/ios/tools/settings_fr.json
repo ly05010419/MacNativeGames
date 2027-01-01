@@ -98,5 +98,11 @@
   "FPS and frame debug info": "FPS et infos de débogage des images",
   "Active players": "Joueurs actifs",
   "Count me as an active player": "Me compter comme joueur actif",
-  "Once a day: a random install id of the device (a hash of the vendor id), the game, platform and version, to count daily, weekly and monthly players. No name, account or game file; the site keeps only a salted hash of the id and no IP": "Une fois par jour : un identifiant d'installation aléatoire de l'appareil (un hachage de l'identifiant fournisseur), le jeu, la plateforme et la version, pour compter les joueurs quotidiens, hebdomadaires et mensuels. Aucun nom, compte ni fichier de jeu ; le site ne garde qu'un hachage salé de l'identifiant et aucune adresse IP"
+  "Once a day: a random install id of the device (a hash of the vendor id), the game, platform and version, to count daily, weekly and monthly players. No name, account or game file; the site keeps only a salted hash of the id and no IP": "Une fois par jour : un identifiant d'installation aléatoire de l'appareil (un hachage de l'identifiant fournisseur), le jeu, la plateforme et la version, pour compter les joueurs quotidiens, hebdomadaires et mensuels. Aucun nom, compte ni fichier de jeu ; le site ne garde qu'un hachage salé de l'identifiant et aucune adresse IP",
+  "Resolution": "Résolution",
+  "720p (from 480p, default)": "720p (depuis 480p, par défaut)",
+  "720p (native)": "720p (natif)",
+  "1080p (from 720p)": "1080p (depuis 720p)",
+  "1080p (native)": "1080p (natif)",
+  "The Mac's resolution entries (without 2K); the lowest, 720p from 480p, by default. Original textures and full mip chains are preserved. Relaunch to apply.": "Les résolutions du Mac (sans la 2K) ; la plus basse, 720p depuis 480p, par défaut. Les textures d'origine et les chaînes mip complètes sont conservées. Relancez le jeu pour appliquer."
 }
