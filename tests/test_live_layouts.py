@@ -49,7 +49,7 @@ static void scan_ranges(void (*each)(uint64_t start, uint64_t end)) {
 }
 
 #ifdef PROBE_SEALED_FREEZE_GATE
-/* Linked with the real shared/runtime/threads.c (no #2156 pause barrier). */
+/* Linked with the real shared/runtime/threads.c. */
 #include <mach/mach_time.h>
 
 extern uint32_t svc_thread_main_init(void);
@@ -113,7 +113,7 @@ static void start_guest_thread(uint32_t handle) {
     r[0] = handle;
     assert(svc_thread(0x09, r) == 1 && r[0] == 0);
 }
-#elif !defined(PROBE_NO_PAUSE_BARRIER)
+#else
 static _Atomic int g_paused = 0;
 static int g_pause_calls = 0;
 static int g_resume_calls = 0;
@@ -124,17 +124,17 @@ static void (*g_on_pause)(void) = NULL;
 #define TOTK_GAME_V143 1
 #include "layouts_live.h"
 
-#if !defined(PROBE_NO_PAUSE_BARRIER) && !defined(PROBE_SEALED_FREEZE_GATE)
-int runtime_threads_is_paused(void) { return atomic_load(&g_paused); }
-int runtime_threads_pause(uint64_t timeout_ns) {
-    (void)timeout_ns;
+#ifndef PROBE_SEALED_FREEZE_GATE
+int runtime_guest_freeze_begin(unsigned *ports, int max) {
+    (void)ports; (void)max;
     g_pause_calls++;
     if (g_pause_should_fail) return -1;
     if (g_on_pause) g_on_pause();
     atomic_store(&g_paused, 1);
     return 0;
 }
-void runtime_threads_resume(void) {
+void runtime_guest_freeze_end(const unsigned *ports, int nports) {
+    (void)ports; assert(nports == 0);
     g_resume_calls++;
     atomic_store(&g_paused, 0);
 }
@@ -237,7 +237,7 @@ static void assert_still_own(void) {
     assert(fabsf(read_f32(g_region, OFF_CHILD1 + 0x34) - 10.0f) < 1e-4f);
     assert(g_region[OFF_CHILD1 + 0x58] == 0x04);
 }
-#if !defined(PROBE_NO_PAUSE_BARRIER) && !defined(PROBE_SEALED_FREEZE_GATE)
+#ifndef PROBE_SEALED_FREEZE_GATE
 static void on_pause_verify_zero_writes(void) { assert_still_own(); }
 static void on_pause_corrupt_header(void) { assert_still_own(); g_region[OFF_ARCHIVE + 7] ^= 0xff; }
 static void on_pause_corrupt_word1(void) { assert_still_own(); g_region[OFF_WORD1] ^= 0xff; }
@@ -260,11 +260,7 @@ int main(int argc, char **argv) {
     assert(g_region != MAP_FAILED);
 
 #ifdef PROBE_SEALED_FREEZE_GATE
-    /* Real shared/runtime/threads.c freeze gate (origin/main configuration: no #2156 pause barrier). */
-    assert(!ll_threads_pause_available());
-    assert(ll_freeze_available());
-    assert(ll_pause_available());
-
+    /* Real shared/runtime/threads.c freeze gate. */
     (void)svc_thread_main_init();
 
     /* 1. Active guest thread running while runtime_layouts_live switches 16:9 -> 16:10 -> 16:9. */
@@ -340,27 +336,6 @@ int main(int argc, char **argv) {
     atomic_store(&g_guest1_stop, 1);
     usleep(10000);
     puts("sealed freeze gate ok");
-#elif defined(PROBE_NO_PAUSE_BARRIER)
-    /* Without either the #2156 safe guest pause barrier or threads.c's sealed guest-freeze gate,
-       layouts_live.h MUST fail closed with zero guest scans and zero writes. */
-    assert(&runtime_threads_pause == NULL);
-    assert(&runtime_guest_freeze_begin == NULL);
-    assert(!ll_pause_available());
-    LLPause p;
-    assert(ll_pause_begin(&p) == 0);
-    reset_guest(0);
-    atomic_store(&g_scan_ranges_calls, 0);
-    assert(runtime_layouts_live(UI_LAYOUT_TALL, tsv) == 0);
-    assert(atomic_load(&g_scan_ranges_calls) == 0);
-    assert(fabs(runtime_layout_aspect() - 16.0 / 9.0) < 1e-6);
-    assert_still_own();
-    assert(memcmp(g_region + OFF_WORD0, g_w0_tall, 4) != 0);
-    assert(memcmp(g_region + OFF_WORD1, g_w1_tall, 4) != 0);
-    /* No-op request for the already-active layout still succeeds cleanly without touching guest memory. */
-    assert(runtime_layouts_live(16.0 / 9.0, tsv) == 1);
-    assert(atomic_load(&g_scan_ranges_calls) == 0);
-    assert_still_own();
-    puts("no pause barrier fail-closed ok");
 #else
     /* 1. Happy path: heavy scan runs before pause (zero writes before pause), commit inside pause, resume on exit. */
     reset_guest(0);
@@ -387,25 +362,7 @@ int main(int argc, char **argv) {
     assert(fabsf(read_f32(g_region, OFF_CHILD0 + 0x34) - (-360.0f)) < 1e-4f);
     assert(fabsf(read_f32(g_region, OFF_CHILD1 + 0x34) - 10.0f) < 1e-4f);
 
-    /* 2. Pre-existing user pause state MUST be preserved (never call runtime_threads_resume). */
-    reset_guest(0);
-    g_pause_calls = g_resume_calls = 0; g_pause_should_fail = 0; g_on_pause = NULL;
-    atomic_store(&g_paused, 1);
-    assert(runtime_layouts_live(UI_LAYOUT_TALL, tsv) == 1);
-    assert(g_pause_calls == 0 && g_resume_calls == 0 && atomic_load(&g_paused) == 1);
-    assert(memcmp(g_region + OFF_WORD0, g_w0_tall, 4) == 0);
-    assert(fabsf(read_f32(g_region, OFF_ROOT1 + 0x4c) - 0.9f) < 1e-5f);
-    /* Pre-existing user pause + verification failure must also preserve pause state with zero writes. */
-    reset_guest(0);
-    write_f32(g_region, OFF_CHILD1 + 0x34, NAN);
-    g_pause_calls = g_resume_calls = 0; g_pause_should_fail = 0; g_on_pause = NULL;
-    atomic_store(&g_paused, 1);
-    assert(runtime_layouts_live(UI_LAYOUT_TALL, tsv) == 0);
-    assert(g_pause_calls == 0 && g_resume_calls == 0 && atomic_load(&g_paused) == 1);
-    assert(memcmp(g_region + OFF_WORD0, g_w0_own, 4) == 0);
-    assert(fabsf(read_f32(g_region, OFF_ROOT1 + 0x4c) - 1.0f) < 1e-5f);
-
-    /* 3. Pause barrier failure -> clean abort with zero writes. */
+    /* 2. Freeze failure -> clean abort with zero writes. */
     reset_guest(0);
     g_pause_calls = g_resume_calls = 0; g_pause_should_fail = 1; g_on_pause = NULL;
     atomic_store(&g_paused, 0);
@@ -414,7 +371,7 @@ int main(int argc, char **argv) {
     assert(fabs(runtime_layout_aspect() - 16.0 / 9.0) < 1e-6);
     assert_still_own();
 
-    /* 4. TOCTOU: archive header mutated between scan and pause -> zero writes, clean resume. */
+    /* 3. TOCTOU: archive header mutated between scan and pause -> zero writes, clean resume. */
     reset_guest(0);
     g_pause_calls = g_resume_calls = 0; g_pause_should_fail = 0; g_on_pause = on_pause_corrupt_header;
     atomic_store(&g_paused, 0);
@@ -423,7 +380,7 @@ int main(int argc, char **argv) {
     assert(fabs(runtime_layout_aspect() - 16.0 / 9.0) < 1e-6);
     assert_still_own();
 
-    /* 5. TOCTOU: archive word mutated between scan and pause -> zero writes to any other word or pane. */
+    /* 4. TOCTOU: archive word mutated between scan and pause -> zero writes to any other word or pane. */
     reset_guest(0);
     g_pause_calls = g_resume_calls = 0; g_pause_should_fail = 0; g_on_pause = on_pause_corrupt_word1;
     atomic_store(&g_paused, 0);
@@ -434,7 +391,7 @@ int main(int argc, char **argv) {
     assert(fabsf(read_f32(g_region, OFF_ROOT1 + 0x4c) - 1.0f) < 1e-5f);
     assert(g_region[OFF_ROOT1 + 0x58] == 0x01);
 
-    /* 6. TOCTOU: pane float becomes NaN before commit -> zero writes to archive or any pane. */
+    /* 5. TOCTOU: pane float becomes NaN before commit -> zero writes to archive or any pane. */
     reset_guest(0);
     g_pause_calls = g_resume_calls = 0; g_pause_should_fail = 0; g_on_pause = on_pause_nan_pane;
     atomic_store(&g_paused, 0);
@@ -448,7 +405,7 @@ int main(int argc, char **argv) {
     assert(fabsf(read_f32(g_region, OFF_CHILD0 + 0x34) - (-360.0f)) < 1e-4f);
     assert(g_region[OFF_CHILD0 + 0x58] == 0x02);
 
-    /* 7. TOCTOU: secondary RootPane page unmapped before pause -> no crash, live root still committed cleanly. */
+    /* 6. TOCTOU: secondary RootPane page unmapped before pause -> no crash, live root still committed cleanly. */
     reset_guest(1);
     g_pause_calls = g_resume_calls = 0; g_pause_should_fail = 0; g_on_pause = on_pause_unmap_root2;
     atomic_store(&g_paused, 0);
@@ -735,7 +692,7 @@ class InTheApp(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == 'darwin', 'Mach/GCD runtime tests require macOS')
 class LiveLayoutsSafetyAndCoalescing(unittest.TestCase):
-    def test_safe_point_reverify_pause_preservation_and_toctou_abort(self):
+    def test_safe_point_reverify_and_toctou_abort(self):
         compiler = shutil.which('clang') or shutil.which('cc')
         if not compiler:
             self.skipTest('A C compiler is required')
@@ -748,7 +705,6 @@ class LiveLayoutsSafetyAndCoalescing(unittest.TestCase):
             build = subprocess.run(
                 [compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                  '-fsanitize=undefined', '-fno-sanitize-recover=all',
-                 '-Wl,-undefined,dynamic_lookup',
                  '-I', str(runtime_dir), str(src), '-o', str(exe)],
                 capture_output=True, text=True, timeout=60)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
@@ -756,24 +712,12 @@ class LiveLayoutsSafetyAndCoalescing(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn('layouts live safe-point ok', run.stdout)
 
-            exe_fail_closed = Path(tmp) / 'probe_fail_closed'
-            build_fail_closed = subprocess.run(
-                [compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-                 '-fsanitize=undefined', '-fno-sanitize-recover=all',
-                 '-DPROBE_NO_PAUSE_BARRIER=1', '-Wl,-undefined,dynamic_lookup',
-                 '-I', str(runtime_dir), str(src), '-o', str(exe_fail_closed)],
-                capture_output=True, text=True, timeout=60)
-            self.assertEqual(build_fail_closed.returncode, 0, build_fail_closed.stdout + build_fail_closed.stderr)
-            run_fail_closed = subprocess.run([str(exe_fail_closed), str(tsv)], capture_output=True, text=True, timeout=30)
-            self.assertEqual(run_fail_closed.returncode, 0, run_fail_closed.stdout + run_fail_closed.stderr)
-            self.assertIn('no pause barrier fail-closed ok', run_fail_closed.stdout)
-
             exe_freeze = Path(tmp) / 'probe_freeze'
             gfx_inc = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn/include'
             build_freeze = subprocess.run(
                 [compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                  '-fsanitize=undefined', '-fno-sanitize-recover=all',
-                 '-DPROBE_SEALED_FREEZE_GATE=1', '-Wl,-undefined,dynamic_lookup',
+                 '-DPROBE_SEALED_FREEZE_GATE=1',
                  '-I', str(runtime_dir), '-I', str(gfx_inc), str(src), str(runtime_dir / 'threads.c'),
                  '-o', str(exe_freeze)],
                 capture_output=True, text=True, timeout=60)
