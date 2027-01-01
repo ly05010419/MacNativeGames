@@ -59,6 +59,22 @@ def bananza_pane(root):
         'DefaultValue':'960x540','AutocapitalizationType':'None','AutocorrectionType':'No','KeyboardType':'ASCIICapable'}
     return root
 
+def oot_pane(root):
+    """Ocarina of Time (user 2026-11-09): the Mac's resolution entries 0-3 (runtime/settings_panel.h), the lowest by default,
+    in place of the Full HD switch; the start screen shows the same row (start_screen.m). main.m maps the pick to the game's
+    handheld canvas and a fixed 3D scale (settings_map.c oot_picture_build)."""
+    root=pane_for(root,'ns2')
+    specs=root['PreferenceSpecifiers']
+    at=next(i for i,s in enumerate(specs) if s.get('Key')=='TOTK_DOCKED')
+    specs[at-1]['FooterText']=('和 Mac 相同的分辨率檔位（不含 2K），預設最低的 720p（480p 放大）。保留原始貼圖和完整 mip。重新啟動遊戲後生效 · '
+        'The Mac\'s resolution entries (without 2K); the lowest, 720p from 480p, by default. '
+        'Original textures and full mip chains are preserved. Relaunch to apply.')
+    specs[at]={'Type':'PSMultiValueSpecifier','Key':'OOT_RESOLUTION','Title':'分辨率 · Resolution',
+        'Titles':['720p（480p 放大，默认）· 720p (from 480p, default)','720p（原生）· 720p (native)',
+                  '1080p（720p 放大）· 1080p (from 720p)','1080p（原生）· 1080p (native)'],
+        'Values':['0','1','2','3'],'DefaultValue':'0'}
+    return root
+
 # The icon at one size, drawn with the system's AppKit through osascript (as MNG Launcher's tools/builder_app/
 # resize_icon.js; the work tree carries only this game's folder). sips writes through the user's temporary folder on the
 # system disk, which this Mac's build sandbox refuses: 2026-11-15 the iPad package stopped at "sips … Cannot write to
@@ -96,9 +112,29 @@ def run(args, cwd, log, env):
         tail=log.read_text(errors='replace').splitlines()[-35:]
         raise RuntimeError(f"{args[0]} failed; see {log}\n"+'\n'.join(tail))
 
+_CLONEFILE=None
+if sys.platform=='darwin':
+    import ctypes as _ctypes
+    _libc=_ctypes.CDLL(None,use_errno=True)
+    _libc.clonefile.argtypes=[_ctypes.c_char_p,_ctypes.c_char_p,_ctypes.c_uint32]
+    _libc.clonefile.restype=_ctypes.c_int
+    _CLONEFILE=_libc.clonefile
+
 def clone(src,dst):
+    """Clone one file via APFS clonefile (no per-file cp subprocess: --listed-shaders-only copies ~85k files),
+    overwriting an existing destination atomically and falling back to shutil.copy2 across volumes / non-APFS."""
+    src,dst=Path(src),Path(dst)
     dst.parent.mkdir(parents=True,exist_ok=True)
-    if subprocess.run(['cp','-c',str(src),str(dst)],capture_output=True).returncode: shutil.copy2(src,dst)
+    if _CLONEFILE is not None:
+        if not dst.exists() and not dst.is_symlink():
+            if _CLONEFILE(os.fsencode(src),os.fsencode(dst),0)==0: return
+        else:
+            if src.exists() and dst.exists() and os.path.samefile(src,dst): return
+            tmp=dst.parent/f'.{dst.name}.clone-{os.getpid()}-{time.time_ns()}'
+            if _CLONEFILE(os.fsencode(src),os.fsencode(tmp),0)==0:
+                os.replace(tmp,dst); return
+            tmp.unlink(missing_ok=True)
+    shutil.copy2(src,dst)
 
 def clear_png(path,size):
     """A fully transparent RGBA PNG (a visionOS icon layer), written without an image library."""
@@ -108,11 +144,9 @@ def clear_png(path,size):
 def clone_folder(src,dst):
     """One APFS clone of a whole folder (macOS clonefile), as build_app.py copy_tree: the seed is ~100,000 files, which
     cp -cR clones one by one (minutes per copy, 2026-10-22)."""
-    if sys.platform!='darwin': return False
-    import ctypes
-    libc=ctypes.CDLL(None);libc.clonefile.argtypes=[ctypes.c_char_p,ctypes.c_char_p,ctypes.c_uint32]
+    if _CLONEFILE is None: return False
     dst.parent.mkdir(parents=True,exist_ok=True)
-    return libc.clonefile(os.fsencode(src),os.fsencode(dst),0)==0
+    return _CLONEFILE(os.fsencode(src),os.fsencode(dst),0)==0
 
 def discard(path,beside=None):
     """Out of the way at once (a rename), deleted in the background: tens of thousands of files take minutes to delete on
@@ -168,6 +202,56 @@ def project_for_platform(project, platform):
         project=project.replace(old,new)
     return project
 
+def listed_names(lists, shader_list, seed_src, scripts_dir=None):
+    """The shaders the pipeline lists use, as "<key>-<suffix>_b": the variants every resolved row names, and the listed
+    variants of the shared list (its S rows) the seed carries. R / B / T / M rows carry their two stage names inside the
+    hex pipeline key, so they are decoded with shader_list.py row_variants, the one definition games/oot/build.py uses too
+    (2026-11-09: a text match found 1,865 names, the rows name 3,425, and 1,094 pipelines failed without the rest)."""
+    import importlib.util, re
+    sl_path=(Path(scripts_dir) if scripts_dir else Path(os.path.abspath(__file__)).parents[2]/'scripts')/'shader_list.py'
+    spec=importlib.util.spec_from_file_location('_build_ipa_shader_list',sl_path)
+    mod=importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    row_variants=mod.row_variants
+    name=re.compile(r'[0-9a-f]{64}-[0-9a-f]{12}_b')
+    found=set()
+    for path in (lists/'pso_list.tsv',lists/'pso_title.tsv'):
+        for line in path.read_text(errors='replace').splitlines():
+            found.update(name.findall(line))
+            if line and not line.startswith('#'): found.update(n for n in row_variants(line.split('\t')) if n)
+    for line in shader_list.read_text(errors='replace').splitlines():
+        if line.startswith('S\t'): found.update(n for n in name.findall(line) if (seed_src/(n+'.metal')).is_file())
+    return found
+
+def listed_files(files, keep):
+    """The manifest's files of a seed cut down to the kept shaders."""
+    keys={n[:64] for n in keep}
+    def wanted(f):
+        if f.endswith(('_b.metal','_b.json')): return f.rsplit('.',1)[0] in keep
+        if f.endswith('.variants'): return f[:-len('.variants')] in keys
+        return True
+    return {f:d for f,d in files.items() if wanted(f)}
+
+def prune_seed(seed, keep):
+    """Cut a copied seed down to the kept shaders: the files, each .variants to its kept rows, the seed's own pipeline lists to
+    rows that only use kept shaders. The manifest's hashes follow, so the seed stays consistent for the runtime's checks."""
+    import hashlib, re
+    name=re.compile(r'[0-9a-f]{64}-[0-9a-f]{12}_b')
+    manifest=json.loads((seed/'seed-manifest.json').read_text()); files=listed_files(manifest['files'],keep)
+    for f in manifest['files']:
+        if f not in files: (seed/f).unlink(missing_ok=True)
+    for f in files:
+        path=seed/f
+        if f.endswith('.variants'):
+            rows=[r for r in json.loads(path.read_text()) if isinstance(r,dict) and str(r.get('variant'))+'_b' in keep]
+            path.write_text(json.dumps(rows))
+        elif f.endswith('.tsv'):
+            path.write_text(''.join(l+'\n' for l in path.read_text(errors='replace').splitlines() if all(n in keep for n in name.findall(l))))
+        else: continue
+        files[f]=hashlib.sha256(path.read_bytes()).hexdigest()
+    manifest['files']=files
+    manifest['listed_shaders_only']=len(keep)
+    (seed/'seed-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
+
 def seed_reusable(seed, source_hash, source_files, sdk):
     manifest=seed/'seed-manifest.json'
     if not manifest.is_file(): return False
@@ -187,9 +271,10 @@ def url_scheme(version):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--tree',type=Path,required=True);p.add_argument('--out',type=Path,required=True)
-    p.add_argument('--version',choices=['v0','v121','v143','botw160','botw190','dkb','pkp'],required=True);p.add_argument('--logs',type=Path,required=True)
+    p.add_argument('--version',choices=['v0','v121','v143','botw160','botw190','dkb','pkp','oot'],required=True);p.add_argument('--logs',type=Path,required=True)
     p.add_argument('--platform',choices=['ios','visionos'],default='ios')
     p.add_argument('--device-gpu',action='append',default=[],metavar='ARCH',help='compile the pipeline archive here for this device GPU (applegpu_g14p: iPhone 14); auto (default): the iPhones / iPads on the cable; none')
+    p.add_argument('--listed-shaders-only',action='store_true',help='only the shaders the pipeline lists use go into the app (Ocarina of Time: compiling all 42,848 takes about 45 minutes)')
     p.add_argument('--image-outside',action='store_true',help='leave romfs.bin out: the device keeps it in Documents/GameData');p.add_argument('--app-name',default='Tears of the Kingdom');p.add_argument('--bundle-id',default='org.macnativegames.totk')
     a=p.parse_args(); tree=a.tree.resolve(); ios=tree/'ios';gen=ios/'Gen';logs=a.logs.resolve(); out=a.out.resolve()
     if out.suffix.lower() not in ('.ipa','.app'): raise RuntimeError('iOS output path must end in .ipa (or .app: the unsigned folder)')
@@ -204,12 +289,13 @@ def main():
     generator=program('xcodegen')
     gen.mkdir(parents=True,exist_ok=True)
     botw=a.version.startswith('botw')
-    ns2=a.version in ('dkb','pkp')
+    ns2=a.version in ('dkb','pkp','oot')
     # The runtime's tables and hashes from the player's files (runtime/game_data.h) go into the app as files, not into its code.
     game_data=tree/f'build/game-data/{a.version}'
     if not (game_data/'runtime-tables.bin').is_file(): raise RuntimeError(f'missing game data: {game_data} (make game-data-{a.version})')
     # Export the final code after all verified runtime patches have been applied, then embed it in executable segments.
     host=tree/('build/totk-native' if a.version=='v0' else f'build/totk-native-{a.version}')
+    if a.version=='oot': host=tree.parent/'build/oot-native'   # Ocarina of Time's Makefile builds its Mac binary in the work folder, beside the tree.
     rewritten=tree/f'rewritten/{a.version}'; modules=gen/'modules';modules.mkdir(exist_ok=True)
     # The Settings pane chooses the scene size at launch, but the size patch is code the phone cannot write: export
     # with one valid size so the patch is embedded, then the device's own TOTK_RENDER_RES (main.m from the pane) drives
@@ -226,10 +312,11 @@ def main():
     project=project.replace('      - Settings.bundle','      - path: Gen/Settings.bundle',1)
     if ns2:
         project=project.replace('          - game_patches_ns2.c','          - game_patches.c\n          - game_patches_v143.c')
-        define='GAME_DKB' if a.version=='dkb' else 'GAME_POKOPIA'
+        if a.version=='oot': project=project.replace(' -DGAME_TOTK_RT=1','')
+        define={'dkb':'GAME_DKB','pkp':'GAME_POKOPIA','oot':'GAME_OOT'}[a.version]
         project=project.replace('-I../build\n',f'-I../build -D{define}=1 -DGAME_NS2=1\n')
         root=plistlib.loads((settings/'Root.plist').read_bytes())
-        root=bananza_pane(root) if a.version=='dkb' else pane_for(root,'ns2')
+        root=bananza_pane(root) if a.version=='dkb' else oot_pane(root) if a.version=='oot' else pane_for(root,'ns2')
         (settings/'Root.plist').write_bytes(plistlib.dumps(root))
     elif botw:   # game_patches_botw.c instead of both Tears of the Kingdom files; GAME_BOTW for the runtime and the graphics layer
         project=project.replace('          - game_patches_botw.c','          - game_patches.c\n          - game_patches_v143.c')
@@ -246,10 +333,11 @@ def main():
     (ios/'project.generated.yml').write_text(project)
     # Build device dependencies separately: Homebrew's Mac archives cannot be linked into an iOS application.
     deps=tree/('build/xros-deps' if vision else 'build/ios-deps')
-    run([sys.executable,ios/'tools/build_deps.py',deps,sdk_name],tree,logs/f'{sdk_name}-dependencies.log',env)
+    run([sys.executable,ios/'tools/build_deps.py',deps,sdk_name,*(['--dav1d'] if a.version=='oot' else [])],tree,logs/f'{sdk_name}-dependencies.log',env)
     shutil.copytree(deps/'include',gen/'deps/include',dirs_exist_ok=True)
     (gen/'deps/lib').mkdir(parents=True,exist_ok=True)
-    for lib in ('libopus.a','libvpx.a'): clone(deps/'lib'/lib,gen/'deps/lib'/lib)
+    dep_libs=('libopus.a','libvpx.a','libdav1d.a') if a.version=='oot' else ('libopus.a','libvpx.a')
+    for lib in dep_libs: clone(deps/'lib'/lib,gen/'deps/lib'/lib)
     # The shader translator in the app (build_app.py build_device_translator: the Mac's totk_xlate as a static library and
     # SPIRV-Cross for the device; totk_shader_rt.m DEVICE_XLATE): a variant the startup shaders lack is translated in the
     # background on the device. Without them (visionOS, or this script run on a tree build_app.py did not prepare) the
@@ -263,11 +351,24 @@ def main():
     seed_src=tree/f'build/shader-seed/{a.version}'; seed=gen/'totk/shader-seed'
     if not (seed_src/'seed-manifest.json').is_file(): raise RuntimeError(f'missing verified shader seed: {seed_src}')
     import hashlib
-    source_manifest_hash=hashlib.sha256((seed_src/'seed-manifest.json').read_bytes()).hexdigest()
-    reuse_seed=seed_reusable(seed,source_manifest_hash,json.loads((seed_src/'seed-manifest.json').read_text())['files'],sdk_name)
+    source_files=json.loads((seed_src/'seed-manifest.json').read_text())['files']
+    keep=None
+    if a.listed_shaders_only:   # the lists are resolved against the whole seed, as below, to name what the app needs
+        if a.version!='oot': raise RuntimeError('--listed-shaders-only is for Ocarina of Time')
+        pre=tree/'build/ios-seed-lists-pre'; shutil.rmtree(pre,ignore_errors=True); pre.mkdir(parents=True)
+        whole_list=tree/'assets/shader_list.tsv'
+        run([sys.executable,tree/'scripts/shader_list.py','resolve',seed_src,whole_list,pre/'pso_list.tsv',pre/'pso_title.tsv'],tree,logs/'shader-list-pre.log',env)
+        keep=listed_names(pre,whole_list,seed_src,tree/'scripts'); source_files=listed_files(source_files,keep)
+        print(f'shaders in the app: {len(keep)} used by the pipeline lists, the others are left out')
+    source_manifest_hash=hashlib.sha256((seed_src/'seed-manifest.json').read_bytes()+'\n'.join(sorted(keep or ())).encode()).hexdigest()
+    reuse_seed=seed_reusable(seed,source_manifest_hash,source_files,sdk_name)
     if not reuse_seed:
         discard(seed)
-        copy_tree(seed_src,seed)
+        if keep is None: copy_tree(seed_src,seed)
+        else:   # only the kept shaders' files are copied: the whole seed is 128,000 files
+            seed.mkdir(parents=True,exist_ok=True); clone(seed_src/'seed-manifest.json',seed/'seed-manifest.json')
+            for name in source_files: clone(seed_src/name,seed/name)
+            prune_seed(seed,keep)
         run([sys.executable,ios/'tools/compile_seed.py',seed,sdk_name],tree,logs/f'{sdk_name}-shaders.log',env)
     seed_manifest=json.loads((seed/'seed-manifest.json').read_text())
     seed_manifest['ios_source_manifest_sha256']=source_manifest_hash; seed_manifest['ios_sdk']=sdk_name
@@ -284,10 +385,13 @@ def main():
     # Generate the app project with resolved identity and the embedded-segment linker flags.
     env.update(TOTK_APP_NAME=a.app_name,TOTK_BUNDLE_ID=a.bundle_id,TOTK_URL_SCHEME=url_scheme(a.version))   # project.yml CFBundleURLTypes
     xcconfig=gen/'totk.xcconfig'
-    frameworks=' '.join('-framework '+x for x in ['UIKit','Metal','MetalFX','Foundation','QuartzCore','ImageIO','CoreGraphics','CoreText','UniformTypeIdentifiers','CoreFoundation','AudioToolbox','GameController','CoreHaptics','CoreMotion','Photos','AVFAudio','Security'])
+    fw_names=['UIKit','Metal','MetalFX','Foundation','QuartzCore','ImageIO','CoreGraphics','CoreText','UniformTypeIdentifiers','CoreFoundation','AudioToolbox','GameController','CoreHaptics','CoreMotion','Photos','AVFAudio','Security']
+    if a.version=='oot': fw_names+=['VideoToolbox','CoreMedia','CoreVideo']
+    frameworks=' '.join('-framework '+x for x in fw_names)
+    dep_link=' '.join(f'Gen/deps/lib/{lib}' for lib in dep_libs)
     # the start-up object as a file of its own (publish_ios_lib.sh: inside the archive nothing would pull it in)
     xlate_link=' Gen/deps/lib/libtotk_xlate_bootstrap.o Gen/deps/lib/libtotk_xlate.a Gen/deps/lib/libtotk_spirv_cross.a -lc++ -lz -licucore' if device_xlate else ''
-    xcconfig.write_text(f'OTHER_LDFLAGS = $(inherited) {frameworks} Gen/deps/lib/libopus.a Gen/deps/lib/libvpx.a{xlate_link} {flags}\n'
+    xcconfig.write_text(f'OTHER_LDFLAGS = $(inherited) {frameworks} {dep_link}{xlate_link} {flags}\n'
                         + ('OTHER_CFLAGS = $(inherited) -DTOTK_DEVICE_XLATE=1\n' if device_xlate else ''))
     run([generator,'generate','--spec','project.generated.yml'],ios,logs/'xcodegen.log',env)
     derived=tree/('build/xros-derived' if vision else 'build/ios-derived');run(['xcodebuild','-project','TOTKIOS.xcodeproj','-scheme','TOTKIOS','-configuration','Release',
@@ -329,7 +433,7 @@ def main():
     # list there, and the runtime reads both (nvn_mtl.m warm_start). Before 2026-10-22 they stayed in the build logs.
     lists=tree/'build/ios-seed-lists';shutil.rmtree(lists,ignore_errors=True);lists.mkdir(parents=True)
     folder='dkb' if a.version=='dkb' else 'pokopia'
-    shader_list=(tree.parent/folder/'assets/shader_list.tsv' if ns2 else
+    shader_list=(tree/'assets/shader_list.tsv' if a.version=='oot' else tree.parent/folder/'assets/shader_list.tsv' if ns2 else
                  tree.parent/'botw/assets/shader_list.tsv' if botw else tree/'assets/shader_list.tsv')
     # This version's rows, each variant named as the device seed serves its bind state (shader_list.py resolve).
     run([sys.executable,tree/'scripts/shader_list.py','resolve',seed_src,shader_list,lists/'pso_list.tsv',

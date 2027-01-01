@@ -6,7 +6,9 @@
 #include "fps_overlay.h"   /* the overlay modes (shared), as the Mac panel's "性能信息" row */
 
 static NSString *T(NSString *z, NSString *e) { return totk_ui_zh() ? z : e; }
+#ifndef GAME_OOT
 static const unsigned SCENE_WIDTHS[] = {0, 1920, 1600, 1280, 960, 800, 640};   /* 0: automatic */
+#endif
 static const int HUD_MODES[] = {HUD_MODE_OFF, HUD_MODE_BARE, HUD_MODE_MINIMAL, HUD_MODE_ALL, HUD_MODE_FULL};
 static NSString *hud_title(int mode) {
     switch (mode) {
@@ -25,16 +27,21 @@ static void scroll_to(UIView *v) {
     while (s && ![s isKindOfClass:UIScrollView.class]) s = s.superview;
     if (s) [(UIScrollView *)s scrollRectToVisible:[v convertRect:CGRectInset(v.bounds, 0, -24) toView:s] animated:YES];
 }
+#ifndef GAME_OOT
 static const unsigned SCENE_COUNT = sizeof SCENE_WIDTHS / sizeof *SCENE_WIDTHS;
+#endif
 
 @implementation TOTKAdvancedView {
     void (^_onBack)(void), (^_onStart)(void);
+#ifndef GAME_OOT
     pp_picture _pic;
     pp_metalfx _mfx;
     UILabel *_profileLabel;
     UISegmentedControl *_mode, *_fps, *_aspect;
-    UIButton *_scene, *_metalfx, *_hud, *_play;
+    UIButton *_scene, *_metalfx;
     UISwitch *_taa;
+#endif
+    UIButton *_hud, *_play;
     NSMutableDictionary<NSValue *, UILabel *> *_effects;   // control -> the line under it
     NSArray<UIView *> *_controls;   // the controller's focus, top to bottom; Play last
     NSInteger _row;
@@ -45,7 +52,9 @@ static const unsigned SCENE_COUNT = sizeof SCENE_WIDTHS / sizeof *SCENE_WIDTHS;
 - (instancetype)initWithFrame:(CGRect)frame onBack:(void (^)(void))onBack onStart:(void (^)(void))onStart {
     if (!(self = [super initWithFrame:frame])) return nil;
     _onBack = [onBack copy]; _onStart = [onStart copy];
+#ifndef GAME_OOT
     _pic = totk_current_picture(NULL, &_mfx);
+#endif
     _held = YES;   // the press that opened this screen is still down: wait for every button to be let go first
     _effects = [NSMutableDictionary dictionary];
     self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -57,18 +66,24 @@ static const unsigned SCENE_COUNT = sizeof SCENE_WIDTHS / sizeof *SCENE_WIDTHS;
     UIButton *back = [UIButton buttonWithConfiguration:bc primaryAction:[UIAction actionWithHandler:^(UIAction *a) { (void)a; [me back]; }]];
     UILabel *title = [UILabel new];
     title.text = T(@"进阶", @"Advanced"); title.font = [UIFont systemFontOfSize:22 weight:UIFontWeightBold]; title.textColor = UIColor.whiteColor;
+#ifndef GAME_OOT
     _profileLabel = [UILabel new];
     _profileLabel.font = [UIFont systemFontOfSize:14]; _profileLabel.textColor = [UIColor colorWithWhite:0.7 alpha:1];
     UIStackView *bar = [[UIStackView alloc] initWithArrangedSubviews:@[back, title, _profileLabel]];
+#else
+    UIView *spacer = [UIView new];
+    UIStackView *bar = [[UIStackView alloc] initWithArrangedSubviews:@[back, title, spacer]];
+#endif
     bar.distribution = UIStackViewDistributionEqualCentering; bar.alignment = UIStackViewAlignmentCenter;
 
+    NSMutableArray<UIView *> *rows = [NSMutableArray arrayWithObject:bar];
+    NSMutableArray<UIView *> *controls = [NSMutableArray array];
+#ifndef GAME_OOT
     _mode = [self segments:@[T(@"掌机 720p", @"Handheld 720p"), T(@"底座 1080p", @"Docked 1080p")] action:@selector(modeChanged)];
     _scene = [self menuButton];
     _metalfx = [self menuButton];
     _taa = [UISwitch new]; [_taa addTarget:self action:@selector(taaChanged) forControlEvents:UIControlEventValueChanged];
     _fps = [self segments:@[@"30 fps", @"60 fps"] action:@selector(fpsChanged)];
-    NSMutableArray<UIView *> *rows = [NSMutableArray arrayWithObject:bar];
-    NSMutableArray<UIView *> *controls = [NSMutableArray array];
     [self add:T(@"模式", @"Mode") control:_mode rows:rows controls:controls];
 #if !SHELL_PORT   // a port draws its own scene and has no edge smoothing of ours (port_features.h)
     [self add:T(@"场景", @"Scene") control:_scene rows:rows controls:controls];
@@ -83,6 +98,7 @@ static const unsigned SCENE_COUNT = sizeof SCENE_WIDTHS / sizeof *SCENE_WIDTHS;
 #if !defined(GAME_BOTW) && !SHELL_PORT   // Breath of the Wild's aspect key means ultrawide (a separate change); the ports have none
     _aspect = [self segments:@[T(@"填满", @"Fill"), @"16:9"] action:@selector(aspectChanged)];
     [self add:T(@"画面比例", @"Aspect ratio") control:_aspect rows:rows controls:controls];
+#endif
 #endif
 
     /* The overlay (user 2026-11-20: "进阶 可以选 fps格式 比如 关闭"): the Mac panel's five choices, saved where the Settings
@@ -144,6 +160,7 @@ static const unsigned SCENE_COUNT = sizeof SCENE_WIDTHS / sizeof *SCENE_WIDTHS;
 }
 - (void)effect:(UIView *)control text:(NSString *)text { _effects[[NSValue valueWithNonretainedObject:control]].text = text; control.accessibilityHint = text; }
 
+#ifndef GAME_OOT
 static NSString *scene_title(unsigned w) {
     return w ? [NSString stringWithFormat:@"%u×%u", w, w * 9 / 16] : T(@"自动", @"Automatic");
 }
@@ -153,9 +170,12 @@ static NSString *metalfx_title(pp_metalfx m) {
 #endif
     return m == PP_MFX_OFF ? T(@"关", @"Off") : m == PP_MFX_SCENE ? T(@"场景", @"Scene") : T(@"场景＋屏幕", @"Scene + screen");
 }
+#endif
 
 /* Every control and line from _pic / _mfx. */
 - (void)show {
+    __weak TOTKAdvancedView *weak = self;
+#ifndef GAME_OOT
     pp_profile profile; totk_current_picture(&profile, NULL);
     NSString *names[] = {T(@"品质", @"Quality"), T(@"性能", @"Performance"), T(@"省电", @"Economy"), T(@"自定义", @"Custom")};
     _profileLabel.text = [NSString stringWithFormat:T(@"画面：%@", @"Profile: %@"), names[profile]];
@@ -163,7 +183,6 @@ static NSString *metalfx_title(pp_metalfx m) {
     _fps.selectedSegmentIndex = _pic.fps == 30 ? 0 : 1;
     _taa.on = _pic.taa != 0;
     _aspect.selectedSegmentIndex = _pic.aspect_169 ? 1 : 0;
-    __weak TOTKAdvancedView *weak = self;
     NSMutableArray<UIAction *> *scenes = [NSMutableArray array];
     for (unsigned i = 0; i < SCENE_COUNT; i++) {
         unsigned w = SCENE_WIDTHS[i];
@@ -184,6 +203,7 @@ static NSString *metalfx_title(pp_metalfx m) {
     }
     _metalfx.menu = [UIMenu menuWithChildren:mfx];
     [self title:_metalfx text:metalfx_title(_mfx)];
+#endif
     int hud = fps_overlay_hud_mode();
     NSMutableArray<UIAction *> *huds = [NSMutableArray array];
     for (size_t i = 0; i < sizeof HUD_MODES / sizeof *HUD_MODES; i++) {
@@ -197,6 +217,7 @@ static NSString *metalfx_title(pp_metalfx m) {
     [self effect:_hud text:hud == HUD_MODE_OFF ? T(@"不显示帧数和其他信息。", @"No frame rate or other information on screen.")
                                                : T(@"画面角上的帧数与信息，和 Mac 的“性能信息”一样。", @"The frame rate and information in the picture's corners, as the Mac's Overlay row.")];
 
+#ifndef GAME_OOT
     unsigned w = pp_scene_effective(&_pic, PP_THIS_GAME), limit = pp_scene_limit(&_pic, PP_THIS_GAME);
     BOOL docked = _pic.mode == PP_DOCKED;
     [self effect:_mode text:docked
@@ -229,6 +250,7 @@ static NSString *metalfx_title(pp_metalfx m) {
 #endif
     if (_aspect) [self effect:_aspect text:_pic.aspect_169 ? T(@"16:9，上下或左右加黑边。", @"16:9 with bars.")
                                                            : T(@"填满屏幕，不拉伸：镜头按屏幕比例取景。", @"Fills the screen without stretching: the camera takes the screen's shape.")];
+#endif
 }
 - (void)setHud:(int)mode {
     fps_overlay_set_hud_mode(mode);
@@ -237,6 +259,7 @@ static NSString *metalfx_title(pp_metalfx m) {
 }
 - (void)title:(UIButton *)b text:(NSString *)text { UIButtonConfiguration *c = b.configuration; c.title = text; b.configuration = c; }
 
+#ifndef GAME_OOT
 /* Any control but MetalFX: the combination becomes Custom. */
 - (void)changed { totk_save_custom_picture(&_pic); [self show]; }
 - (void)modeChanged { _pic.mode = _mode.selectedSegmentIndex == 1 ? PP_DOCKED : PP_HANDHELD; [self changed]; }
@@ -249,6 +272,7 @@ static NSString *metalfx_title(pp_metalfx m) {
     totk_choose_metalfx(m);   // its own setting: the profile stays
     [self show];
 }
+#endif
 
 - (void)finish { [_poll invalidate]; _poll = nil; }
 - (void)back { [self finish]; void (^go)(void) = _onBack; _onBack = nil; if (go) go(); }
@@ -265,15 +289,16 @@ static NSString *metalfx_title(pp_metalfx m) {
 
 /* Left / right: a segmented control's neighbour, a menu's next value, a switch on or off. */
 - (void)step:(UIView *)at by:(int)d {
-    if (at == _scene) {
-        unsigned i = 0; while (i < SCENE_COUNT && SCENE_WIDTHS[i] != _pic.scene_w) i++;
-        int n = (int)(i % SCENE_COUNT) + d; n = n < 0 ? 0 : n >= (int)SCENE_COUNT ? (int)SCENE_COUNT - 1 : n;
-        [self setScene:SCENE_WIDTHS[n]];
-    } else if (at == _hud) {
+    if (at == _hud) {
         int cur = fps_overlay_hud_mode(), n = (int)(sizeof HUD_MODES / sizeof *HUD_MODES), i = 0;
         while (i < n && HUD_MODES[i] != cur) i++;
         i = (i % n) + d; i = i < 0 ? 0 : i >= n ? n - 1 : i;
         [self setHud:HUD_MODES[i]];
+#ifndef GAME_OOT
+    } else if (at == _scene) {
+        unsigned i = 0; while (i < SCENE_COUNT && SCENE_WIDTHS[i] != _pic.scene_w) i++;
+        int n = (int)(i % SCENE_COUNT) + d; n = n < 0 ? 0 : n >= (int)SCENE_COUNT ? (int)SCENE_COUNT - 1 : n;
+        [self setScene:SCENE_WIDTHS[n]];
     } else if (at == _metalfx) {
         int n = (int)_mfx + d; n = n < PP_MFX_OFF ? PP_MFX_OFF : n > PP_MFX_SCREEN ? PP_MFX_SCREEN : n;
 #if SHELL_PORT
@@ -283,6 +308,7 @@ static NSString *metalfx_title(pp_metalfx m) {
     } else if ([at isKindOfClass:UISwitch.class]) {
         UISwitch *s = (UISwitch *)at; s.on = d > 0;
         if (s == _taa) [self taaChanged];
+#endif
     } else if ([at isKindOfClass:UISegmentedControl.class]) {
         UISegmentedControl *s = (UISegmentedControl *)at;
         s.selectedSegmentIndex = MAX(0, MIN((NSInteger)s.numberOfSegments - 1, s.selectedSegmentIndex + d));
