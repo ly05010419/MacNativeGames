@@ -76,7 +76,9 @@ VERSIONS['botw190'] = BOTW190
 TITLES = {'0100F2C0115B6000': 'totk', '01007EF00011E000': 'botw'}
 # Per game: app name, bundle identifier, executable name (= the player's data folder under
 # ~/Library/Application Support/MacNativeGames, games/totk/runtime/game_version.h GAME_FOLDER)
-APPS = {'totk': ('Tears of the Kingdom', 'org.macnativegames.totk', 'TOTK'), 'botw': ('Breath of the Wild', 'org.macnativegames.botw', 'BotW')}
+APPS = {'totk': ('Tears of the Kingdom', 'org.macnativegames.totk', 'TOTK'),
+        'botw': ('Breath of the Wild', 'org.macnativegames.botw', 'BotW'),
+        'oot': ('Ocarina of Time', 'org.macnativegames.oot', 'OcarinaOfTime')}
 # Switch 2 games (docs/ns2-port.md), built from a dump folder (base/, updates/<version>/ with exefs/ and romfs/, as Switch 2
 # dumpers write it; no keys): the title ID in its main.npdm picks the game. Per game: the work folder name of its version
 # (runtime/game_version.h TOTK_GAME_DIR), its repository folder (expected values, shared shader list) and the defines
@@ -117,6 +119,10 @@ APPS['dkb'] = ('Donkey Kong Bananza', 'org.macnativegames.bananza', 'Bananza')
 APPS['tk2'] = ('Tears of the Kingdom NS2', 'org.macnativegames.totk2', 'TOTK2')   # its own app and data: never the Switch 1 app's
 APPS['bw2'] = ('Breath of the Wild NS2', 'org.macnativegames.botw2', 'BotW2')   # as above
 APPS['splr'] = ('Splatoon Raiders', 'org.macnativegames.splatoonraiders', 'SplatoonRaiders')
+PLAYER_CHEAT_BUILDS = frozenset({
+    ('totk', 'v0'), ('totk', 'v121'), ('totk', 'v143'),
+    ('botw', 'botw160'), ('botw', 'botw190'), ('tk2', 'tk2'), ('oot', 'oot'),
+})
 
 
 def ns2_game(version):
@@ -3017,13 +3023,121 @@ def record_launcher_version(info):
 def write_main_build_id(nso, target):
     if not nso.is_file():
         return
-    with nso.open('rb') as f:
-        f.seek(0x40)
-        build_id = f.read(20)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(main_build_id(nso) + '\n')
+
+
+def main_build_id(nso):
+    try:
+        with nso.open('rb') as f:
+            f.seek(0x40)
+            build_id = f.read(20)
+    except OSError as error:
+        raise BuildError(f'{nso}: cannot read main build ID: {error}') from None
     if len(build_id) != 20:
         raise BuildError(f'{nso}: too short to hold a build ID')
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(build_id.hex().upper() + '\n')
+    return build_id.hex().upper()
+
+
+def select_player_cheats(path, build_id):
+    """Select the Atmosphère file for this build; never use another version's file."""
+    build_id = build_id[:16].upper()
+    if not re.fullmatch(r'[0-9A-F]{16}', build_id):
+        raise BuildError(f'invalid main build ID: {build_id}')
+    if path.is_dir():
+        try:
+            found = [p for p in path.iterdir() if p.is_file() and p.name.upper() == f'{build_id}.TXT']
+        except OSError as error:
+            raise BuildError(f'--cheats: cannot read folder {path}: {error}') from None
+        if not found:
+            raise BuildError(f'--cheats: no {build_id}.txt (the build ID of the selected game version) in {path}')
+        if len(found) > 1:
+            raise BuildError(f'--cheats: more than one file for build ID {build_id} in {path}')
+        path = found[0]
+    elif not path.is_file():
+        raise BuildError(f'--cheats: not a file or folder: {path}')
+    elif path.suffix.lower() != '.txt' or path.stem.upper() != build_id:
+        raise BuildError(f'--cheats: {path.name} is not for this game version; its file must be named {build_id}.txt')
+    try:
+        if path.stat().st_size > 1 << 20:
+            raise BuildError(f'--cheats: {path} is larger than 1 MiB')
+        text = path.read_text(encoding='utf-8')
+    except BuildError:
+        raise
+    except (OSError, UnicodeDecodeError) as error:
+        raise BuildError(f'--cheats: cannot read {path}: {error}') from None
+    count = sum(line.strip().startswith('[') and line.strip().endswith(']') for line in text.splitlines())
+    if not count:
+        raise BuildError(f'--cheats: {path} has no [cheat name] sections')
+    return path, count
+
+
+def validate_player_cheats_target(path, game, version, platform):
+    if path is None:
+        return
+    if platform != 'macos':
+        raise BuildError('--cheats is only supported for Mac builds')
+    if (game, version) not in PLAYER_CHEAT_BUILDS:
+        raise BuildError('--cheats is supported for Ocarina of Time, Tears of the Kingdom, Breath of the Wild, and the '
+                         'Tears of the Kingdom Nintendo Switch 2 Edition Mac builds; this game has no compatible cheat runtime')
+
+
+def install_player_cheats(path, main, game, home=None):
+    if path is None:
+        return None
+    build_id = main_build_id(main)[:16]
+    source, count = select_player_cheats(path, build_id)
+    try:
+        data = source.read_bytes()
+    except OSError as error:
+        raise BuildError(f'--cheats: cannot read {source}: {error}') from None
+    folder = Path(home or Path.home()) / 'Library/Application Support/MacNativeGames' / APPS[game][2] / 'cheats'
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise BuildError(f'--cheats: cannot create game data folder {folder}: {error}') from None
+    target = folder / f'{build_id}.txt'
+    try:
+        if target.is_file() and not target.is_symlink() and target.read_bytes() == data:
+            say(f'player cheats: already installed {count} entries for {build_id}')
+            return target
+    except OSError as error:
+        raise BuildError(f'--cheats: cannot read the existing file {target}: {error}') from None
+    if target.exists() and not target.is_file() and not target.is_symlink():
+        raise BuildError(f'--cheats: cannot replace non-file {target}')
+    import tempfile
+    temporary = None
+    backup = None
+    try:
+        fd, temporary_name = tempfile.mkstemp(prefix=f'.{build_id}.', suffix='.tmp', dir=folder)
+        temporary = Path(temporary_name)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if target.exists() or target.is_symlink():
+            stamp = time.time_ns()
+            backup = target.with_name(f'{target.name}.before-build-{stamp}')
+            while backup.exists() or backup.is_symlink():
+                stamp += 1
+                backup = target.with_name(f'{target.name}.before-build-{stamp}')
+            os.replace(target, backup)
+        try:
+            os.replace(temporary, target)
+        except OSError:
+            if backup is not None:
+                os.replace(backup, target)
+                backup = None
+            raise
+    except OSError as error:
+        raise BuildError(f'--cheats: could not install {source} at {target}: {error}') from None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    if backup is not None:
+        say(f'player cheats: previous file preserved as {backup.name}')
+    say(f'player cheats: installed {count} entries for {build_id} at {target}')
+    return target
 
 
 def carried_rewritten_words(version):
@@ -3680,6 +3794,7 @@ def ns2_shared_fonts(fonts, shared_fonts=None, make=None):
 
 def main_ns2(args, dump):
     """A Mac app of a Switch 2 game from its dump folder (no keys: the dump holds the decrypted ExeFS and RomFS)."""
+    cheats = getattr(args, 'cheats', None)
     if args.platform == 'visionos':
         raise BuildError('Switch 2 games currently support macOS and iOS')
     device_app = args.platform == 'ios'
@@ -3699,6 +3814,7 @@ def main_ns2(args, dump):
     if not g:
         raise BuildError(f'{dump}: not a supported Switch 2 dump (title {title or "unknown"}); supported: '
                          + ', '.join(f'{APPS[x["version"]][0]} ({t}, update {x["update"]})' for t, x in NS2.items()))
+    validate_player_cheats_target(cheats, g['version'], g['version'], args.platform)
     if dump.is_dir() and not ns2_holds_update(dump, g['update']):
         held = ', '.join(p.name for p in sorted((dump / 'updates').glob('*'))) or 'no updates/'
         raise BuildError(f'{dump}: needs updates/{g["update"]} ({VERSIONS[g["version"]]["display_version"]}); this dump has {held}')
@@ -3738,6 +3854,8 @@ def main_ns2(args, dump):
     step_aoc_ns2(tree, dump, g, logs)   # before the code: Breath of the Wild NS2's online library is in a pack (prepare_nro.py)
     step_code_ns2(tree, dump, g, env, logs, app=out if out.suffix == '.app' else None,
                   mod=mod if mod and (mod / 'exefs').is_dir() else None)
+    if cheats:
+        select_player_cheats(cheats, main_build_id(tree / f'extracted/{v}/exefs/main'))
     sizes = NS2_OUTPUT_OVERLAYS.get(v, ())
     if v == 'tk2':   # native 5K as on 1.4.3 (tk2_canvas.h): with --native-5k, or by default on 32 GB-plus Macs
         remove_large_output_overlays(tree, v)   # an earlier build's 5K overlay would still be read without the option
@@ -3809,6 +3927,7 @@ def main_ns2(args, dump):
         install_mod_romfs(mod, tree, v, out, py, logs)   # --install-mod-romfs: <data>/mods/<version> + its manifest
     elif mod:
         say_mod_copy_steps(mod, tree, v, out)            # the folder is the player's: only say how to fill it
+    install_player_cheats(cheats, tree / f'extracted/{v}/exefs/main', v)
     say(f'done in {(time.time() - t0) / 60:.0f} min: {out}')
     say(f'Open it from Finder. Saves, the shader cache and the log go to ~/Library/Application Support/MacNativeGames/{executable} '
         f'and ~/Library/Logs/MacNativeGames/. Experimental: docs/ns2-port.md says what works.')
@@ -4161,6 +4280,9 @@ def parse_args(argv):
                     help='a mod folder prepared before the build: its exefs/ IPS / IPS32 / pchtxt patches for the main '
                          'module are merged into the code before it is rewritten (its romfs/ goes in with '
                          '--install-mod-romfs; docs/mods.md)')
+    ap.add_argument('--cheats', type=Path, metavar='FILE_OR_FOLDER',
+                    help='Mac, supported Zelda builds: install the player-provided <main build ID>.txt into this game\'s '
+                         'Application Support cheat folder; a folder selects the matching file')
     ap.add_argument('--subsdk-runtime', action='store_true', help='run trusted native plugins on macOS TotK 1.4.3')
     ap.add_argument('--install-mod-romfs', action='store_true',
                     help='with --mod: at the end of the build, replace <data>/mods/<version> with the mod\'s romfs/ '
@@ -4210,19 +4332,25 @@ def _build_standalone_ns2(args, source, version, executable, depth_mode):
     record_ns2_device_build(tree, out, dict(version=version, expected=expected, folder=folder,
                            executable=executable, depth_mode=depth_mode,
                            shader_chain=shader_chain), args)
+    cheats = getattr(args, 'cheats', None)
+    if cheats:
+        install_player_cheats(cheats, tree / f'extracted/{version}/exefs/main', version)
 
 
 def build_oot(args, source):
+    validate_player_cheats_target(args.cheats, 'oot', 'oot', args.platform)
     # OOT carries its own runtime, GPU backend, rewriter and build inputs.
     return _build_standalone_ns2(args, source, 'oot', 'OcarinaOfTime', 'runtime-device-state')
 
 
 def build_fefw(args, source):
+    validate_player_cheats_target(args.cheats, 'fefw', 'fefw', args.platform)
     # Fire Emblem: Fortune's Weave carries its own runtime, GPU backend, rewriter and build inputs.
     return _build_standalone_ns2(args, source, 'fefw', 'FortunesWeave', 'zero')
 
 
 def build_cp77(args, source):
+    validate_player_cheats_target(args.cheats, 'cp77', 'cp77', args.platform)
     # Cyberpunk 2077 carries its own runtime, GPU backend, rewriter and build inputs. Depth mode is zero (near = 0).
     return _build_standalone_ns2(args, source, 'cp77', 'Cyberpunk2077', 'zero')
 
@@ -4249,6 +4377,12 @@ def check_nup(source):
 
 def main(argv):
     args = parse_args(argv)
+    if args.cheats:
+        args.cheats = args.cheats.expanduser().resolve()
+        if not args.cheats.is_file() and not args.cheats.is_dir():
+            raise BuildError(f'--cheats needs an existing .txt file or folder: {args.cheats}')
+        if args.platform != 'macos':
+            raise BuildError('--cheats is only supported for Mac builds')
     ns2_source = args.game.suffix.lower() == '.nup' or args.game.expanduser().is_dir()
     if args.subsdk_runtime and (args.platform != 'macos' or ns2_source or not args.mod or not args.update or not (args.mod.expanduser()/'exefs').is_dir()):
         raise BuildError('--subsdk-runtime requires macOS TotK 1.4.3 with --mod containing exefs/ and a Switch 1 update')
@@ -4364,6 +4498,7 @@ def main(argv):
             version = identify_botw_update(tree, update, keys, logs)
         else:   # a combined card image: base, its 1.6.0 or 1.9.0 update and add-on content (PR #682)
             version = identify_botw_card(tree, game, keys, logs)
+        validate_player_cheats_target(args.cheats, 'botw', version, args.platform)
         if dlcs and not update:
             raise BuildError('a Breath of the Wild card image holds its own add-on content, so leave out --dlc (or pass the base NSP '
                              'as the game file with --update <update.nsp>)')
@@ -4388,6 +4523,8 @@ def main(argv):
                 ' (this Mac has ' + ('16 GB or more' if native_4k else 'less than 16 GB') + ' of memory; --native-4k / --no-native-4k decide)'))
             say('native 5K: ' + ('on (5120x2880 canvas and scene)' if native_5k else 'off'))
         step_code_botw(tree, botw, update or game, keys, env, logs, version=version, mod=code_mod)
+        if args.cheats:
+            select_player_cheats(args.cheats, main_build_id(tree / f'extracted/{version}/exefs/main'))
         step_data_botw(tree, botw, game, keys, logs, version=version, update=update, dlc=dlcs, firmware=firmware, shared_fonts=shared_fonts,
                        app=out if out.suffix == '.app' else None)
         step_shaders_botw(tree, botw, logs, version=version)
@@ -4411,6 +4548,7 @@ def main(argv):
                             native_4k=native_4k, native_5k=native_5k if args.native_5k is not None else (False if args.native_4k is False else None))
         check_installed(out, logs, replaced, '4/4 app: ')
         step_warm_metal(tree, out, logs)
+        install_player_cheats(args.cheats, tree / f'extracted/{version}/exefs/main', 'botw')
         if mod and (mod / 'romfs').is_dir():
             say(f'4/4 app: {mod.name}/romfs was not installed (a build leaves the player\'s mod folder alone): copy it into '
                 f'~/Library/Application Support/MacNativeGames/BotW/mods/{version} and write its manifest.tsv (docs/mods.md)')
@@ -4449,6 +4587,7 @@ def main(argv):
             f'<folder>.backup-<date>-<time>, not deleted. Without the flag the build leaves the folder alone.')
     if update:
         version, update = identify_update(tree, update, keys, logs)
+    validate_player_cheats_target(args.cheats, 'totk', version, args.platform)
     if args.subsdk_runtime and version != 'v143':
         raise BuildError('--subsdk-runtime requires the 1.4.3 update')
     if args.native_4k and (args.platform != 'macos' or version not in ('v143', 'v121')):
@@ -4476,6 +4615,8 @@ def main(argv):
     if update:
         step_code(tree, update, keys, env, logs, version=version,
                   mod=code_mod, subsdk_runtime=args.subsdk_runtime)   # a mod is for the updated main, not for 1.0.0
+    if args.cheats:
+        select_player_cheats(args.cheats, main_build_id(tree / f'extracted/{version}/exefs/main'))
     step_data(tree, game, keys, logs, firmware=firmware, shared_fonts=shared_fonts, mod=None if update else mod,
               update=bool(update), app=out if out.suffix == '.app' else None)
     if update:
@@ -4505,6 +4646,7 @@ def main(argv):
         # the next Finder launch; the desktop alias keeps pointing to this bundle.
         check_installed(out, logs, replaced, '4/4 app: ')
         step_warm_metal(tree, out, logs)
+        install_player_cheats(args.cheats, tree / f'extracted/{version}/exefs/main', 'totk')
         if mod and args.install_mod_romfs:
             install_mod_romfs(mod, tree, version, out, py, logs)   # --install-mod-romfs: <data>/mods/<version> + its manifest
         elif mod:

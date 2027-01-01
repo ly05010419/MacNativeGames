@@ -15,6 +15,7 @@
 #define SETTINGS_HAS_SHOTS 1
 #define SETTINGS_HAS_VR 1
 #if !TARGET_OS_IPHONE
+#define SETTINGS_HAS_CHEATS 1   /* the 金手指 page: per-build Atmosphère .txt files */
 #define SETTINGS_HAS_OCARINA 1   /* the 陶笛 page: microphone songs and DualSense touchpad */
 #include "oot_touchpad.h"
 #define SETTINGS_HAS_MODELS 1    /* the 模型选择 page: be a character of OoT Character Select, swapped at once (2026-12-04) */

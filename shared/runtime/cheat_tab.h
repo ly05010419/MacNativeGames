@@ -60,9 +60,13 @@ static NSButton *cheat_tab_button(NSString *title, id target, SEL action) {
  /* the buttons on the right of the first line, the state on its left */
  NSButton *folder=cheat_tab_button(settings_text("打开文件夹","Open folder"),self,@selector(openFolder:));
  NSButton *reload=cheat_tab_button(settings_text("重新读取","Read again"),self,@selector(readAgain:));
- NSButton *download=cheat_tab_button(settings_text("下载金手指","Download cheats"),self,@selector(fetch:));
+ NSButton *download=nil;
+#if defined(SETTINGS_CHEATS_SOURCE)
+ download=cheat_tab_button(settings_text("下载金手指","Download cheats"),self,@selector(fetch:));
+#endif
  CGFloat x=W-14;
- for(NSButton *b in @[folder,reload,download]){x-=b.frame.size.width;b.frame=NSMakeRect(x,top-b.frame.size.height,b.frame.size.width,b.frame.size.height);x-=6;[self addSubview:b];}
+ NSMutableArray<NSButton *> *buttons=[NSMutableArray arrayWithObjects:folder,reload,nil];if(download)[buttons addObject:download];
+ for(NSButton *b in buttons){x-=b.frame.size.width;b.frame=NSMakeRect(x,top-b.frame.size.height,b.frame.size.width,b.frame.size.height);x-=6;[self addSubview:b];}
  self.folder=folder;self.reload=reload;self.download=download;
  NSTextField *state=cheat_tab_label(@"",13,0.95);state.font=[NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
  state.frame=NSMakeRect(18,top-20,x-18-8,18);[self addSubview:state];self.state=state;
@@ -154,6 +158,7 @@ static NSButton *cheat_tab_button(NSString *title, id target, SEL action) {
 }
 /* The build's file from SETTINGS_CHEATS_SOURCE; a file the player had is kept as <build id>.txt.before-download. */
 -(void)fetch:(id)sender{(void)sender;
+#if defined(SETTINGS_CHEATS_SOURCE)
  char path[1100],dir[1100];
  if(self.fetching||!runtime_cheats_path(path,sizeof path,".txt")||!runtime_cheats_dir(dir,sizeof dir))return;
  NSURL *url=[NSURL URLWithString:[NSString stringWithFormat:@SETTINGS_CHEATS_SOURCE,runtime_cheats_build_id()]];
@@ -178,10 +183,12 @@ static NSButton *cheat_tab_button(NSString *title, id target, SEL action) {
    [page say:r>0?[NSString stringWithFormat:settings_text("已下载：%d 条","Downloaded: %d"),runtime_cheats_count()]:settings_text("下载到的不是金手指文件","What came was not a cheat file")];
   });
  }] resume];
+#endif
 }
 -(NSArray<NSView *> *)targets{
  NSMutableArray<NSView *> *t=[NSMutableArray array];
- for(NSButton *b in @[self.download,self.reload,self.folder])if(b.enabled)[t addObject:b];
+ if(self.download.enabled)[t addObject:self.download];
+ for(NSButton *b in @[self.reload,self.folder])if(b.enabled)[t addObject:b];
  for(NSSwitch *s in self.switches)if(s.enabled)[t addObject:s];
  return t;
 }

@@ -18,7 +18,6 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mod_exefs import Nso  # noqa: E402
 
 MAGIC = b'MNGWORD1'
 
@@ -55,9 +54,12 @@ def decode(data):
     return data[8:72].decode('ascii'), list(struct.unpack_from(f'<{count}I', data, 76))
 
 
-def write(retail_main, patched_path, out):
+def write(retail_main, patched_path, out, nso_class=None):
     """Writes the record for the app's main; returns how many words it lists."""
-    retail = Nso(Path(retail_main).read_bytes(), str(retail_main))
+    if nso_class is None:
+        from mod_exefs import Nso
+        nso_class = Nso
+    retail = nso_class(Path(retail_main).read_bytes(), str(retail_main))
     patched = Path(patched_path).read_bytes()
     end = retail.segments[2].address & ~3   # the data segment: cheats write there freely
     words = changed_words(bytes(retail.image()), patched, end)

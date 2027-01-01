@@ -20,11 +20,13 @@ GAME_INFO := -Wl,-sectcreate,__TEXT,__info_plist,runtime/game_info.plist
 # games' (linked or copied with the folder), which this one does not need.
 NOT_IN_IT := aoc_romfs.c game_patches.c game_patches_botw.c game_patches_v143.c settings_service.c
 RUNTIME_SRC := $(filter-out runtime/frontend_ios.m $(addprefix runtime/,$(NOT_IN_IT)),$(wildcard runtime/*.c runtime/*.m runtime/*.S))
+OOT_CHEAT_SRC := ../totk/runtime/cheat_vm.c
+OOT_CHEAT_HEADERS := ../totk/runtime/cheat_vm.h ../totk/runtime/cheats.c ../totk/runtime/cheat_names_zh.h ../totk/runtime/cheats_mng.h
 
 GFX_SRC := $(wildcard third_party/d2r_gfx/gfx/nvn/*.c third_party/d2r_gfx/gfx/nvn/*.m third_party/d2r_gfx/gfx/nvn/*.S third_party/d2r_gfx/gfx/tex/*.c third_party/d2r_gfx/gfx/tex/*.m zeldaVR/gfx/*.c zeldaVR/gfx/*.m)
 GFX_OBJECTS := $(addprefix $(OUT)/obj/,$(addsuffix .o,$(GFX_SRC)))
 GFX_HEADERS := $(wildcard runtime/oot_prompt_hud.h runtime/oot_prompt_page.h runtime/input_prompts.h runtime/prompt_bindings.h runtime/keyboard_map.h runtime/controller_map.h third_party/d2r_gfx/gfx/nvn/*.h third_party/d2r_gfx/gfx/nvn/*.inc third_party/d2r_gfx/gfx/nvn/include/*.h third_party/d2r_gfx/host/*.h third_party/smaa/*.h zeldaVR/gfx/*.h zeldaVR/runtime/*.h)
-GFX_FLAGS := -std=gnu11 -Wno-error -Wno-unused-function -Wno-unused-parameter -fobjc-arc -Ithird_party/d2r_gfx/gfx/nvn/include -Iruntime $(GAME_DEFINE) -DGAME_NS2=1
+GFX_FLAGS := -std=gnu11 -Wno-error -Wno-unused-function -Wno-unused-parameter -fobjc-arc -Ithird_party/d2r_gfx/gfx/nvn/include -Iruntime -I../../shared/runtime $(GAME_DEFINE) -DGAME_NS2=1
 .DEFAULT_GOAL := runtime
 .PHONY: runtime
 $(OUT)/obj/%.o: % $(GFX_HEADERS) Makefile
@@ -34,8 +36,8 @@ $(OUT)/obj/%.o: % $(GFX_HEADERS) Makefile
 # SDK's version (Launcher 1.1.5, made on macOS 27, carried runtimes of minos 27.2 that macOS 26 refused, #2395). Set only on
 # these targets (make passes it to what they are made of): the translator and spirv-cross targets keep their own flags.
 $(OUT)/oot-native: export MACOSX_DEPLOYMENT_TARGET := 26.0
-$(OUT)/oot-native: $(wildcard runtime/*.[ch] runtime/*.m runtime/*.S) $(GFX_OBJECTS) Makefile runtime/game_info.plist app/launcher.m
-	xcrun clang -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include $(GAME_DEFINE) -DGAME_NS2=1 -DMNG_SWITCH2_PRO=1 -I$(OUT) -I$(DAV1D_PREFIX)/include -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include $(RUNTIME_SRC) app/launcher.m $(GFX_OBJECTS) $(DAV1D_PREFIX)/lib/libdav1d.a $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework VideoToolbox -framework CoreMedia -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation -framework AudioToolbox -framework CoreAudio -framework AVFAudio -framework CoreBluetooth -framework IOBluetooth -framework GameController -framework CoreHaptics -framework IOKit -framework IOSurface -o "$(OUT)/oot-native"
+$(OUT)/oot-native: $(wildcard runtime/*.[ch] runtime/*.m runtime/*.S) $(OOT_CHEAT_SRC) $(OOT_CHEAT_HEADERS) $(GFX_OBJECTS) Makefile runtime/game_info.plist app/launcher.m
+	xcrun clang -std=c11 $(NATIVE_OPT) $(GAME_INFO) -g -Wall -Wextra -Werror -Wno-deprecated-declarations -Ithird_party/d2r_gfx/gfx/nvn/include -I../../shared/runtime $(GAME_DEFINE) -DGAME_NS2=1 -DMNG_SWITCH2_PRO=1 -I$(OUT) -I$(DAV1D_PREFIX)/include -I$(OPUS_PREFIX)/include/opus -I$(VPX_PREFIX)/include $(RUNTIME_SRC) $(OOT_CHEAT_SRC) app/launcher.m $(GFX_OBJECTS) $(DAV1D_PREFIX)/lib/libdav1d.a $(OPUS_PREFIX)/lib/libopus.a $(VPX_PREFIX)/lib/libvpx.a -framework VideoToolbox -framework CoreMedia -framework Metal -framework MetalFX -framework Foundation -framework QuartzCore -framework ImageIO -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers -fobjc-arc -framework Cocoa -framework CoreVideo -framework CoreFoundation -framework AudioToolbox -framework CoreAudio -framework AVFAudio -framework CoreBluetooth -framework IOBluetooth -framework GameController -framework CoreHaptics -framework IOKit -framework IOSurface -o "$(OUT)/oot-native"
 runtime: $(OUT)/oot-native $(OUT)/pool-sources-list
 # build/pool_sources.tsv's maker (tools/pool_sources_list.m, 2026-11-18): the runtime's own pool proof and reflection
 # reader, built with every runtime so a list is always made by the code that reads it (build.py pool_list)
