@@ -8049,6 +8049,11 @@ int g_vr_camtake = 1;   // "flag vr_camtake 0" (diagnostic): VR takes no camera 
 static int g_camlog_taken;   // TOTK_MFX_CAMLOG with MetalFX off: this frame's G-buffer pass was found (reset at the present)
 static int camlog_on(void) { static int on = -1; if (on < 0) on = getenv("TOTK_MFX_CAMLOG") != NULL; return on; }
 int g_vr_framelog = -1; static char g_fl_passes[256]; static int g_fl_npass, g_fl_cam_pass = -1, g_fl_body, g_fl_body_any, g_fl_allpass, g_fl_t1; static float g_fl_cam_fov = -1;
+#if (defined(GAME_TOTK2) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
+#define MOVING_MOTION 1   // the second camera and the moving objects for MetalFX's motion (totk_moving.h)
+#include "totk_moving.h"
+static void mcam_pass(MTL4RenderPassDescriptor *pd); static void mcam_finish(void); static void mcam_note_main(uint64_t addr, const float *cam);   // totk_moving_cam.inc
+#endif
 static void mfx_pass_setup(MTL4RenderPassDescriptor *pd) {
 #if !defined(GAME_SPLR) || TARGET_OS_IPHONE
     canvas_learn(pd);
@@ -8173,6 +8178,9 @@ static void uw_ui_squeeze(const char *vs, const p_draw *dw, const p_draw_idx *di
    picture (hdr_capture shows it), so that is copied and MetalFX makes an HDR frame; a frame whose canvas has none (the
    compose did not run) is not interpolated, rather than one made from the SDR canvas next to HDR frames. */
 static void mfx_snapshot_scene(void) {
+#ifdef MOVING_MOTION
+    mcam_finish();   // if no pass after the G-buffer ones did it yet
+#endif
     if (g_enc) rp_end();
     id<MTLTexture> c = tex_mtl(R.rt.color[0]);
 #if defined(GAME_SPLR) && !TARGET_OS_IPHONE
@@ -8462,6 +8470,9 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only) {
         for (int i = 0; i < R.rt.n && i < 8; i++) nc += pd.colorAttachments[i].texture != nil;
         if (c0 && dt && nc >= 3) { size_t k = strlen(g_fl_passes); if (k < sizeof g_fl_passes - 24) snprintf(g_fl_passes + k, sizeof g_fl_passes - k, " %d:%lux%lu/%d", g_fl_npass, (unsigned long)c0.width, (unsigned long)c0.height, nc); g_fl_npass++; }
     }
+#ifdef MOVING_MOTION
+    mcam_pass(pd);
+#endif
 #if defined(GAME_SPLR) || defined(GAME_OOT)
     if (taa_pass(pd) == 2) {
         g_mfx.want_cam = 1;
@@ -8686,6 +8697,9 @@ static uint64_t g_pmemo_hit, g_pmemo_none, g_pmemo_uread, g_pmemo_udiff, g_pmemo
     NSDictionary *raw_write_capsule; int raw_write_capsule_checked,raw_write_auto_attempts,raw_write_auto_pending;
     NSMutableArray *raw_write_auto_domains; NSMutableSet *raw_write_attempted;
     uint8_t mesh_kind, mesh_notask, raw_range_cache_abi, mesh_device; uint16_t mesh_threads, mesh_payload;   // mesh_device: its stage memory is in the device scratch (MeshStage.cs)
+#if defined(MOVING_MOTION) && defined(GAME_TOTK2)
+    uint8_t mov_origin;   // MOV_ORIGIN_UNKNOWN (0), MOV_ORIGIN_NONE (1), MOV_ORIGIN_REG4_112 (2) from load-time MSL scan
+#endif
     uint16_t texture_slots[NVN_REFL_MAXB]; uint8_t texture_count, texture_plan_ready, texture_prep_unsafe;
     uint8_t guard_idx[NVN_REFL_MAXB], guard_count, guard_plan_ready;   // TOTK: the bindings upd_guard_stage looks at (storage / typed buffers), from the reflection once
     // 上次编好的参数缓冲
@@ -9379,6 +9393,22 @@ static void refl_read_extents(NvShader *o, NSArray *bs, NSString *src) {
     msl_read_extents(src.UTF8String, o->rf.nb, names, types, rd);
     for (int i = 0; i < o->rf.nb; i++) o->rf.b[i].rd = rd[i];
 }
+#if defined(MOVING_MOTION) && defined(GAME_TOTK2)
+static void mov_scan_origin(NvShader *o, NSArray *bs, NSString *src) {
+    if (o->stage != 0 || ![bs isKindOfClass:[NSArray class]] || (int)bs.count != o->rf.nb) return;
+    const char *reg4_name = NULL;
+    for (int i = 0; i < o->rf.nb; i++) {
+        const nvn_rbind *b = &o->rf.b[i];
+        if (b->kind != NVN_RB_CBUF || b->reg != 4) continue;
+        NSDictionary *d = bs[(NSUInteger)i];
+        NSString *nm = [d isKindOfClass:[NSDictionary class]] ? d[@"msl_name"] : nil;
+        if (![nm isKindOfClass:[NSString class]] || !nm.length) { o->mov_origin = MOV_ORIGIN_UNKNOWN; return; }
+        reg4_name = nm.UTF8String;
+        break;
+    }
+    o->mov_origin = mov_classify_origin_msl(src.UTF8String, reg4_name);
+}
+#endif
 static int drv_scan(NvShader *o, NSString *src) {   // src: the full MSL (iOS does not keep it in o->src)
     const char *s = src.UTF8String; if (!s) return 0;
     int nunfill = 0;
@@ -9551,6 +9581,9 @@ static NvShader *shader_load_mode(NSString *pc, int stage, int archive_compute) 
         refl_mark_stores(o, j[@"bindings"], full); t[2] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         refl_mark_fetches(o, j[@"bindings"], full); t[3] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         refl_read_extents(o, j[@"bindings"], full); t[4] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#if defined(MOVING_MOTION) && defined(GAME_TOTK2)
+        if (stage == 0) mov_scan_origin(o, j[@"bindings"], full);
+#endif
         {   // the proof made at packaging when this is the MSL and reflection it was made from (g_pool_list), else proven here
             NSArray<NSString *> *row = g_pool_list[pc]; NSDictionary *proved = nil;
             if (row && [row[0] isEqualToString:pool_list_digest(full, jd)]) proved = nvn_pool_sources_decode(&o->rf, row[1]);
@@ -19489,6 +19522,9 @@ static void mfx_take_camera(void) {
         pend_materialize(u->addr, (uint8_t *)cam, sizeof cam, 0);   // the bytes this draw sees: memory plus pending inline updates
         mfx_note_camera(cam, 84);
         if (taa_active()) taa_note_camera(cam, 84);
+#ifdef MOVING_MOTION
+        mcam_note_main(u->addr, cam);
+#endif
         vr_note_camera(cam);   // VR head look: which head pose this frame was rendered with
         if (g_vr_ds_depth) { vr_ds_note_scene(g_vr_ds_depth, cam[56], cam[72], cam[73]); g_vr_ds_depth = nil; }   // TotK 1.4.3 depth stereo: copied at this frame's present
         g_fl_cam_fov = cam[70] * 180 / (float)M_PI;   // diagnostic (TOTK_VR_FRAMELOG): the vertical view, degrees
@@ -21628,6 +21664,10 @@ static void oot_bar_before_draw(NvProg *pr) {
 static void oot_bar_note_draw(NvProg *pr) {
     if (g_oot_bar_mode) g_oot_bar_writes |= oot_bar_shader_writes(pr);
 }
+#ifdef MOVING_MOTION
+#include "totk_moving_cam.inc"
+#include "totk_moving_obj.inc"
+#endif
 static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
     if (!g_mtk.on) mtk_pass_plain_draw();   // OOT_MESH_PASS_SPLIT=2: an ordinary draw after mesh draws starts a pass
     NSUInteger native_output_width=0,native_output_height=0;
@@ -22204,6 +22244,9 @@ frz_plain:;
     if (taa_jittered() && nv > 6 && vo == 0 && vs == 1 && ux == 1 && uy == 1 && !vis_proxy && !fb_fn && !att_n && !(!att_store_on() && draw_att_reads(pr, att_rs)))
 #endif
         taa_jitter(&jx, &jy);
+#ifdef MOVING_MOTION
+    mcam_draw(pr, dw, di, nv);
+#endif
 #if !defined(GAME_BOTW) && (!defined(GAME_NS2) || defined(GAME_TOTK2) || defined(GAME_OOT))   /* TOTK: the colour snapshot (csnap) */
     if (g_csnap_tid) jx = jy = 0;   // this draw reads the colour snapshot: it samples its target, so it is not jittered (as before the snapshot)
 #endif
@@ -25210,7 +25253,11 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
     else if(hdr_on() && src && src.pixelFormat==MTLPixelFormatRGBA16Float && interp<3){hdrFrame=YES;t_hdr_present_white=g_mfx_hdr_white[interp];t_hdr_present_peak=g_mfx_hdr_peak[interp];}   /* MetalFX's HDR frame (mfx_snapshot_scene), shown as the game's */
     int ring_crop[4];   // a slot that is the picture alone is read from its origin; any other source keeps the game's crop
     if (ring >= 0 && src == g_pring[ring]) crop = nvn_ring_present_crop(g_pring_pic[ring], src.width, src.height, crop, ring_crop);
-    if (!src) { RED_ONCE(8, "出图贴图建不出 MTLTexture"); return 0; }
+    if (!src) { RED_ONCE(8, "出图贴图建不出 MTLTexture");
+#ifdef MOVING_MOTION
+        if (interp >= 0) mfx_slot_present_unpin(interp);
+#endif
+        return 0; }
     if (interp < 0) anom_present(src, frame, crop);   // TOTK_ANOMALY: the picture is the crop
     /* One-frame temporal fallback (TOTK_FLASH_GUARD=1, off by default): a same-queue readback of the picture's centre
        before the drawable is encoded; on an abrupt colour jump the previous good picture is shown again, at most twice
@@ -25370,7 +25417,11 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
       for (int i = 0; i < nshot && interp < 0; i++) if (!by_frame && !done[i] && cur == shots[i]) { done[i] = 1; char path[1024]; snprintf(path, sizeof path, shot_path, (int)shots[i]); mtl_finish_gpu(); shot(src, path, 1, crop); } }
 
     CAMetalLayer *layer = (__bridge CAMetalLayer *)front_metal_layer();
-    if (!layer) return 0;
+    if (!layer) {
+#ifdef MOVING_MOTION
+        if (interp >= 0) mfx_slot_present_unpin(interp);
+#endif
+        return 0; }
 #if TARGET_OS_OSX
     if(totk_hdr_available() && front_hdr_present_mode){
         /* The layer follows the HDR setting, not each frame: a frame with no HDR picture (the game paused behind the ability
@@ -25406,11 +25457,18 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
     static int present_skip = -1; if (present_skip < 0) { present_skip = getenv("TOTK_PRESENT_SKIP") != NULL; if (present_skip) MLOG("【实验】TOTK_PRESENT_SKIP=1：不出图，只测渲染流水线"); }
     if (nogpu() || present_skip) { if (grab) { if (present_skip && !nogpu()) grab_present(grab, src, crop, layer.drawableSize); else grab(NULL); }
         if (grab_game) grab_game(NULL);
+#ifdef MOVING_MOTION
+        if (interp >= 0) mfx_slot_present_unpin(interp);
+#endif
         pthread_mutex_lock(&g_pq_mu); if (ticket > g_pq_done) g_pq_done = ticket; pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu); return 1; }
     uint64_t dt0 = now_ns();
     id<CAMetalDrawable> dr = supplied ? supplied : [layer nextDrawable];
     if (!supplied) g_drawable_ns += now_ns() - dt0;
-    if (!dr) { if (grab) grab(NULL); if (grab_game) grab_game(NULL); return 0; }
+    if (!dr) { if (grab) grab(NULL); if (grab_game) grab_game(NULL);
+#ifdef MOVING_MOTION
+        if (interp >= 0) mfx_slot_present_unpin(interp);
+#endif
+        return 0; }
     int alloc_i = (int)((ticket * 2 + (interp >= 0 ? 0 : 1)) % 3);   // the interpolated frame of a ticket and the ticket's own frame use different allocators
     pthread_mutex_lock(&g_pq_mu);
     while (g_present_alloc_busy[alloc_i]) pthread_cond_wait(&g_pq_cv, &g_pq_mu);
@@ -25419,7 +25477,11 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
     [g_q4 waitForDrawable:dr];
     id<MTL4CommandBuffer> cb = g_present_cb[alloc_i];
     [cb beginCommandBufferWithAllocator:g_present_alloc4[alloc_i]];
-    if (!present_encode_m4(cb, src, dr.texture, interp >= 0 ? NULL : crop, alloc_i)) { [cb endCommandBuffer]; [g_q4 signalDrawable:dr]; if (grab) grab(NULL); if (grab_game) grab_game(NULL); return 0; }   // the interpolated frame has the canvas size: no swapchain crop
+    if (!present_encode_m4(cb, src, dr.texture, interp >= 0 ? NULL : crop, alloc_i)) { [cb endCommandBuffer]; [g_q4 signalDrawable:dr]; if (grab) grab(NULL); if (grab_game) grab_game(NULL);
+#ifdef MOVING_MOTION
+        if (interp >= 0) mfx_slot_present_unpin(interp);
+#endif
+        return 0; }   // the interpolated frame has the canvas size: no swapchain crop
     /* TOTK_VR_CONTROL (stage 1, totk_vr.m): a copy of this game frame's picture for the headset, in the same command buffer;
        published from the feedback handler below. */
     const int *vr_crop = crop; id<MTLTexture> vr_src = interp < 0 ? vr_picture(cb, src, &vr_crop) : nil;   // the MetalFX picture modes: MetalFX's, twice as large
@@ -25664,6 +25726,9 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
         pthread_mutex_lock(&g_pq_mu); g_present_alloc_busy[alloc_i] = 0; if (interp < 0 && ticket > g_pq_done) g_pq_done = ticket;
         if (interp < 0 && !f.error && g_pdiag[ticket % PRING].n == ticket) g_pdiag[ticket % PRING].blit_end = f.GPUEndTime;
         if (ring >= 0) g_pring_busy[ring]--; g_pq_inflight--; pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu);   // above: the pacing record (@pq_blit_end_ms)
+#ifdef MOVING_MOTION
+        if (interp >= 0) mfx_slot_present_unpin(interp);
+#endif
     }];
     pthread_mutex_lock(&g_pq_mu); g_present_alloc_busy[alloc_i] = 1; g_pq_inflight++; pthread_mutex_unlock(&g_pq_mu);
     q4_commit(cb, o);
@@ -25715,7 +25780,16 @@ static int present_now(const tex_t *t, double period, uint64_t frame, uint64_t t
 // Swapchain texture return: before AcquireTexture gets a texture it waits for the ticket of that texture's previous present to be processed (mtl_present_wait), after which the commands the game draws into it
 // are necessarily ordered after that blit on the GPU queue.
 #define PQ 8
-typedef struct { tex_t t; double period; uint64_t frame; int crop[4]; double t_in; int interp, interp_shown; double interp_ts; int ring; unsigned paced; } pq_item;   // paced: display ticks the frame was paced on (mtl_link_paced_ticks; 0 = not by the link)   // interp (TOTK_MFX): output slot of the frame shown before this one, or -1; interp_ts: the refresh it was shown at   // t_in：游戏把这一帧交进出图队列的时刻（CACurrentMediaTime） | t_in: the time the game handed this frame into the present queue (CACurrentMediaTime)
+typedef struct { tex_t t; double period; uint64_t frame; int crop[4]; double t_in; int interp, interp_shown; double interp_ts; int ring; unsigned paced;
+#ifdef MOVING_MOTION
+    int interp_pinned;
+#endif
+} pq_item;   // paced: display ticks the frame was paced on (mtl_link_paced_ticks; 0 = not by the link)   // interp (TOTK_MFX): output slot of the frame shown before this one, or -1; interp_ts: the refresh it was shown at   // t_in：游戏把这一帧交进出图队列的时刻（CACurrentMediaTime） | t_in: the time the game handed this frame into the present queue (CACurrentMediaTime)
+#ifdef MOVING_MOTION
+static inline void pq_unpin_interp(pq_item *p) {
+    if (p->interp >= 0 && p->interp_pinned) { p->interp_pinned = 0; mfx_slot_present_unpin(p->interp); }
+}
+#endif
 static pq_item g_pq[PQ];
 static uint64_t g_pq_in;
 static int present_now(const tex_t *, double, uint64_t, uint64_t, const int[4], id<CAMetalDrawable>, double, int);
@@ -25829,7 +25903,14 @@ static void present_again(id<CAMetalDrawable> dr) {   // display-link thread, g_
     if (interp >= 0) nvn_hold_note_first(&g_hold, tts, ticket);
     else { if (ip->interp < 0) nvn_hold_note_first(&g_hold, tts, ticket); nvn_hold_note_game(&g_hold, tts, ticket); }
 #endif
-    if (interp >= 0) { ip->interp_shown = 1; ip->interp_ts = tts; }
+    if (interp >= 0) { ip->interp_shown = 1; ip->interp_ts = tts;
+#ifdef MOVING_MOTION
+        ip->interp_pinned = 0;   // ownership transfers to present_now(..., interp)
+#endif
+    }
+#ifdef MOVING_MOTION
+    else pq_unpin_interp(ip);    // game frame retires ip; unpin if its interpolated picture was skipped
+#endif
     pq_item it = *ip; g_link_it_tin = it.t_in;
     if (interp < 0 && !it.paced && tts > 0) {   // the last picture whose copy has ended: how far ahead of its target
         pdiag_ent de = g_pdiag[(ticket - 1) % PRING]; if (de.n != ticket - 1 || de.blit_end <= 0) de = g_pdiag[(ticket - 2) % PRING];
@@ -25840,7 +25921,11 @@ static void present_again(id<CAMetalDrawable> dr) {   // display-link thread, g_
     int ring = interp < 0 ? it.ring : -1;
     g_pring_last = ring; g_pring_last_tk = ticket; g_pring_last_period = it.period; g_repeat_run = 0; memcpy(g_pring_last_crop, it.crop, sizeof it.crop);
     if (ring >= 0) g_pring_busy[ring]++;   // in the section that moves the queue past its ticket: never free in between (a present of another size replaces the slot's texture)
-    if (ticket > first) { g_link_dropped += ticket - first; for (uint64_t k = first; k < ticket; k++) g_pres[k % PRING] = (pres_ent){k, -1}; }   // 被合并丢弃的旧帧记「未上屏」，上屏统计如实算掉帧 | Old frames merged and dropped are recorded as "not presented", so the present statistics honestly count them as dropped frames
+    if (ticket > first) { g_link_dropped += ticket - first; for (uint64_t k = first; k < ticket; k++) { g_pres[k % PRING] = (pres_ent){k, -1};
+#ifdef MOVING_MOTION
+        pq_unpin_interp(&g_pq[(k - 1) % PQ]);
+#endif
+    } }   // 被合并丢弃的旧帧记「未上屏」，上屏统计如实算掉帧 | Old frames merged and dropped are recorded as "not presented", so the present statistics honestly count them as dropped frames
     if (ticket > 1 && g_pq_done < ticket - 1) g_pq_done = ticket - 1;
     pthread_cond_broadcast(&g_pq_cv);
     pthread_mutex_unlock(&g_pq_mu);
@@ -25935,7 +26020,11 @@ static void present_drop_for_suspend(void) {
     pthread_mutex_lock(&g_pq_mu);
     if (g_link_owns_layer) {
         uint64_t n = g_pq_in - g_pq_read;
-        for (uint64_t k = g_pq_read + 1; k <= g_pq_in; k++) g_pres[k % PRING] = (pres_ent){k, -1};
+        for (uint64_t k = g_pq_read + 1; k <= g_pq_in; k++) { g_pres[k % PRING] = (pres_ent){k, -1};
+#ifdef MOVING_MOTION
+            pq_unpin_interp(&g_pq[(k - 1) % PQ]);
+#endif
+        }
         g_link_dropped += n; g_pq_read = g_pq_in;
         while (g_pq_inflight) pthread_cond_wait(&g_pq_cv, &g_pq_mu);
         if (g_pq_done < g_pq_in) g_pq_done = g_pq_in;
@@ -25952,7 +26041,11 @@ static void *present_main(void *arg) {
     for (;;) {
         pthread_mutex_lock(&g_pq_mu);
         while (g_pq_read == g_pq_in || g_link_owns_layer) pthread_cond_wait(&g_pq_cv, &g_pq_mu);   // 节拍模式下由节拍回调取；空队列看「已取出」；「已完成」要等上屏提交的 feedback，落后于取出 | In display-link mode the display-link callback takes them; an empty queue is judged by "taken"; "done" has to wait for the feedback of the present submit and lags behind taken
-        pq_item it = g_pq[g_pq_read % PQ];
+        pq_item *slot_it = &g_pq[g_pq_read % PQ];
+        pq_item it = *slot_it;
+#ifdef MOVING_MOTION
+        slot_it->interp_pinned = 0;   // ownership transferred to this thread
+#endif
         uint64_t ticket = ++g_pq_read; g_classic_busy = 1;
         g_pring_last = -1; if (it.ring >= 0) g_pring_busy[it.ring]++;   // as in the display link's callback
         pthread_mutex_unlock(&g_pq_mu);
@@ -25963,8 +26056,17 @@ static void *present_main(void *arg) {
            picture is skipped: two pictures per game frame would fall further and further behind. */
         int hz = mtl_display_hz(); double tick = 1.0 / (hz > 0 ? hz : 60);   // the window may change display
         pthread_mutex_lock(&g_pq_mu); int behind = g_pq_read < g_pq_in; pthread_mutex_unlock(&g_pq_mu);
+#ifdef MOVING_MOTION
+        // If DisplayLink already showed this ticket's interpolated frame and transferred its pin before switching back to classic mode,
+        // do not re-present it or double-unpin its slot.
+        int show_interp = it.interp >= 0 && it.interp_pinned && !it.interp_shown && !behind;
+#else
         int show_interp = it.interp >= 0 && !behind;
+#endif
         if (show_interp) { @autoreleasepool { (void)present_now(&it.t, fmin(it.period / 2, tick), it.frame, ticket, it.crop, nil, 0, it.interp); } }
+#ifdef MOVING_MOTION
+        else if (it.interp >= 0 && it.interp_pinned) mfx_slot_present_unpin(it.interp);
+#endif
         t_pn_ring = it.ring;
         @autoreleasepool { submitted = present_now(&it.t, show_interp ? it.period / 2 : it.period, it.frame, ticket, it.crop, nil, 0, -1); }
         t_pn_ring = -1;
@@ -26040,9 +26142,17 @@ static int mfx_present_frame_body(const tex_t *t, double period, int discard) {
     if (t) uw_note_present(t);
     int slot = mfx_frame_prepare(period);
     if (slot >= 0) {
+#ifdef MOVING_MOTION
+        // Allocator, command buffer, timestamp pair and parameter slot are bound 1:1 to the slot reserved by mfx_frame_prepare.
+        int a = slot;
+        if (discard || nogpu()) { mfx_frame_abort(); slot = -1; }
+        else {
+            if (atomic_load_explicit(&g_mfx_busy[a], memory_order_acquire)) MDIE("mfx allocator %d still busy for reserved slot %d", a, slot);
+#else
         int a = -1; for (int i = 0; i < 3 && a < 0; i++) if (!atomic_load(&g_mfx_busy[i])) a = i;
         if (a < 0 || discard || nogpu()) { mfx_frame_abort(); slot = -1; }
         else {
+#endif
             if (!g_mfx_alloc[a]) { g_mfx_alloc[a] = [g_dev newCommandAllocator]; g_mfx_cb[a] = [g_dev newCommandBuffer]; }
             [g_mfx_alloc[a] reset];
             id<MTL4CommandBuffer> cb = g_mfx_cb[a];
@@ -26054,7 +26164,13 @@ static int mfx_present_frame_body(const tex_t *t, double period, int discard) {
             NSArray *frame_resources = mfx_frame_encode(cb, slot, heap, (NSUInteger)a * 2);
             cb_submit_label(cb, atomic_load(&g_cur_frame), "interpolation", 0, 0);
             [cb endCommandBuffer];
+#ifdef MOVING_MOTION
+            atomic_store_explicit(&g_mfx_busy[a], 1, memory_order_release);
+            // Pin output slot for the present ticket BEFORE committing cb so early CB completion cannot free it prematurely.
+            mfx_slot_present_pin(slot);
+#else
             atomic_store(&g_mfx_busy[a], 1);
+#endif
             TotkCommitOptions *o = [TotkCommitOptions new];
             id<MTL4CounterHeap> h = heap; double fq = hz;
             [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
@@ -26065,7 +26181,12 @@ static int mfx_present_frame_body(const tex_t *t, double period, int discard) {
                 if (f.error) MLOG("【红】[mfx] 插值命令缓冲错误：%s", f.error.description.UTF8String);
                 else if (h && fq > 0) { NSData *d = [h resolveCounterRange:NSMakeRange((NSUInteger)a * 2, 2)]; const MTL4TimestampHeapEntry *t = d.bytes;
                     if (t && d.length >= 2 * sizeof *t && t[1].timestamp > t[0].timestamp) mfx_note_gpu((t[1].timestamp - t[0].timestamp) / fq * 1e3); }
+#ifdef MOVING_MOTION
+                atomic_store_explicit(&g_mfx_busy[a], 0, memory_order_release);
+                mfx_slot_release(a); }];
+#else
                 atomic_store(&g_mfx_busy[a], 0); }];
+#endif
             q4_commit(cb, o);
             /* TOTK_MFX_SHOT=<game frame>[,<frame>...]:<path with %d>: save the interpolated frame shown before that game frame
                (compare with DM_NVN_SHOT_FRAME=1 DM_NVN_SHOT shots of the frames around it) */
@@ -26097,6 +26218,9 @@ static int mfx_present_frame(const tex_t *t, double period, int discard) {
 }
 uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     hdr_note_swap(t);
+#ifdef MOVING_MOTION
+    mcam_frame_end();
+#endif
     taa_frame_end();   // TOTK_TAA: next frame's jitter, this frame's depth and camera forgotten (also while off: key 5)
     if (g_vr_framelog > 0) {
         static uint64_t d0; static uint32_t c0; char fm[600]; const uint32_t c = g_vr_headlook ? __atomic_load_n(&g_vr_headlook->calls, __ATOMIC_RELAXED) : 0;
@@ -26128,6 +26252,9 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     if (atomic_load(&g_vr_camscan) > 0) atomic_fetch_sub(&g_vr_camscan, 1);
     if (atomic_load(&g_vr_palscan) > 0) atomic_fetch_sub(&g_vr_palscan, 1);
     if (atomic_load(&g_vr_meshlog) > 0) atomic_fetch_sub(&g_vr_meshlog, 1);
+#ifdef MOVING_MOTION
+    if (discard && islot >= 0) mfx_slot_present_unpin(islot);
+#endif
     if (discard) { atomic_fetch_add_explicit(&g_present_skipped, 1, memory_order_relaxed); return 0; }   // 票号 0 = 没有待完成的上屏，取交换链贴图处不等 | Ticket number 0 = no pending present; the swapchain texture acquire does not wait
     if (t) { xv_check(t->serial, 0, 0, "出图"); if (g_xv_npresent < 128) g_xv_present[g_xv_npresent++] = t->serial; }
     static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, present_start);
@@ -26196,11 +26323,19 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     if (atomic_load(&g_present_discard)) {
         if (ring >= 0) g_pring_tk[ring] = 0;
         pthread_mutex_unlock(&g_pq_mu);
+#ifdef MOVING_MOTION
+        if (islot >= 0) mfx_slot_present_unpin(islot);
+#endif
         [g_native_eye_frames removeAllObjects];
         atomic_fetch_add_explicit(&g_present_skipped, 1, memory_order_relaxed);
         return 0;
     }
-    pq_item *it = &g_pq[g_pq_in % PQ]; *it = (pq_item){*t, period, atomic_load(&g_cur_frame), {0}, CACurrentMediaTime(), islot, 0, 0, ring, atomic_load(&g_link_paced_ticks)};
+    pq_item *it = &g_pq[g_pq_in % PQ];
+#ifdef MOVING_MOTION
+    *it = (pq_item){*t, period, atomic_load(&g_cur_frame), {0}, CACurrentMediaTime(), islot, 0, 0, ring, atomic_load(&g_link_paced_ticks), islot >= 0};
+#else
+    *it = (pq_item){*t, period, atomic_load(&g_cur_frame), {0}, CACurrentMediaTime(), islot, 0, 0, ring, atomic_load(&g_link_paced_ticks)};
+#endif
     if (crop) memcpy(it->crop, crop, sizeof it->crop);   // 当帧状态随票号入队，不在出图线程晚读可变window | The current frame's state is enqueued with the ticket number, rather than reading the mutable window late on the present thread
     uint64_t tk = ++g_pq_in;
     eye_note_present(t, crop);   // stereo replay: which textures the game presents, and the picture's rectangle
@@ -26258,7 +26393,11 @@ void mtl_present_wait(uint64_t tk) {
         if (g_pq_read >= tk) continue;
         if (now - last < STALL_NS) { pthread_cond_timedwait(&g_pq_cv, &g_pq_mu, &ts); continue; }   // 节拍还在走，只是这张还没轮到：接着等（有上限，不空转） | The display link is still running, it is just not this one's turn yet: keep waiting (bounded, no busy spinning)
         uint64_t n = tk - g_pq_read;
-        for (uint64_t k = g_pq_read + 1; k <= tk; k++) g_pres[k % PRING] = (pres_ent){k, -1};
+        for (uint64_t k = g_pq_read + 1; k <= tk; k++) { g_pres[k % PRING] = (pres_ent){k, -1};
+#ifdef MOVING_MOTION
+            pq_unpin_interp(&g_pq[(k - 1) % PQ]);
+#endif
+        }
         g_link_dropped += n; g_pq_read = tk;
         while (g_pq_inflight) pthread_cond_wait(&g_pq_cv, &g_pq_mu);
         if (g_pq_done < tk) g_pq_done = tk;
