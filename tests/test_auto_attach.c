@@ -1,5 +1,7 @@
 /* Fake live actor objects: exercise the real callbacks and input filter without loading game content. */
+#if !defined(GAME_TOTK2) && !defined(TOTK_GAME_V143)
 #define GAME_TOTK2 1
+#endif
 #include "../games/totk/runtime/auto_attach.c"
 #include <assert.h>
 
@@ -30,9 +32,14 @@ int main(void) {
     put64(bullet,0x50,PTR(component));put64(component,0x130,PTR(link));
     put32(player,0x380,100);put32(arrow,0x380,200);
     /* The same resident-actor path as the production bow reader; a paused actor may keep its drawn bit. */
-    main_base=calloc(1,TOTK2_SCENE_SLOT+8);assert(main_base);
+#ifdef GAME_TOTK2
+    const uint64_t scene_slot=TOTK2_SCENE_SLOT, scene_at=TOTK2_SCENE;
+#else
+    const uint64_t scene_slot=GAME_ADDR(0x4663f08), scene_at=TOTK_SCENE;
+#endif
+    main_base=calloc(1,scene_slot+8);assert(main_base);
     unsigned char module[0x300]={0},scene[0x60]={0},components[0x70]={0},resident[0x30]={0},links[0x70]={0},record[0x50]={0};
-    put64(main_base,TOTK2_SCENE_SLOT,PTR(module));put64(module,TOTK2_SCENE,PTR(scene));
+    put64(main_base,scene_slot,PTR(module));put64(module,scene_at,PTR(scene));
     put32(scene,0x50,14);put64(scene,0x58,PTR(components));put64(components,13*8,PTR(resident));
     put32(resident,0x20,1);put64(resident,0x28,PTR(links));put64(links,8,PTR(record));put64(record,0x40,PTR(player));
     atomic_store(&installed,1);runtime_auto_attach_choose(1);assert(saved==1);

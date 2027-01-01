@@ -1,4 +1,4 @@
-/* Other games and iOS never get the NS2 feature or consume input. */
+/* Other games, older TOTK versions, and iOS never get auto-attach or consume input. */
 #include "../games/totk/runtime/auto_attach.c"
 #include <assert.h>
 int main(void){

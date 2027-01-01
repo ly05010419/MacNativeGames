@@ -27,7 +27,9 @@ enum {
     PAD_V143_SHAPE = 1032,       PAD_V143_SHAPE_LEN = 24,          /* a shape without a shader program (patch_incomplete_model) */
     PAD_V143_SIZE = 1056,                                          /* the block */
     PAD_V143_VR_TOP = 64,                                          /* the VR head look's veneers above it (game_patches_v143.c) */
-    PAD_V143_TAIL_USED = 544,                                      /* main's stubs from the tail's bottom: camera, LOD, far, FOV, shadow, DOF, sun */
+    PAD_V143_AUTO_ATTACH = 544,                                    /* arrow auto-attach veneer, after camera (128) + effects (404) */
+    PAD_V143_AUTO_ATTACH_LEN = 288,                                /* auto_attach.c veneer[] (Mac only; skipped on TOTK_EXPORT_IOS) */
+    PAD_V143_TAIL_USED = PAD_V143_AUTO_ATTACH + PAD_V143_AUTO_ATTACH_LEN, /* main's stubs from the tail's bottom: camera, effects, auto-attach */
 };
 /* The block's offset in main: the patch-area tail's top (the loader's data page starts at page_up(file_size)), below VR. */
 #define PAD_V143_BASE(m) (((((m)->file_size + 0x3fff) & ~0x3fffULL) - PAD_V143_VR_TOP - PAD_V143_SIZE))
@@ -46,4 +48,5 @@ _Static_assert(PAD_V143_FADE + PAD_V143_FADE_LEN <= PAD_V143_ANIM, "1.4.3 paddin
 _Static_assert(PAD_V143_ANIM + PAD_V143_ANIM_LEN <= PAD_V143_SHAPE, "1.4.3 padding: animation slots overlap");
 _Static_assert(PAD_V143_SHAPE + PAD_V143_SHAPE_LEN <= PAD_V143_SIZE, "1.4.3 padding: shapes run past the padding");
 _Static_assert(PAD_V143_SIZE % 16 == 0 && PAD_V143_VR_TOP % 16 == 0, "1.4.3 padding: the block stays 16-byte aligned");
+_Static_assert(PAD_V143_AUTO_ATTACH % 16 == 0 && PAD_V143_AUTO_ATTACH_LEN % 16 == 0, "1.4.3 padding: auto-attach stays 16-byte aligned");
 _Static_assert(PAD_V143_PROMPT % 8 == 0, "1.4.3 padding: the prompt veneer's address literal must be 8-byte aligned");

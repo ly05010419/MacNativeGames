@@ -1,4 +1,4 @@
-/* Optional TOTK NS2 1.4.3 arrow-material repeat (Mac). Adapted from MIT PR #1632 by @baromas.
+/* Optional TOTK 1.4.3 (NS1 and NS2) arrow-material repeat (Mac). From MIT PR #1632 by @baromas.
    Copyright (c) 2026 MacNativeGames contributors; see LICENSE and THIRD_PARTY_NOTICES.md.
    The two veneers run on the original actor update thread.
    Host callbacks only choose an action; the game's own request, stock check, attachment and refund run as before on
@@ -11,9 +11,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE
+#if (defined(GAME_TOTK2) || defined(TOTK_GAME_V143)) && !TARGET_OS_IPHONE
 #include "bow_state.h"
 #include "game_version.h"
+#ifdef TOTK_GAME_V143
+#include "text_padding_v143.h"
+#endif
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 static _Atomic int installed, enabled;
@@ -38,7 +41,11 @@ static int read_live(uint64_t address,void *out,size_t n) {
     return mach_vm_read_overwrite(mach_task_self(),address,n,(mach_vm_address_t)(uintptr_t)out,&got)==KERN_SUCCESS && got==n;
 }
 static int live_bow_drawn(void) {
+#if defined(GAME_TOTK2)
     return main_base && bow_state_totk_at((uintptr_t)main_base,TOTK2_SCENE_SLOT,TOTK2_SCENE,TOTK2_ACTOR_NAME,read_live,&input_player)==BOW_DRAWN;
+#else
+    return main_base && bow_state_totk143((uintptr_t)main_base,GAME_ADDR(0x4663f08),GAME_ACTOR_NAME,read_live,&input_player)==BOW_DRAWN;
+#endif
 }
 
 /* Synchronous callbacks from verified code sites: their actor and component arguments are live in the caller's update. */
@@ -125,27 +132,38 @@ static const uint32_t veneer[]={
     0x00000000u,0x00000000u,0x00000000u,0x00000000u,
 };
 
-_Static_assert(sizeof veneer==288,"tk2_patches.h reserves 288 bytes for auto-attach");
+_Static_assert(sizeof veneer==288,"tk2_patches.h and text_padding_v143.h reserve 288 bytes for auto-attach");
+#ifdef TOTK_GAME_V143
+_Static_assert(sizeof veneer==PAD_V143_AUTO_ATTACH_LEN,"text_padding_v143.h auto-attach veneer size");
+#endif
 
 static uint32_t jump(uint64_t from,uint64_t to,int call) {
     int64_t d=(int64_t)to-(int64_t)from;
     if ((d&3)||d<-(1<<27)||d>=(1<<27)) runtime_fail("auto-attach branch outside range");
     return (call?0x94000000u:0x14000000u)|((uint32_t)(d>>2)&0x3ffffffu);
 }
-/* Sites verified on the original NS2 main, build 6fc84352f8ff29908d3e708f11be183a9.
-   tk2_patches.h owns [stub, stub+288), after the mouse camera's veneer. No NS1 addresses are used here. */
+/* Version-specific verified call sites and guards:
+   - GAME_TOTK2: NS2 1.4.3 build 6fc84352f8ff29908d3e708f11be183a9; tk2_patches.h owns [stub, stub+288).
+   - TOTK_GAME_V143: NS1 1.4.3 (PR #1632); text_padding_v143.h reserves [tail+PAD_V143_AUTO_ATTACH, +288) below PAD_V143_BASE. */
 #include "auto_attach_sites.h"
 void runtime_auto_attach_install(Module *m, uint64_t stub) {
+    /* The Mac exporter embeds its patched text in the iOS app. Never export Mac-only host callbacks. */
     if (getenv("TOTK_EXPORT_IOS")) return;
     const uint64_t data=(m->file_size+0x3fff)&~0x3fffULL;
-    if ((stub&15) || stub<m->patch_off || stub<m->file_size || stub>data || sizeof veneer>data-stub ||
+#ifdef TOTK_GAME_V143
+    if (data<PAD_V143_VR_TOP+PAD_V143_SIZE) runtime_fail("auto-attach veneer layout");
+    const uint64_t limit=PAD_V143_BASE(m);
+#else
+    const uint64_t limit=data;
+#endif
+    if ((stub&15) || stub<m->patch_off || stub<m->file_size || stub>limit || sizeof veneer>limit-stub ||
         data>m->size || m->size-data!=0x4000)
         runtime_fail("auto-attach veneer layout");
     /* Validate every dependency and both overwritten calls before the first write. */
     for (unsigned i=0;i<sizeof auto_attach_guards/sizeof *auto_attach_guards;i++) {
         const AutoAttachGuard *g=&auto_attach_guards[i];
         if (g->off>m->text_end || m->text_end-g->off<4 || u32((uintptr_t)m->base+g->off)!=g->word)
-            runtime_fail("auto-attach: main does not match TOTK NS2 1.4.3");
+            runtime_fail("auto-attach: main does not match " AUTO_ATTACH_VERSION_LABEL);
     }
     for (size_t i=0;i<sizeof veneer;i++) if (m->base[stub+i]) runtime_fail("auto-attach padding not empty");
     char word[16]={0};
@@ -161,24 +179,24 @@ void runtime_auto_attach_install(Module *m, uint64_t stub) {
         else runtime_fail("TOTK_AUTO_ATTACH must be on/off or 1/0");
     }
     uint32_t words[sizeof veneer/4];memcpy(words,veneer,sizeof words);
-    words[30]=jump(stub+120,0xdc36d8,1);
-    words[34]=jump(stub+136,0x1bdcd88,1);
-    words[37]=jump(stub+148,0x1da1d68,1);
-    words[41]=jump(stub+164,0x1bdcc64,1);
-    words[48]=jump(stub+192,0x1bdcc64,0);
-    words[67]=jump(stub+268,0x1bdcd88,0);
+    words[30]=jump(stub+120,AUTO_ATTACH_STOCK_QUERY,1);
+    words[34]=jump(stub+136,AUTO_ATTACH_REQUEST_ENTRY,1);
+    words[37]=jump(stub+148,AUTO_ATTACH_REMOVE_ENTRY,1);
+    words[41]=jump(stub+164,AUTO_ATTACH_POLL_ENTRY,1);
+    words[48]=jump(stub+192,AUTO_ATTACH_POLL_ENTRY,0);
+    words[67]=jump(stub+268,AUTO_ATTACH_REQUEST_ENTRY,0);
     { uint64_t value=(uintptr_t)&enabled;memcpy((uint8_t *)words+200,&value,8); }
     { uint64_t value=(uintptr_t)&enabled;memcpy((uint8_t *)words+272,&value,8); }
-    { uint64_t value=(uintptr_t)runtime_hle_wrap_named((void *)decide,"TOTK NS2 arrow repeat decision");memcpy((uint8_t *)words+208,&value,8); }
-    { uint64_t value=(uintptr_t)runtime_hle_wrap_named((void *)manual,"TOTK NS2 manual arrow material");memcpy((uint8_t *)words+280,&value,8); }
-    { uint64_t value=(uintptr_t)m->base+0x3aa53b0;memcpy((uint8_t *)words+216,&value,8); }
-    const uint32_t poll=jump(0x1da18e0,stub,1), request=jump(0xe53284,stub+224,1);
+    { uint64_t value=(uintptr_t)runtime_hle_wrap_named((void *)decide,AUTO_ATTACH_DECIDE_NAME);memcpy((uint8_t *)words+208,&value,8); }
+    { uint64_t value=(uintptr_t)runtime_hle_wrap_named((void *)manual,AUTO_ATTACH_MANUAL_NAME);memcpy((uint8_t *)words+280,&value,8); }
+    { uint64_t value=(uintptr_t)m->base+AUTO_ATTACH_STOCK_MANAGER;memcpy((uint8_t *)words+216,&value,8); }
+    const uint32_t poll=jump(AUTO_ATTACH_POLL_CALL,stub,1), request=jump(AUTO_ATTACH_REQUEST_CALL,stub+224,1);
     memcpy(m->base+stub,words,sizeof words);
-    memcpy(m->base+0x1da18e0,&poll,4);memcpy(m->base+0xe53284,&request,4);
+    memcpy(m->base+AUTO_ATTACH_POLL_CALL,&poll,4);memcpy(m->base+AUTO_ATTACH_REQUEST_CALL,&request,4);
     main_base=m->base;
     log_actions=getenv("TOTK_AUTO_ATTACH_LOG") && !strcmp(getenv("TOTK_AUTO_ATTACH_LOG"),"1");
     atomic_store(&enabled,on);atomic_store(&installed,1);
-    fprintf(stderr,"[auto-attach] TOTK NS2 1.4.3 optional arrow repeat installed (%s); stock, attachment and refund use the game\n",on?"on":"off");
+    fprintf(stderr,"[auto-attach] " AUTO_ATTACH_VERSION_LABEL " optional arrow repeat installed (%s); stock, attachment and refund use the game\n",on?"on":"off");
 }
 #else
 int runtime_auto_attach_available(void) { return 0; }

@@ -45,9 +45,9 @@ int main(void){
     Module m=fixture();runtime_auto_attach_install(&m,AA_STUB);
     void *fn=(void *)fake_decide;memcpy(m.base+AA_STUB+208,&fn,8);
     fn=(void *)fake_manual;memcpy(m.base+AA_STUB+280,&fn,8);
-    static uint64_t stock_manager=0x12345678;fn=&stock_manager;memcpy(m.base+0x3aa53b0,&fn,8);
-    thunk(m,0x1bdcc64,(void *)fake_poll);thunk(m,0x1bdcd88,(void *)fake_request);
-    thunk(m,0xdc36d8,(void *)fake_stock);thunk(m,0x1da1d68,(void *)fake_remove);
+    static uint64_t stock_manager=0x12345678;fn=&stock_manager;memcpy(m.base+AUTO_ATTACH_STOCK_MANAGER,&fn,8);
+    thunk(m,AUTO_ATTACH_POLL_ENTRY,(void *)fake_poll);thunk(m,AUTO_ATTACH_REQUEST_ENTRY,(void *)fake_request);
+    thunk(m,AUTO_ATTACH_STOCK_QUERY,(void *)fake_stock);thunk(m,AUTO_ATTACH_REMOVE_ENTRY,(void *)fake_remove);
     sys_icache_invalidate(m.base,m.size);assert(mprotect(m.base,m.size,PROT_READ|PROT_EXEC)==0);
     run(m,0,0,0,1,"P");run(m,0,1,0,1,"Q");run(m,1,0,0,1,"DP");
     run(m,1,0,0x60000100,0,"DSP");run(m,1,0,0x60000100,1,"DSQP");
