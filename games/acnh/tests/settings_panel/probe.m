@@ -191,11 +191,12 @@ int main(int argc, const char **argv) { @autoreleasepool {
     /* Opaque (PR #1305): the game's bright screens do not show through. */
     assert(CGColorGetAlpha(settingsPanel.tint.layer.backgroundColor) == 1.0);   /* the colour over the glass: solid */
 
-    /* The tabs (2026-11-25: the User page too, after Input; 2026-12-10: 着色器贡献 after Key bindings, as Mario Kart 8
-       Deluxe's; no VR). */
-    assert(settings_pages() == 8 && settingsPanel.tabs.segmentCount == 8);
-    { NSArray *labels = @[@"Display", @"Input", @"User", @"Effects", @"Key bindings", @"Shaders", @"Performance", @"Screenshots"];
-      for (NSInteger t = 0; t < 8; t++) assert([[settingsPanel.tabs labelForSegment:t] isEqualToString:labels[(NSUInteger)t]]); }
+    /* The tabs (grouped into top-level categories with per-group sub-tabs; no Play group and no VR in Animal Crossing). */
+    assert(settings_pages() == 8 && settingsPanel.tabs.segmentCount == 3);
+    { NSArray *groupLabels = @[@"Graphics", @"Controls", @"System"];
+      for (NSInteger g = 0; g < 3; g++) assert([[settingsPanel.tabs labelForSegment:g] isEqualToString:groupLabels[(NSUInteger)g]]); }
+    assert(settingsPanel.subTabs && settingsPanel.subTabs.segmentCount == 2);
+    assert([[settingsPanel.subTabs labelForSegment:0] isEqualToString:@"Display"] && [[settingsPanel.subTabs labelForSegment:1] isEqualToString:@"Effects"]);
     assert(settings_page_present(SETTINGS_PAGE_USERS) && settings_page_present(SETTINGS_PAGE_CONTRIB) && !settings_page_present(SETTINGS_PAGE_VR));
     assert(settings_tab_page(3) == SETTINGS_PAGE_EFFECTS && settings_tab_page(4) == SETTINGS_PAGE_BINDINGS &&
            settings_tab_page(5) == SETTINGS_PAGE_CONTRIB && settings_tab_page(6) == SETTINGS_PAGE_BOARD &&
@@ -322,10 +323,10 @@ int main(int argc, const char **argv) { @autoreleasepool {
     settings_home_open = probe_home_open; [settingsPanel.homeButton performClick:nil]; settings_home_open = settings_home_open_default;
     assert(homeOpens == 1 && [homeOpened.host isEqualToString:@"127.0.0.1"] && [homeOpened.query containsString:@"game=acnh"]);
 
-    /* L1 / R1 go round the eight tabs. */
+    /* L1 / R1 go round the eight pages in visual group order. */
     [settingsPanel selectPage:SETTINGS_PAGE_DISPLAY];
     [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:100 active:YES];
-    { const NSInteger order[] = {SETTINGS_PAGE_INPUT, SETTINGS_PAGE_USERS, SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_BINDINGS, SETTINGS_PAGE_CONTRIB,
+    { const NSInteger order[] = {SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_INPUT, SETTINGS_PAGE_BINDINGS, SETTINGS_PAGE_USERS, SETTINGS_PAGE_CONTRIB,
                                  SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_DISPLAY};
       for (int k = 0; k < 8; k++) {
         [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:100.2 + k active:YES];
@@ -347,8 +348,11 @@ int main(int argc, const char **argv) { @autoreleasepool {
     /* Chinese labels. */
     setenv("TOTK_UI_LANG", "zh", 1); press(18); assert(settingsOpen);
     shows(@"手柄类型", @"自动（PlayStation）");
-    assert([[settingsPanel.tabs labelForSegment:5] isEqualToString:@"着色器贡献"] &&
-           [[settingsPanel.tabs labelForSegment:6] isEqualToString:@"性能排行榜"]);
+    assert([[settingsPanel.tabs labelForSegment:0] isEqualToString:@"画面"] &&
+           [[settingsPanel.tabs labelForSegment:1] isEqualToString:@"操控"] &&
+           [[settingsPanel.tabs labelForSegment:2] isEqualToString:@"社区与系统"]);
+    assert([settings_page_title(SETTINGS_PAGE_CONTRIB) isEqualToString:@"着色器贡献"] &&
+           [settings_page_title(SETTINGS_PAGE_BOARD) isEqualToString:@"性能排行榜"]);
     [settingsPanel.timer invalidate];
     puts("pass: settings panel (key 1 / Esc, opaque, eight tabs, user page, overlay and box, 30/60/120 on 60 and 120 Hz screens, rumble, DSU, effects and reset, screenshot key and hold, board, screenshots, homepage, L1 / R1, panelshot, Chinese)");
     return 0;

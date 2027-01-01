@@ -370,12 +370,12 @@ int main(int argc, const char **argv) { @autoreleasepool {
     [settingsPanel selectPage:SETTINGS_PAGE_INPUT];
     assert(!homeButton.hidden && settingsPanel.controllerTargets.lastObject == homeButton);   /* every page */
     assert(settingsPanel.rows.count == 12 && !settingsPanel.pages[SETTINGS_PAGE_INPUT].hidden && settingsPanel.pages[SETTINGS_PAGE_DISPLAY].hidden);
-    /* Its tabs (2026-11-17, as the Zelda games): Display, Input, User, Effects, Key bindings, 着色器贡献, 性能排行榜 and
-       截图分享 (no VR page). */
-    assert(settings_pages() == 8 && settingsPanel.tabs.segmentCount == 8);
-    { NSArray *labels = @[@"Display", @"Input", @"User", @"Effects", @"Key bindings", @"Shaders", @"Performance", @"Screenshots"];
-      for (NSInteger t = 0; t < 8; t++) assert([[settingsPanel.tabs labelForSegment:t] isEqualToString:labels[(NSUInteger)t]]); }
-    assert(settingsPanel.tabs.selectedSegment == settings_page_tab(SETTINGS_PAGE_INPUT) && settings_page_tab(SETTINGS_PAGE_INPUT) == 1);
+    /* Its tabs (grouped into top-level categories with per-group sub-tabs; no Play group and no VR page in Odyssey). */
+    assert(settings_pages() == 8 && settingsPanel.tabs.segmentCount == 3);
+    { NSArray *groupLabels = @[@"Graphics", @"Controls", @"System"];
+      for (NSInteger g = 0; g < 3; g++) assert([[settingsPanel.tabs labelForSegment:g] isEqualToString:groupLabels[(NSUInteger)g]]); }
+    assert(settingsPanel.tabs.selectedSegment == settings_group_tab_index(SETTINGS_GROUP_CONTROLS));
+    assert(settingsPanel.subTabs && settingsPanel.subTabs.segmentCount == 2 && settingsPanel.subTabs.selectedSegment == 0);
     assert(settings_tab_page(2) == SETTINGS_PAGE_USERS && settings_tab_page(3) == SETTINGS_PAGE_EFFECTS && settings_tab_page(4) == SETTINGS_PAGE_BINDINGS &&
            settings_tab_page(5) == SETTINGS_PAGE_CONTRIB && settings_tab_page(6) == SETTINGS_PAGE_BOARD && settings_tab_page(7) == SETTINGS_PAGE_SHOTS);
     assert(!settings_page_present(SETTINGS_PAGE_VR));
@@ -497,19 +497,26 @@ int main(int argc, const char **argv) { @autoreleasepool {
     [settingsPanel endCapture];
     [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:102 active:YES];
     [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1, .buttons = 1u << 7} time:102.1 active:YES];
-    assert(settingsPanel.page == SETTINGS_PAGE_CONTRIB);   /* the shader tab follows the bindings (585d0734) */
-    { const NSInteger after[] = {SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_DISPLAY};   /* R1 past the last tab wraps to the first */
-      for (int k = 0; k < 3; k++) {
+    assert(settingsPanel.page == SETTINGS_PAGE_USERS);   /* System group follows Controls in visual order */
+    { const NSInteger after[] = {SETTINGS_PAGE_CONTRIB, SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_DISPLAY};   /* R1 past the last page wraps to the first */
+      for (int k = 0; k < 4; k++) {
         [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:102.2 + k active:YES];
         [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1, .buttons = 1u << 7} time:102.3 + k active:YES];
         assert(settingsPanel.page == after[k] && !settingsPanel.pages[(NSUInteger)after[k]].hidden);
       } }
-    { const NSInteger before[] = {SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_BOARD, SETTINGS_PAGE_CONTRIB, SETTINGS_PAGE_BINDINGS};   /* L1 from the first wraps to the last */
-      for (int k = 0; k < 4; k++) {
+    { const NSInteger before[] = {SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_BOARD, SETTINGS_PAGE_CONTRIB, SETTINGS_PAGE_USERS, SETTINGS_PAGE_BINDINGS};   /* L1 from the first wraps to the last */
+      for (int k = 0; k < 5; k++) {
         [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:106 + k active:YES];
         [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1, .buttons = 1u << 6} time:106.1 + k active:YES];
         assert(settingsPanel.page == before[k]);
       } }
+    /* L2 / R2 jump across active top-level groups. */
+    [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:112 active:YES];
+    [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1, .buttons = 1u << 9} time:112.1 active:YES];
+    assert(settings_page_group(settingsPanel.page) == SETTINGS_GROUP_SYSTEM);
+    [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:112.3 active:YES];
+    [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1, .buttons = 1u << 8} time:112.4 active:YES];
+    assert(settingsPanel.page == SETTINGS_PAGE_BINDINGS);
     [settingsPanel selectPage:SETTINGS_PAGE_DISPLAY];
 
     /* Key bindings as drawings (PR #1210): the panel made wider for them; the keyboard and mouse, or the controller,
@@ -519,7 +526,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     for (NSView *v in settingsPanel.controllerTargets) assert(v.layer.borderWidth == 0);   /* nothing looks picked at the opening */
     [settingsPanel selectPage:SETTINGS_PAGE_BINDINGS]; tick();
     assert(settingsPanel.drawings && settingsPanel.page == SETTINGS_PAGE_BINDINGS && settingsPanel.frame.size.width == SETTINGS_WIDE_W);
-    assert(NSContainsRect(window.contentView.bounds, settingsPanel.frame) && settingsPanel.tabs.selectedSegment == settings_page_tab(SETTINGS_PAGE_BINDINGS));
+    assert(NSContainsRect(window.contentView.bounds, settingsPanel.frame) && settingsPanel.tabs.selectedSegment == settings_group_tab_index(SETTINGS_GROUP_CONTROLS));
     assert(!settingsPanel.keyboardDiagram.hidden && settingsPanel.padDiagram.hidden && !settingsPanel.resetButtons[0].hidden && settingsPanel.resetButtons[1].hidden);
     assert([settingsPanel.listToggle.title isEqualToString:@"Show as list"] && [settingsPanel.drawingsHelp.stringValue hasPrefix:@"Click a key"]);
     TOTKKeyboardDiagram *kb = settingsPanel.keyboardDiagram;

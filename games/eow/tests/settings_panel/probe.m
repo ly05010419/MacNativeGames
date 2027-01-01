@@ -153,10 +153,12 @@ int main(int argc, const char **argv) { @autoreleasepool {
     /* The Zelda games' glass (the game shows through, blurred): this game sets no SETTINGS_PANEL_ALPHA of its own. */
     assert(CGColorGetAlpha(settingsPanel.tint.layer.backgroundColor) < 1.0);   /* the system's glass, or the blur before macOS 26 */
 
-    /* The tabs (2026-11-17, as the Zelda games, without a User page, the shader contribution or VR). */
-    assert(settings_pages() == 6 && settingsPanel.tabs.segmentCount == 6);
-    { NSArray *labels = @[@"Display", @"Input", @"Effects", @"Key bindings", @"Performance", @"Screenshots"];
-      for (NSInteger t = 0; t < 6; t++) assert([[settingsPanel.tabs labelForSegment:t] isEqualToString:labels[(NSUInteger)t]]); }
+    /* The tabs (grouped into top-level categories with per-group sub-tabs; no User page, no shader contribution, no Play group, no VR). */
+    assert(settings_pages() == 6 && settingsPanel.tabs.segmentCount == 3);
+    { NSArray *groupLabels = @[@"Graphics", @"Controls", @"System"];
+      for (NSInteger g = 0; g < 3; g++) assert([[settingsPanel.tabs labelForSegment:g] isEqualToString:groupLabels[(NSUInteger)g]]); }
+    assert(settingsPanel.subTabs && settingsPanel.subTabs.segmentCount == 2);
+    assert([[settingsPanel.subTabs labelForSegment:0] isEqualToString:@"Display"] && [[settingsPanel.subTabs labelForSegment:1] isEqualToString:@"Effects"]);
     assert(!settings_page_present(SETTINGS_PAGE_USERS) && !settings_page_present(SETTINGS_PAGE_CONTRIB) && !settings_page_present(SETTINGS_PAGE_VR));
     assert(settings_tab_page(2) == SETTINGS_PAGE_EFFECTS && settings_tab_page(3) == SETTINGS_PAGE_BINDINGS &&
            settings_tab_page(4) == SETTINGS_PAGE_BOARD && settings_tab_page(5) == SETTINGS_PAGE_SHOTS);
@@ -248,10 +250,10 @@ int main(int argc, const char **argv) { @autoreleasepool {
     settings_home_open = probe_home_open; [settingsPanel.homeButton performClick:nil]; settings_home_open = settings_home_open_default;
     assert(homeOpens == 1 && [homeOpened.host isEqualToString:@"127.0.0.1"] && [homeOpened.query containsString:@"game=eow"]);
 
-    /* L1 / R1 go round the six tabs. */
+    /* L1 / R1 go round the six pages in visual group order. */
     [settingsPanel selectPage:SETTINGS_PAGE_DISPLAY];
     [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:100 active:YES];
-    { const NSInteger order[] = {SETTINGS_PAGE_INPUT, SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_BINDINGS, SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_DISPLAY};
+    { const NSInteger order[] = {SETTINGS_PAGE_EFFECTS, SETTINGS_PAGE_INPUT, SETTINGS_PAGE_BINDINGS, SETTINGS_PAGE_BOARD, SETTINGS_PAGE_SHOTS, SETTINGS_PAGE_DISPLAY};
       for (int k = 0; k < 6; k++) {
         [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1} time:100.2 + k active:YES];
         [settingsPanel controllerPad:(RuntimeGamepadState){.connected = 1, .buttons = 1u << 7} time:100.3 + k active:YES];
@@ -272,7 +274,10 @@ int main(int argc, const char **argv) { @autoreleasepool {
 
     /* Chinese labels. */
     setenv("TOTK_UI_LANG", "zh", 1); press(18); assert(settingsOpen);
-    shows(@"手柄类型", @"自动（PlayStation）"); assert([[settingsPanel.tabs labelForSegment:4] isEqualToString:@"性能排行榜"]);
+    shows(@"手柄类型", @"自动（PlayStation）");
+    assert([[settingsPanel.tabs labelForSegment:0] isEqualToString:@"画面"] &&
+           [[settingsPanel.tabs labelForSegment:2] isEqualToString:@"社区与系统"]);
+    assert([settings_page_title(SETTINGS_PAGE_BOARD) isEqualToString:@"性能排行榜"]);
     [settingsPanel.timer invalidate];
     puts("pass: settings panel (key 1 / Esc, six tabs, overlay and box, fixed frame rate and interpolation, rumble, DSU, effects and reset, key bindings and screenshot key and hold, board, screenshots, homepage, L1 / R1, panelshot, Chinese)");
     return 0;
