@@ -51,6 +51,7 @@ static _Atomic uint64_t *tk2_page_word(unsigned off) {
 }
 static uint64_t tk2_page_load(unsigned off) { _Atomic uint64_t *p = tk2_page_word(off); return p ? atomic_load(p) : 0; }
 
+#if !TARGET_OS_IPHONE
 /* The heap overlay of a 3840x2160 or (native 5K, build_app.py --native-5k) 5120x2880 canvas the build made (romfs.c
    loads <romfs-patches-out>/<w>x<h>, the capacity's, when the pool grows): its overlay.json says how many KiB it added,
    so the pool grows by exactly that. */
@@ -64,7 +65,21 @@ static uint64_t tk2_overlay_kib(const char *dir, const char *size) {
     if (!v || !k) { fprintf(stderr, "[totk] Tears of the Kingdom NS2: %s is not a tk2 heap overlay; the game's own heaps\n", path); return 0; }
     return strtoull(k + 13, NULL, 10);
 }
+#endif
 static void tk2_capacity_decide(void) {
+#if TARGET_OS_IPHONE
+    /* iOS keeps the game's own heaps (up to 2560x1440) and never patches the swapchain or loads 4K/5K heap overlays. */
+    tk2_cap_w = TK2_HEAP_W; tk2_cap_h = TK2_HEAP_H;
+    tk2_extra_bytes = 0;
+    fprintf(stderr, "[totk] Tears of the Kingdom NS2 resolution: up to %ux%u (iOS: the game's own heaps)\n", tk2_cap_w, tk2_cap_h);
+    return;
+#else
+    if (getenv("TOTK_EXPORT_IOS")) {
+        tk2_cap_w = TK2_HEAP_W; tk2_cap_h = TK2_HEAP_H;
+        tk2_extra_bytes = 0;
+        fprintf(stderr, "[totk] Tears of the Kingdom NS2 resolution: up to %ux%u (iOS export: the game's own heaps)\n", tk2_cap_w, tk2_cap_h);
+        return;
+    }
     const char *e = getenv("TOTK_OUTPUT_RES");
     if (e && !strcmp(e, "0")) { fprintf(stderr, "[totk] Tears of the Kingdom NS2 resolution: the game's own (TOTK_OUTPUT_RES=0)\n"); return; }
     tk2_cap_w = TK2_HEAP_W; tk2_cap_h = TK2_HEAP_H;
@@ -79,10 +94,12 @@ static void tk2_capacity_decide(void) {
     fprintf(stderr, "[totk] Tears of the Kingdom NS2 resolution: up to %ux%u (%s)\n", tk2_cap_w, tk2_cap_h,
             !kib ? "the game's own heaps; no 3840x2160 heap overlay in this app" :
             tk2_cap_w == 5120 ? "the 5120x2880 heap overlay" : "the 3840x2160 heap overlay");
+#endif
 }
 static void edition_canvas_capacity(unsigned *w, unsigned *h) { pthread_once(&tk2_cap_once, tk2_capacity_decide); *w = tk2_cap_w; *h = tk2_cap_h; }
 
 static void tk2_vr_start(void);   /* below: VR's start size */
+static int edition_canvas_request(unsigned w, unsigned h);
 static void patch_canvas(Module *m, uint64_t block) {
     unsigned cw, ch; edition_canvas_capacity(&cw, &ch);
     if (!cw) return;
@@ -174,6 +191,19 @@ static void patch_canvas(Module *m, uint64_t block) {
     }
     atomic_store(&tk2_canvas_page, page);
     tk2_vr_start();
+#if TARGET_OS_IPHONE
+    {
+        const char *res = getenv("TOTK_OUTPUT_RES");
+        unsigned rw = 0, rh = 0;
+        if (res && *res && strcmp(res, "0") && ns2_parse_resolution(res, &rw, &rh)) edition_canvas_request(rw, rh);
+    }
+#else
+    if (!getenv("TOTK_EXPORT_IOS")) {
+        const char *res = getenv("TOTK_OUTPUT_RES");
+        unsigned rw = 0, rh = 0;
+        if (res && *res && strcmp(res, "0") && ns2_parse_resolution(res, &rw, &rh)) edition_canvas_request(rw, rh);
+    }
+#endif
     fprintf(stderr, "[totk] Tears of the Kingdom NS2 canvas: the settings panel picks it up to %ux%u; veneers main+%#llx, main+%#llx, main+%#llx\n",
             cw, ch, (unsigned long long)own, (unsigned long long)check, (unsigned long long)publish);
 }
@@ -198,6 +228,11 @@ static int edition_canvas_request_own(void) {
    vr_resolution: 1280x1380 by default), asked for at the start and live from the VR page (vr_set_resolution); the resolution
    modes and the window's size are not offered then. A size above this start's heaps is refused (1.4.3: above its 4096x4416
    swapchain); the 3840x2160 overlay holds 1280x1380 to 1792x1932, the 5120x2880 one to 2560x2760. */
+#if TARGET_OS_IPHONE
+static int vr_active(void) { return 0; }
+int runtime_vr_render_size_set(unsigned w, unsigned h) { (void)w; (void)h; return 0; }
+static void tk2_vr_start(void) {}
+#else
 static int vr_active(void);   /* TOTK_VR_CONTROL set: totk_vr_headlook.h */
 int runtime_vr_render_size_set(unsigned w, unsigned h) { return vr_active() && edition_canvas_request(w, h); }
 static void tk2_vr_start(void) {
@@ -208,6 +243,7 @@ static void tk2_vr_start(void) {
     if (w > 0 && h > 0 && edition_canvas_request((unsigned)w, (unsigned)h)) fprintf(stderr, "[vr] Tears of the Kingdom NS2 starts with %dx%d eye targets\n", w, h);
     else fprintf(stderr, "[vr] Tears of the Kingdom NS2: the eye size %dx%d does not fit this start's canvas; the game's own\n", w, h);
 }
+#endif
 
 static uint64_t edition_canvas_own(void) { return tk2_page_load(TK2_PAGE_OWN); }
 static uint64_t edition_canvas_wanted(void) { return tk2_page_load(TK2_PAGE_REQUEST); }
