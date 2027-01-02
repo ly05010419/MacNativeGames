@@ -9,15 +9,36 @@
    header, SNDI infos with 12 reserved bytes after the ids, SNDD destinations, 16-byte padded section).
    Two per-voice Q14 biquads run after resampling, before volume/routing. Delay, reverb, biquad, compressor, auxiliary/capture and limiter effects run on each completed mix in effect order.
    Effect algorithms/layouts follow Ryujinx.Audio (MIT; third_party/licenses/Ryujinx-Audio.txt). */
+#if defined(MNG_AUDIO_SPATIAL) && MNG_AUDIO_SPATIAL && (TARGET_OS_IPHONE || (!defined(GAME_BOTW) && !defined(GAME_NS2)))
+#define AUDIO_HAS_SPATIAL 1
+#else
+#define AUDIO_HAS_SPATIAL 0
+#endif
+
 #include "runtime.h"
 #include "audio_mixer.h"
 #include "audio_reverb.h"
 #include "audio_effects.h"
+#if AUDIO_HAS_SPATIAL
+#include "audio_route.h"
+#include "audio_spatial.h"
+#if TARGET_OS_IPHONE
+#include "audio_ios_route.h"
+#endif
+#endif
 #if defined(GAME_BOTW) || defined(GAME_BOTW2)
 #include "audio_ramp.h"
 #endif
 #include <AudioToolbox/AudioToolbox.h>
+#if AUDIO_HAS_SPATIAL
+#if !TARGET_OS_IPHONE
+#include <CoreAudio/CoreAudio.h>
+#include <dispatch/dispatch.h>
+#endif
+#include <mach/mach.h>
+#endif
 #include <math.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +46,13 @@
 
 #define MAX_FRAME 1024
 #define RING_FRAMES 16384            /* audio frames, ~340 ms at 48 kHz */
+#define MAX_SLICE 4096               /* the most frames one output callback asks for (AUSpatialMixer's input scratch) */
 #define SPLITTER_UNUSED 0xffffffffu
+enum {
+    MIXER_TRANSITION_STEADY  = 0,    /* steady-state playback: full ring counts as overrun, excess backlog counts as trim */
+    MIXER_TRANSITION_ACTIVE  = 1,    /* consumer spinning up / rebuilding: silent transition trim, wall-clock pacing */
+    MIXER_TRANSITION_DROPPED = 2,    /* ACTIVE + output_push dropped on full ring: consumer must flush rd=wr before prefill */
+};
 
 typedef struct { float vol[24]; int32_t dest; uint8_t used; AudrenBiquadFloat biquads[2]; float state[2][2]; } SplitDest;
 typedef struct { int32_t ndest; int32_t *ids; } SplitInfo;
@@ -39,7 +66,28 @@ typedef struct Mixer {
     float *buf; int nbuf, frame;
     int *offset;                                   /* first mix buffer of each mix id */
     SplitInfo *split; int nsplit; SplitDest *dest; int ndest;
-    AudioComponentInstance unit; int unit_ok, rate, channels;
+    AudioComponentInstance unit; int unit_ok, rate, channels;   /* channels: the mix and ring width (6 whenever spatial is on) */
+    int out_ch; _Atomic int consumer; _Atomic unsigned push_inflight;
+    _Atomic int transition;                        /* MIXER_TRANSITION_{STEADY,ACTIVE,DROPPED} */
+    _Atomic float fold[3];
+    float tap_scratch[MAX_SLICE * 2];
+#if AUDIO_HAS_SPATIAL
+    /* Spatial audio (audio_route.h): the route of the current output, the width it sends (out_ch; = channels when legacy),
+       whether spatial routing owns this mixer (spatial_routing, fixed before any consumer starts), whether anything
+       consumes the ring (an AudioUnit or the AVSampleBufferAudioRenderer feeder), the AUSpatialMixer of the speaker route,
+       the system renderer of the headphone route, the game's downmix for the stereo fold. */
+    int spatial_routing;
+    AudioRoute route; uint32_t device; int spatial_blocked;
+#if TARGET_OS_IPHONE
+    int ios_paused;
+#endif
+    AudioComponentInstance spatial_unit; int spatial_ok; void *system_spatial;
+    _Atomic int spatial_dead, tap_rebuilt;
+    float slice_scratch[MAX_SLICE * 6];
+    /* Device-paced mixing: the consumer wakes pace_sem only while the renderer thread is waiting (audio_mixer_pace). */
+    int paced; _Atomic int pace_waiting; _Atomic uint32_t period; AudioPace pace;
+    semaphore_t pace_sem; int pace_sem_ok;
+#endif
     float ring[RING_FRAMES * 6]; _Atomic uint64_t wr, rd, underruns, overruns;
     _Atomic int playing; int ready; _Atomic uint64_t missing_frames, trims, trimmed_frames;
     _Atomic uint64_t flush_until; _Atomic unsigned stop_epoch; unsigned callback_epoch;
@@ -60,38 +108,70 @@ typedef struct Mixer {
 static _Atomic float device_volume = 1.0f;
 static _Atomic int g_active_channels = 0;
 
+#if AUDIO_HAS_SPATIAL
+/* Spatial audio (audio_route.h): TOTK_SPATIAL_AUDIO, else the settings panel's audio-spatial.txt (written only when the
+   row is changed, never here), else off by default (the output as before). TOTK_AUDIO_OFF (no device) keeps the output
+   as before. Read once, before the first renderer opens: the channel count the game is told cannot change while it runs. */
+#define AUDIO_SPATIAL_DEFAULT AUDIO_SPATIAL_OFF
+static pthread_once_t g_spatial_mode_once = PTHREAD_ONCE_INIT;
+static int g_spatial_mode = AUDIO_SPATIAL_OFF;
+static void spatial_on_init_once(void) {
+    const char *env = getenv("TOTK_SPATIAL_AUDIO");
+    char word[32] = {0}, *w = word;
+    if (runtime_setting_word("audio-spatial.txt", word, sizeof word)) {
+        while (*w == ' ' || *w == '\t') w++;
+        size_t n = strlen(w); while (n && (w[n - 1] == '\n' || w[n - 1] == '\r' || w[n - 1] == ' ' || w[n - 1] == '\t')) w[--n] = 0;
+    }
+    if (audio_spatial_parse(env) == AUDIO_SPATIAL_UNKNOWN) fprintf(stderr, "[totk-audio] 【红】TOTK_SPATIAL_AUDIO=%s is not auto or 0: ignored\n", env);
+    if (audio_spatial_parse(w) == AUDIO_SPATIAL_UNKNOWN) fprintf(stderr, "[totk-audio] 【红】audio-spatial.txt says \"%s\", not auto or off: ignored\n", w);
+    int mode = audio_spatial_mode(env, w, AUDIO_SPATIAL_DEFAULT);
+    if (getenv("TOTK_AUDIO_OFF")) mode = AUDIO_SPATIAL_OFF;
+    g_spatial_mode = mode;
+    fprintf(stderr, "[audio] spatial audio %s (%s)\n", mode == AUDIO_SPATIAL_AUTO ? "auto" : "off",
+            audio_spatial_parse(env) >= 0 ? "TOTK_SPATIAL_AUDIO" : audio_spatial_parse(w) >= 0 ? "audio-spatial.txt" :
+            getenv("TOTK_AUDIO_OFF") ? "TOTK_AUDIO_OFF" : "default");
+}
+static int spatial_on(void) {
+    pthread_once(&g_spatial_mode_once, spatial_on_init_once);
+    return g_spatial_mode;
+}
+#endif
+
 #if !TARGET_OS_IPHONE
 /* Whether the output device's own channel layout has a centre and an LFE channel (after PR #1224): a channel count of 6
    or more alone also matches a recording interface or an 8-channel HDMI output wired to two speakers, where 5.1 would
    send the dialogue (centre) and the surrounds to channels nobody hears. A layout that cannot be read counts as stereo;
    TOTK_AUDIO_CHANNELS=6 forces 5.1. */
-static int layout_has_centre_and_lfe(AudioComponentInstance unit) {
-    UInt32 size = 0; Boolean writable = false;
-    if (AudioUnitGetPropertyInfo(unit, kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Output, 0, &size, &writable) != noErr ||
-        size < sizeof(AudioChannelLayout)) return 0;
-    AudioChannelLayout *layout = malloc(size), *expanded = NULL;
-    if (!layout || AudioUnitGetProperty(unit, kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Output, 0, layout, &size) != noErr) {
-        free(layout); return 0;
-    }
-    const AudioChannelLayout *use = layout;
-    if (layout->mChannelLayoutTag == kAudioChannelLayoutTag_UseChannelBitmap) {
-        int found = (layout->mChannelBitmap & kAudioChannelBit_Center) && (layout->mChannelBitmap & kAudioChannelBit_LFEScreen);
-        free(layout); return found;
-    }
+static int channel_layout_has_centre_and_lfe(const AudioChannelLayout *layout) {   /* the unit's or the device's */
+    const AudioChannelLayout *use = layout; AudioChannelLayout *expanded = NULL;
+    if (layout->mChannelLayoutTag == kAudioChannelLayoutTag_UseChannelBitmap)
+        return (layout->mChannelBitmap & kAudioChannelBit_Center) && (layout->mChannelBitmap & kAudioChannelBit_LFEScreen);
     if (layout->mChannelLayoutTag != kAudioChannelLayoutTag_UseChannelDescriptions) {   /* a named layout: its channels */
         AudioChannelLayoutTag tag = layout->mChannelLayoutTag; UInt32 esize = 0;
         if (AudioFormatGetPropertyInfo(kAudioFormatProperty_ChannelLayoutForTag, sizeof tag, &tag, &esize) == noErr &&
             esize >= sizeof(AudioChannelLayout) && (expanded = malloc(esize)) &&
             AudioFormatGetProperty(kAudioFormatProperty_ChannelLayoutForTag, sizeof tag, &tag, &esize, expanded) == noErr) use = expanded;
-        else { free(expanded); free(layout); return 0; }
+        else { free(expanded); return 0; }
     }
     int centre = 0, lfe = 0;
     for (UInt32 i = 0; i < use->mNumberChannelDescriptions; i++) {
         centre |= use->mChannelDescriptions[i].mChannelLabel == kAudioChannelLabel_Center;
         lfe |= use->mChannelDescriptions[i].mChannelLabel == kAudioChannelLabel_LFEScreen;
     }
-    free(expanded); free(layout);
+    free(expanded);
     return centre && lfe;
+}
+static int layout_has_centre_and_lfe(AudioComponentInstance unit) {
+    UInt32 size = 0; Boolean writable = false;
+    if (AudioUnitGetPropertyInfo(unit, kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Output, 0, &size, &writable) != noErr ||
+        size < sizeof(AudioChannelLayout)) return 0;
+    AudioChannelLayout *layout = malloc(size);
+    if (!layout || AudioUnitGetProperty(unit, kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Output, 0, layout, &size) != noErr) {
+        free(layout); return 0;
+    }
+    int found = channel_layout_has_centre_and_lfe(layout);
+    free(layout);
+    return found;
 }
 #endif
 
@@ -140,10 +220,31 @@ static int detect_system_channels(void) {
 static int get_active_channel_count(void) {
     int cur = atomic_load(&g_active_channels);
     if (cur == 2 || cur == 6) return cur;
+#if AUDIO_HAS_SPATIAL
+    if (spatial_on()) {   /* the game renders 5.1 whatever the device; the output routes it (audio_route.h) */
+        int n = audio_spatial_game_channels(getenv("TOTK_AUDIO_CHANNELS"));
+        atomic_store(&g_active_channels, n);
+        fprintf(stderr, "[totk-audio] Number of audio channel detected: %d (spatial audio: the game renders %s; fixed for this run)\n",
+                n, n == 6 ? "5.1" : "stereo, TOTK_AUDIO_CHANNELS=2");
+        return n;
+    }
+#endif
     int det = detect_system_channels();
     atomic_store(&g_active_channels, det);
     fprintf(stderr, "[totk-audio] Number of audio channel detected: %d\n", det);
     return det;
+}
+
+int audio_mixer_active_channels(void) {
+    return get_active_channel_count();
+}
+
+int runtime_audio_spatial_enabled(void) {
+#if AUDIO_HAS_SPATIAL
+    return spatial_on() == AUDIO_SPATIAL_AUTO;
+#else
+    return 0;
+#endif
 }
 
 static unsigned audio_revision(const AudioRenderer *r) { unsigned byte=r->revision>>24;return byte>='0'?byte-'0':0; }
@@ -193,7 +294,14 @@ static int prefill_blocks_for(const char *e) {
     if (end == e || *end || !(ms >= 0) || ms > 500) return -1;
     return (int)ceil(ms / 5.0);
 }
+#ifdef AUDIO_MIXER_TEST_HOOKS
+static int g_test_prefill_blocks = -1;
+static void (*g_test_push_noconsumer_hook)(Mixer *m);
+#endif
 static int prefill_blocks(void) {   // read once before the device starts (audio_mixer_open); the callback only reads it
+#ifdef AUDIO_MIXER_TEST_HOOKS
+    if (g_test_prefill_blocks >= 0) return g_test_prefill_blocks;
+#endif
     static int blocks = -2;
     if (blocks == -2) {
         const char *e = getenv("TOTK_AUDIO_PREFILL_MS"); int b = prefill_blocks_for(e);
@@ -205,70 +313,262 @@ static int prefill_blocks(void) {   // read once before the device starts (audio
 }
 /* VR (zeldaVR): the headset's audio taps the mix here, on the CoreAudio thread (lock-free on its side); it may silence
    the Mac's output while the headset plays it. Set by third_party/d2r_gfx/gfx/nvn/totk_vr.m. */
-void (*runtime_audio_tap)(float *out, unsigned frames, int rate);
+typedef void (*RuntimeAudioTap)(float *out, unsigned frames, int rate);
+_Atomic RuntimeAudioTap runtime_audio_tap;
 /* Silent from the start until the shader warm-up is over (nvn_mtl.m warm_start releases it on every way out): the game
    runs before its first draw loads the shader map and during the warm-up that holds its first frame, and its producer,
    paced by the wall clock, fills the ring with the title's ambience, heard alone behind the start-up screen (iPhone,
    2026-10-29: water / wind in a loop under "shader cache ready" and "warming"). What it writes meanwhile is dropped. */
 static _Atomic int g_audio_hold = 1;
-void runtime_audio_hold(int on) { atomic_store_explicit(&g_audio_hold, on != 0, memory_order_release); }
-static OSStatus pull(void *ctx, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts, UInt32 bus, UInt32 frames, AudioBufferList *io) {
-    (void)flags; (void)ts; (void)bus;
-    Mixer *m = ctx; float *out = io->mBuffers[0].mData;
+void runtime_audio_hold(int on) { atomic_store_explicit(&g_audio_hold, on != 0, memory_order_seq_cst); }
+static void pace_wake(Mixer *m) {
+#if AUDIO_HAS_SPATIAL
+    if (m->pace_sem_ok && atomic_exchange_explicit(&m->pace_waiting, 0, memory_order_seq_cst))
+        semaphore_signal(m->pace_sem);
+#else
+    (void)m;
+#endif
+}
+/* Serializes consumer startup/teardown against output_push()'s !consumer rd tracking: consumer_activate() publishes
+   transition=ACTIVE before consumer=1 and drains any in-flight output_push() before resetting rd=wr and starting the
+   new AudioUnit or spatial feeder thread, so an older output_push() that observed consumer==0 can never clobber rd
+   afterwards, and any slow synchronous start_renderer() (>341 ms) never counts spurious ring overruns. */
+static void consumer_activate(Mixer *m) {
+    atomic_store_explicit(&m->transition, MIXER_TRANSITION_ACTIVE, memory_order_seq_cst);
+    atomic_store_explicit(&m->consumer, 1, memory_order_seq_cst);
+    while (atomic_load_explicit(&m->push_inflight, memory_order_seq_cst) != 0)
+        sched_yield();
+    m->ready = 0;
+    atomic_store_explicit(&m->rd, atomic_load_explicit(&m->wr, memory_order_acquire), memory_order_seq_cst);
+    pace_wake(m);
+}
+static void consumer_deactivate(Mixer *m) {
+    m->ready = 0;
+    atomic_store_explicit(&m->consumer, 0, memory_order_seq_cst);
+    atomic_store_explicit(&m->transition, MIXER_TRANSITION_STEADY, memory_order_seq_cst);
+}
+/* Whole-block ring capacity: output_push() writes in m->frame chunks and rejects a push when wr + frame - rd >
+   RING_FRAMES, so the ring can hold at most floor(RING_FRAMES / m->frame) * m->frame frames (16320 for 240f blocks).
+   Clamping prefill and pace target to this cap ensures high TOTK_AUDIO_PREFILL_MS (up to 500 ms) still reaches ready. */
+static inline uint64_t mixer_ring_cap(const Mixer *m) {
+    return m->frame > 0 ? (RING_FRAMES / (uint64_t)m->frame) * (uint64_t)m->frame : RING_FRAMES;
+}
+/* Prefill upper bound for a consumer pulling `pull_frames`: leaves at least max(pull_frames + m->frame, 4 * m->frame)
+   rounded up to whole m->frame blocks of headroom below mixer_ring_cap so multi-block callbacks (e.g. 512f pulling
+   every 2-3 pushes of 240f) with high TOTK_AUDIO_PREFILL_MS (up to 500 ms) reach ready without overflowing the ring. */
+static inline uint64_t mixer_prefill_cap(const Mixer *m, uint64_t pull_frames) {
+    uint64_t ring_cap = mixer_ring_cap(m);
+    uint64_t frame = m->frame > 0 ? (uint64_t)m->frame : 1u;
+    uint64_t reserve = pull_frames + frame;
+    if (reserve < frame * 4u) reserve = frame * 4u;
+    reserve = ((reserve + frame - 1u) / frame) * frame;
+    uint64_t cap = ring_cap > reserve ? ring_cap - reserve : ring_cap;
+    if (cap < pull_frames) cap = pull_frames;
+    if (cap > ring_cap) cap = ring_cap;
+    return cap;
+}
+static void mixer_fold_coefs(Mixer *m, float coef[3]) {
+    coef[0] = atomic_load_explicit(&m->fold[0], memory_order_relaxed);
+    coef[1] = atomic_load_explicit(&m->fold[1], memory_order_relaxed);
+    coef[2] = atomic_load_explicit(&m->fold[2], memory_order_relaxed);
+    if (coef[0] == 0.0f && coef[1] == 0.0f && coef[2] == 0.0f) {
+        coef[0] = 1.0f; coef[1] = 0.7071f; coef[2] = 0.7071f;
+    }
+}
+static inline void fold_51_frame(const float *in, const float coef[3], float *l, float *r) {
+#if AUDIO_HAS_SPATIAL
+    audio_fold_51(in, coef, l, r);
+#else
+    float c = coef[1] * in[2];
+    float a = coef[0] * in[0] + c + coef[2] * in[4], b = coef[0] * in[1] + c + coef[2] * in[5];
+    *l = a > 1.0f ? 1.0f : a < -1.0f ? -1.0f : a;
+    *r = b > 1.0f ? 1.0f : b < -1.0f ? -1.0f : b;
+#endif
+}
+/* One read of the ring for whichever consumer the output has (the AudioUnit's callback, AUSpatialMixer's input, the
+   AVSampleBufferAudioRenderer feeder): `frames` frames out_ch wide into out. The ring is m->channels wide: the same width
+   is copied; 5.1 to stereo is folded with the game's downmix (audio_fold_51, the spatial stereo route). The start and
+   re-start prefill, the backlog trim after a stall and the zero fill on an underrun are as before. Real-time safe
+   (atomics only); it signals pace_sem only when the device-paced renderer thread is actively waiting. */
+static void ring_read(Mixer *m, float *out, UInt32 frames, int out_ch) {
     int ch = m->channels ? m->channels : 2;
     atomic_fetch_add(&m->callback_frames,frames);
     unsigned epoch=atomic_load_explicit(&m->stop_epoch,memory_order_acquire);
     uint64_t rd = atomic_load(&m->rd), wr = atomic_load_explicit(&m->wr, memory_order_acquire), have = wr - rd;
-    if(epoch!=m->callback_epoch){uint64_t until=atomic_load_explicit(&m->flush_until,memory_order_acquire);if(until>rd){rd=until<wr?until:wr;atomic_store_explicit(&m->rd,rd,memory_order_release);}have=wr-rd;m->callback_epoch=epoch;m->ready=0;}
+    if(epoch!=m->callback_epoch){uint64_t until=atomic_load_explicit(&m->flush_until,memory_order_acquire);if(until>rd){rd=until<wr?until:wr;atomic_store_explicit(&m->rd,rd,memory_order_seq_cst);}have=wr-rd;m->callback_epoch=epoch;m->ready=0;}
     if(!atomic_load_explicit(&m->playing,memory_order_acquire)||atomic_load_explicit(&g_audio_hold,memory_order_acquire)){
-        memset(out,0,(size_t)frames*(size_t)ch*sizeof(float));m->ready=0;atomic_store_explicit(&m->rd,wr,memory_order_release);return noErr;
+        memset(out,0,(size_t)frames*(size_t)out_ch*sizeof(float));m->ready=0;atomic_store_explicit(&m->rd,wr,memory_order_seq_cst);
+        int dropped = MIXER_TRANSITION_DROPPED;
+        (void)atomic_compare_exchange_strong_explicit(&m->transition, &dropped, MIXER_TRANSITION_ACTIVE,
+                                                      memory_order_seq_cst, memory_order_relaxed);
+        pace_wake(m);
+        return;
     }
-    uint64_t prefill=(uint64_t)m->frame*(uint64_t)prefill_blocks();if(prefill<frames)prefill=frames;if(prefill>RING_FRAMES)prefill=RING_FRAMES;
+    uint64_t prefill_cap = mixer_prefill_cap(m, frames);
+#if AUDIO_HAS_SPATIAL
+    uint64_t prefill = audio_prefill_frames((uint64_t)m->frame * (uint64_t)prefill_blocks(), frames, prefill_cap);
+#else
+    uint64_t prefill=(uint64_t)m->frame*(uint64_t)prefill_blocks();if(prefill<frames)prefill=frames;if(prefill>prefill_cap)prefill=prefill_cap;
+#endif
     if(!m->ready){
+        int tr = atomic_load_explicit(&m->transition, memory_order_acquire);
+        /* If output_push silently dropped frames while the ring sat full during a slow transition (e.g. start_renderer
+           blocking >341 ms), flush stale pre-drop frames and return to ACTIVE so playback waits cleanly for fresh prefill. */
+        if (tr == MIXER_TRANSITION_DROPPED) {
+            if (rd != wr) atomic_store_explicit(&m->rd, wr, memory_order_seq_cst);
+            atomic_store_explicit(&m->transition, MIXER_TRANSITION_ACTIVE, memory_order_seq_cst);
+            memset(out, 0, (size_t)frames * (size_t)out_ch * sizeof(float));
+            pace_wake(m);
+            return;
+        }
         /* prefill_blocks() 5-ms blocks (default four, 20 ms) of scheduling headroom for the producer.
            A real underrun still counts and requires a fresh prefill. */
-        if(have<prefill){memset(out,0,(size_t)frames*(size_t)ch*sizeof(float));return noErr;}
+        if(have<prefill){memset(out,0,(size_t)frames*(size_t)out_ch*sizeof(float));return;}
+        if (tr == MIXER_TRANSITION_ACTIVE) {
+            if (!atomic_compare_exchange_strong_explicit(&m->transition, &tr, MIXER_TRANSITION_STEADY,
+                                                         memory_order_acq_rel, memory_order_acquire)) {
+                /* output_push flipped ACTIVE -> DROPPED concurrently on a full ring: flush stale frames and retry. */
+                if (tr == MIXER_TRANSITION_DROPPED) {
+                    if (rd != wr) atomic_store_explicit(&m->rd, wr, memory_order_seq_cst);
+                    atomic_store_explicit(&m->transition, MIXER_TRANSITION_ACTIVE, memory_order_seq_cst);
+                    memset(out, 0, (size_t)frames * (size_t)out_ch * sizeof(float));
+                    pace_wake(m);
+                    return;
+                }
+            } else if (have > prefill) {
+                /* Smoothly drop stale transition backlog accumulated while a newly opened or rebuilt output was
+                   spinning up, without recording it as a mid-playback stall trim. */
+                rd = wr - prefill;
+                have = prefill;
+            }
+        }
         m->ready=1;
     }
     /* After a device stall (Bluetooth, CoreAudio) the producer, paced by the wall clock, keeps the backlog it built up:
-       drop all but the prefill once it passes prefill + 30 ms, so the delay does not stay (counted in the output level line). */
-    uint64_t max_backlog = prefill + (uint64_t)m->frame * 6u;
-    if (m->unit_ok && have > max_backlog) {
+       drop all but the prefill once it passes prefill + 30 ms, so the delay does not stay (counted in the output level line).
+       Device-paced, the backlog stays at the prefill plus one device period; the trim is then only for a stall the pacing
+       did not absorb. */
+    uint64_t headroom = (uint64_t)m->frame * 6u;
+    if ((uint64_t)frames + (uint64_t)m->frame * 2u > headroom) headroom = (uint64_t)frames + (uint64_t)m->frame * 2u;
+    uint64_t max_backlog = prefill + headroom;
+    if (atomic_load_explicit(&m->consumer, memory_order_relaxed) && have > max_backlog) {
         atomic_fetch_add(&m->trims, 1); atomic_fetch_add(&m->trimmed_frames, have - prefill);
         rd = wr - prefill;
         have = prefill;
     }
     UInt32 n = frames < have ? frames : (UInt32)have;
     uint64_t nonzero=0;
-    for (UInt32 i = 0; i < n; i++) {
-        uint64_t k = (rd + i) % RING_FRAMES;
-        int frame_nz = 0;
-        for (int c = 0; c < ch; c++) {
-            float s = m->ring[ch * k + c];
-            out[ch * i + c] = s;
-            if (s != 0) frame_nz = 1;
+    if (out_ch == ch) {
+        for (UInt32 i = 0; i < n; i++) {
+            uint64_t k = (rd + i) % RING_FRAMES;
+            int frame_nz = 0;
+            for (int c = 0; c < ch; c++) {
+                float s = m->ring[ch * k + c];
+                out[ch * i + c] = s;
+                if (s != 0) frame_nz = 1;
+            }
+            if (frame_nz) nonzero++;
         }
-        if (frame_nz) nonzero++;
+    } else if (ch == 6 && out_ch == 2) {
+        float coef[3]; mixer_fold_coefs(m, coef);
+        for (UInt32 i = 0; i < n; i++) {
+            const float *f = &m->ring[6 * ((rd + i) % RING_FRAMES)];
+            fold_51_frame(f, coef, &out[2 * i], &out[2 * i + 1]);
+            if (out[2 * i] != 0 || out[2 * i + 1] != 0) nonzero++;
+        }
+    } else {   /* any other pair of widths (not used by a route): the common channels, the rest silent */
+        for (UInt32 i = 0; i < n; i++) {
+            uint64_t k = (rd + i) % RING_FRAMES;
+            for (int c = 0; c < out_ch; c++) out[out_ch * i + c] = c < ch ? m->ring[ch * k + c] : 0.0f;
+        }
     }
     atomic_fetch_add(&m->callback_nonzero,nonzero);
-    if (n < frames) { memset(out + (size_t)ch * n, 0, (size_t)(frames - n) * (size_t)ch * sizeof(float));atomic_fetch_add(&m->underruns,1);atomic_fetch_add(&m->missing_frames,frames-n);m->ready=0; }
-    atomic_store_explicit(&m->rd, rd + n, memory_order_release);
-    void (*tap)(float *, unsigned, int) = runtime_audio_tap;
-    if (tap) tap(out, frames, m->rate);
+    if (n < frames) { memset(out + (size_t)out_ch * n, 0, (size_t)(frames - n) * (size_t)out_ch * sizeof(float));atomic_fetch_add(&m->underruns,1);atomic_fetch_add(&m->missing_frames,frames-n);m->ready=0; }
+    atomic_store_explicit(&m->rd, rd + n, memory_order_seq_cst);
+    if (n > 0) pace_wake(m);
+}
+#if TARGET_OS_IPHONE
+#define AUDIO_OUTPUT_SUBTYPE kAudioUnitSubType_RemoteIO
+#else
+#define AUDIO_OUTPUT_SUBTYPE kAudioUnitSubType_DefaultOutput
+#endif
+#if AUDIO_HAS_SPATIAL && !TARGET_OS_IPHONE
+static dispatch_queue_t g_route_queue;
+static void output_route_changed(void *unused);
+#endif
+/* 6-channel output (legacy 5.1 or a spatial 6-channel route) with a stereo VR tap (zeldaVR totk_vr.m): fold each 5.1
+   frame to stereo for the tap, then apply retention or muting explicitly across all 6 active channels — if the tap left
+   the stereo buffer untouched (headset disconnected or TOTK_VR_AUDIO_MAC=1), retain all 6 discrete channels intact
+   (including LFE); if the tap zeroed the stereo buffer to mute the Mac, zero all 6 channels; if a custom tap rewrote
+   the stereo samples, place them in FL/FR with C/LFE/RL/RR cleared. */
+static void audio_tap_6ch(Mixer *m, float *buf6, UInt32 frames, RuntimeAudioTap tap) {
+    float coef[3]; mixer_fold_coefs(m, coef);
+    UInt32 done = 0;
+    while (done < frames) {
+        UInt32 chunk = frames - done;
+        if (chunk > MAX_SLICE) chunk = MAX_SLICE;
+        float *st = m->tap_scratch;
+        for (UInt32 i = 0; i < chunk; i++)
+            fold_51_frame(&buf6[6 * (done + i)], coef, &st[2 * i], &st[2 * i + 1]);
+        uint32_t before0 = 0;
+        if (chunk > 0) {
+            memcpy(&before0, &st[0], sizeof before0);
+            if (before0 == 0) {   /* -0.0f sentinel: compares/converts as 0.0f, overwritten to +0.0f by memset(st, 0, ...) */
+                before0 = 0x80000000u;
+                memcpy(&st[0], &before0, sizeof before0);
+            }
+        }
+        tap(st, chunk, m->rate);
+        if (chunk > 0) {
+            uint32_t after0 = 0;
+            memcpy(&after0, &st[0], sizeof after0);
+            int all_pos_zero = (after0 == 0);
+            for (UInt32 k = 1; all_pos_zero && k < chunk * 2; k++) {
+                uint32_t b; memcpy(&b, &st[k], sizeof b);
+                if (b != 0) all_pos_zero = 0;
+            }
+            if (all_pos_zero) {
+                memset(&buf6[6 * done], 0, (size_t)chunk * 6 * sizeof(float));
+            } else if (after0 != before0) {
+                for (UInt32 i = 0; i < chunk; i++) {
+                    float *f = &buf6[6 * (done + i)];
+                    f[0] = st[2 * i]; f[1] = st[2 * i + 1];
+                    f[2] = f[3] = f[4] = f[5] = 0.0f;
+                }
+            }
+        }
+        done += chunk;
+    }
+#if AUDIO_HAS_SPATIAL
+    if (m->spatial_routing && !atomic_exchange_explicit(&m->tap_rebuilt, 1, memory_order_relaxed)) {
+#if TARGET_OS_IPHONE
+        audio_ios_route_dispatch(AUDIO_IOS_EVENT_ROUTE_CHANGED, "vr tap installed");
+#else
+        if (g_route_queue) dispatch_async_f(g_route_queue, NULL, output_route_changed);
+#endif
+    }
+#endif
+}
+static OSStatus pull(void *ctx, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts, UInt32 bus, UInt32 frames, AudioBufferList *io) {
+    (void)flags; (void)ts; (void)bus;
+    Mixer *m = ctx; float *out = io->mBuffers[0].mData;
+    int out_ch = m->out_ch ? m->out_ch : m->channels ? m->channels : 2;
+    ring_read(m, out, frames, out_ch);
+    RuntimeAudioTap tap = atomic_load_explicit(&runtime_audio_tap, memory_order_acquire);
+    if (tap) {
+        if (out_ch == 2) tap(out, frames, m->rate);
+        else if (out_ch == 6) audio_tap_6ch(m, out, frames, tap);
+    }
     return noErr;
 }
-static void output_open(Mixer *m, int rate) {
+static void output_open_legacy(Mixer *m, int rate) {
     if (getenv("TOTK_AUDIO_OFF")) {
         const char *env = getenv("TOTK_AUDIO_CHANNELS");
         m->channels = (env && !strcmp(env, "6")) ? 6 : 2;
         fprintf(stderr, "[totk-audio] TOTK_AUDIO_OFF: mixing without a CoreAudio device (%d channels)\n", m->channels);
         return;
     }
-#if TARGET_OS_IPHONE
-    AudioComponentDescription d = {kAudioUnitType_Output, kAudioUnitSubType_RemoteIO, kAudioUnitManufacturer_Apple, 0, 0};   /* session set up by the app */
-#else
-    AudioComponentDescription d = {kAudioUnitType_Output, kAudioUnitSubType_DefaultOutput, kAudioUnitManufacturer_Apple, 0, 0};
-#endif
+    AudioComponentDescription d = {kAudioUnitType_Output, AUDIO_OUTPUT_SUBTYPE, kAudioUnitManufacturer_Apple, 0, 0};
     AudioComponent c = AudioComponentFindNext(NULL, &d);
     if (!c || AudioComponentInstanceNew(c, &m->unit)) {
         m->channels = 2;
@@ -286,7 +586,8 @@ static void output_open(Mixer *m, int rate) {
             kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
             24, 1, 24, 6, 32, 0
         };
-        m->channels = 6;
+        m->channels = 6; m->out_ch = 6;
+        consumer_activate(m);
         err = AudioUnitSetProperty(m->unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &f6, sizeof f6);
         if (!err) {
             AudioChannelLayout layout = {0};
@@ -301,6 +602,7 @@ static void output_open(Mixer *m, int rate) {
             fprintf(stderr, "[totk-audio] 5.1 output setup failed (%d), falling back to stereo\n", (int)err);
             AudioOutputUnitStop(m->unit);
             AudioUnitUninitialize(m->unit);
+            consumer_deactivate(m);
             target_ch = 2;
         }
     }
@@ -311,7 +613,8 @@ static void output_open(Mixer *m, int rate) {
             kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
             8, 1, 8, 2, 32, 0
         };
-        m->channels = 2;
+        m->channels = 2; m->out_ch = 2;
+        consumer_activate(m);
         err = AudioUnitSetProperty(m->unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &f2, sizeof f2);
         if (!err) err = AudioUnitSetProperty(m->unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb);
         if (!err) err = AudioUnitInitialize(m->unit);
@@ -321,40 +624,834 @@ static void output_open(Mixer *m, int rate) {
     if (err) {
         fprintf(stderr, "[totk-audio] 【红】CoreAudio output setup failed: mixing without sound\n");
         AudioComponentInstanceDispose(m->unit);
-        m->channels = 2;
+        m->unit = NULL;
+        m->channels = 2; m->out_ch = 2;
+        consumer_deactivate(m);
         return;
     }
     m->unit_ok = 1;
     atomic_store(&g_active_channels, m->channels);
     fprintf(stderr, "[totk-audio] CoreAudio output %d Hz %s (%d channels)\n", rate, m->channels == 6 ? "5.1 surround" : "stereo", m->channels);
 }
+static pthread_mutex_t g_out_mu = PTHREAD_MUTEX_INITIALIZER;
+static Mixer *g_out[4];
+/* ---------- Spatial audio routes (macOS & iOS/iPadOS; audio_route.h) ---------- */
+#if AUDIO_HAS_SPATIAL
+#ifdef AUDIO_MIXER_TEST_HOOKS
+static int (*g_test_open_direct)(Mixer *m, int out_ch);
+#endif
+#if !TARGET_OS_IPHONE
+static int hal_get(AudioObjectID o, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope, void *data, UInt32 size) {
+    AudioObjectPropertyAddress a = {sel, scope, kAudioObjectPropertyElementMain}; UInt32 n = size;
+    return AudioObjectGetPropertyData(o, &a, 0, NULL, &n, data) == noErr && n == size;
+}
+static void *hal_get_all(AudioObjectID o, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope, UInt32 *size) {
+    AudioObjectPropertyAddress a = {sel, scope, kAudioObjectPropertyElementMain}; *size = 0;
+    if (AudioObjectGetPropertyDataSize(o, &a, 0, NULL, size) != noErr || !*size) return NULL;
+    void *d = malloc(*size);
+    if (d && AudioObjectGetPropertyData(o, &a, 0, NULL, size, d) != noErr) { free(d); d = NULL; }
+    return d;
+}
+/* The default output device and what the route decision needs (read-only HAL queries; no unit, no I/O). */
+#ifdef AUDIO_MIXER_TEST_HOOKS
+static int (*g_test_query_output)(AudioObjectID *id, char *name, size_t name_size, AudioDeviceInfo *out);
+#endif
+static AudioDeviceInfo query_default_output(AudioObjectID *id, char *name, size_t name_size) {
+#ifdef AUDIO_MIXER_TEST_HOOKS
+    if (g_test_query_output) { AudioDeviceInfo d = {0}; g_test_query_output(id, name, name_size, &d); return d; }
+#endif
+    AudioDeviceInfo info = {0}; *id = 0; snprintf(name, name_size, "?");
+    if (!hal_get(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, id, sizeof *id) || !*id) return info;
+    info.present = 1;
+    CFStringRef cf = NULL;
+    if (hal_get(*id, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, &cf, sizeof cf) && cf) {
+        CFStringGetCString(cf, name, (CFIndex)name_size, kCFStringEncodingUTF8); CFRelease(cf);
+    }
+    UInt32 v = 0;
+    if (hal_get(*id, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, &v, sizeof v)) info.transport = v;
+    v = 0;
+    if (hal_get(*id, kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput, &v, sizeof v)) info.data_source = v;
+    UInt32 size = 0;
+    AudioBufferList *config = hal_get_all(*id, kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput, &size);
+    if (config && size >= offsetof(AudioBufferList, mBuffers))
+        for (UInt32 i = 0; i < config->mNumberBuffers && offsetof(AudioBufferList, mBuffers) + (i + 1) * sizeof(AudioBuffer) <= size; i++)
+            info.channels += (int)config->mBuffers[i].mNumberChannels;
+    free(config);
+    AudioChannelLayout *layout = hal_get_all(*id, kAudioDevicePropertyPreferredChannelLayout, kAudioObjectPropertyScopeOutput, &size);
+    if (layout && size >= sizeof(AudioChannelLayout) &&
+        size >= offsetof(AudioChannelLayout, mChannelDescriptions) + layout->mNumberChannelDescriptions * sizeof(AudioChannelDescription))
+        info.centre_lfe = channel_layout_has_centre_and_lfe(layout);
+    free(layout);
+    return info;
+}
+/* The device period: the renderer's frame (240 frames, 5 ms at 48 kHz) asked for, within the device's range; what the
+   device took is what the pacing counts with (512, the usual default, if it cannot be read). */
+static void set_buffer_frames(Mixer *m, AudioComponentInstance u) {
+    AudioObjectID dev = 0; UInt32 sz = sizeof dev; AudioValueRange range = {0, 0};
+    if (AudioUnitGetProperty(u, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev, &sz) == noErr && dev)
+        (void)hal_get(dev, kAudioDevicePropertyBufferFrameSizeRange, kAudioObjectPropertyScopeGlobal, &range, sizeof range);
+    UInt32 want = audio_buffer_frames((uint32_t)m->frame, range.mMinimum, range.mMaximum), got = 0;
+    OSStatus err = AudioUnitSetProperty(u, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &want, sizeof want);
+    sz = sizeof got;
+    if (AudioUnitGetProperty(u, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &got, &sz) != noErr || !got) got = 512;
+    if (err) fprintf(stderr, "[totk-audio] device buffer of %u frames not accepted (%d): %u\n", (unsigned)want, (int)err, (unsigned)got);
+    atomic_store(&m->period, got);
+}
+#else
+static uint32_t fnv1a_u32(const char *s) {
+    if (!s || !*s) return 0;
+    uint32_t h = 0x811c9dc5u;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h ^= (uint32_t)*p;
+        h *= 0x01000193u;
+    }
+    return h ? h : 1u;
+}
+#endif
+static void fourcc_text(uint32_t v, char out[5]) {
+    for (int i = 0; i < 4; i++) { char c = (char)(v >> (24 - 8 * i)); out[i] = c >= 32 && c < 127 ? c : '.'; }
+    out[4] = 0;
+}
+static AudioRoute route_for(Mixer *m, const AudioDeviceInfo *dev) {
+    AudioRouteInputs in = {.spatial = AUDIO_SPATIAL_AUTO, .tap = atomic_load_explicit(&runtime_audio_tap, memory_order_acquire) != NULL,
+                           .system_spatial_ok = !m->spatial_blocked && audio_system_spatial_available(),
+                           .speaker_spatial_ok = 1};
+    AudioRoute r = audio_route_decide(&in, dev);
+    if (m->channels != 6 && r != AUDIO_ROUTE_NONE) r = AUDIO_ROUTE_STEREO;   /* TOTK_AUDIO_CHANNELS=2: a stereo mix */
+    return r;
+}
+static int new_unit(AudioComponentInstance *u, OSType type, OSType subtype) {
+    AudioComponentDescription d = {type, subtype, kAudioUnitManufacturer_Apple, 0, 0};
+    AudioComponent c = AudioComponentFindNext(NULL, &d);
+    *u = NULL;
+    return c && AudioComponentInstanceNew(c, u) == noErr && *u;
+}
+static void free_unit(AudioComponentInstance u, int initialized) {
+    if (!u) return;
+    if (initialized) { AudioOutputUnitStop(u); AudioUnitUninitialize(u); }
+    AudioComponentInstanceDispose(u);
+}
+static int env_int(const char *name, int fallback, int lo, int hi) {
+    const char *e = getenv(name); char *end;
+    if (!e || !*e) return fallback;
+    long v = strtol(e, &end, 10);
+    if (*end || v < lo || v > hi) { fprintf(stderr, "[totk-audio] 【红】%s=%s is not %d..%d: using %d\n", name, e, lo, hi, fallback); return fallback; }
+    return (int)v;
+}
+/* Explicit TOTK_SPATIAL_LEAD_MS in [60, 500], or 0 when unset/invalid so audio_spatial.m computes dynamic device lead. */
+static int spatial_lead_env(void) {
+    const char *e = getenv("TOTK_SPATIAL_LEAD_MS");
+    if (!e || !*e) return 0;
+    char *end = NULL;
+    long v = strtol(e, &end, 10);
+    if (end == e || *end || v < AUDIO_SPATIAL_LEAD_MIN_MS || v > AUDIO_SPATIAL_LEAD_MAX_MS) {
+        fprintf(stderr, "[totk-audio] 【红】TOTK_SPATIAL_LEAD_MS=%s is not %d..%d: using auto\n",
+                e, AUDIO_SPATIAL_LEAD_MIN_MS, AUDIO_SPATIAL_LEAD_MAX_MS);
+        return 0;
+    }
+    return (int)v;
+}
+/* Stereo or 5.1 float, interleaved, straight to the default output (the stereo and surround routes). */
+static int open_direct(Mixer *m, int out_ch) {
+#ifdef AUDIO_MIXER_TEST_HOOKS
+    if (g_test_open_direct) return g_test_open_direct(m, out_ch);
+#endif
+    AudioComponentInstance u;
+    if (!new_unit(&u, kAudioUnitType_Output, AUDIO_OUTPUT_SUBTYPE)) return 0;
+    AudioStreamBasicDescription f = {(Float64)m->rate, kAudioFormatLinearPCM, kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+                                     (UInt32)(4 * out_ch), 1, (UInt32)(4 * out_ch), (UInt32)out_ch, 32, 0};
+    AURenderCallbackStruct cb = {pull, m};
+    OSStatus err = AudioUnitSetProperty(u, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &f, sizeof f);
+    if (!err && out_ch == 6) {
+        AudioChannelLayout layout = {.mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_5_1_A};   /* L R C LFE Ls Rs */
+        (void)AudioUnitSetProperty(u, kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Input, 0, &layout, sizeof layout);
+    }
+    if (!err) err = AudioUnitSetProperty(u, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb);
+    if (!err) err = AudioUnitInitialize(u);
+    if (err) { fprintf(stderr, "[totk-audio] %s output setup failed (%d)\n", out_ch == 6 ? "5.1" : "stereo", (int)err); free_unit(u, 0); return 0; }
+#if !TARGET_OS_IPHONE
+    set_buffer_frames(m, u);
+#endif
+    m->out_ch = out_ch; m->unit = u; m->unit_ok = 1;
+    consumer_activate(m);
+    if ((err = AudioOutputUnitStart(u))) {
+        fprintf(stderr, "[totk-audio] %s output start failed (%d)\n", out_ch == 6 ? "5.1" : "stereo", (int)err);
+        m->unit_ok = 0; m->unit = NULL; free_unit(u, 1);
+        consumer_deactivate(m);
+        return 0;
+    }
+    return 1;
+}
+/* AUSpatialMixer's input: the ring's 5.1 frames, de-interleaved into its six buffers. */
+static OSStatus spatial_in_pull(void *ctx, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts, UInt32 bus, UInt32 frames, AudioBufferList *io) {
+    (void)flags; (void)ts; (void)bus;
+    Mixer *m = ctx;
+    if (frames > MAX_SLICE || io->mNumberBuffers != 6) {
+        for (UInt32 b = 0; b < io->mNumberBuffers; b++) memset(io->mBuffers[b].mData, 0, io->mBuffers[b].mDataByteSize);
+        return noErr;
+    }
+    ring_read(m, m->slice_scratch, frames, 6);
+    RuntimeAudioTap tap = atomic_load_explicit(&runtime_audio_tap, memory_order_acquire);
+    if (tap) audio_tap_6ch(m, m->slice_scratch, frames, tap);
+    for (UInt32 c = 0; c < 6; c++) {
+        float *dst = io->mBuffers[c].mData;
+        for (UInt32 k = 0; k < frames; k++) dst[k] = m->slice_scratch[6 * k + c];
+    }
+    return noErr;
+}
+/* The output unit's input: AUSpatialMixer's stereo rendering of the 5.1 bed. */
+static OSStatus spatial_out_render(void *ctx, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts, UInt32 bus, UInt32 frames, AudioBufferList *io) {
+    (void)bus;
+    Mixer *m = ctx;
+    if (AudioUnitRender(m->spatial_unit, flags, ts, 0, frames, io) != noErr)
+        for (UInt32 b = 0; b < io->mNumberBuffers; b++) memset(io->mBuffers[b].mData, 0, io->mBuffers[b].mDataByteSize);
+    return noErr;
+}
+/* The built-in speakers: AUSpatialMixer with one 5.1 input bus as an ambience bed (the layout gives the directions),
+   rendered for the built-in speakers (Apple's speaker virtualization), then the default output in stereo. */
+static int open_speaker_spatial(Mixer *m) {
+    AudioComponentInstance sm, u;
+    if (!new_unit(&sm, kAudioUnitType_Mixer, kAudioUnitSubType_SpatialMixer)) return 0;
+    AudioStreamBasicDescription in = {(Float64)m->rate, kAudioFormatLinearPCM,
+        kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved, 4, 1, 4, 6, 32, 0};
+    AudioStreamBasicDescription out = in; out.mChannelsPerFrame = 2;
+    AudioChannelLayout bed = {.mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_5_1_A}, stereo = {.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo};
+    UInt32 one = 1, algorithm = kSpatializationAlgorithm_UseOutputType, mode = kSpatialMixerSourceMode_AmbienceBed,
+           type = kSpatialMixerOutputType_BuiltInSpeakers, slice = MAX_SLICE;
+    AURenderCallbackStruct cb = {spatial_in_pull, m};
+    const char *step = "bus count";
+    OSStatus err = AudioUnitSetProperty(sm, kAudioUnitProperty_ElementCount, kAudioUnitScope_Input, 0, &one, sizeof one);
+    if (!err) { step = "input format"; err = AudioUnitSetProperty(sm, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &in, sizeof in); }
+    if (!err) { step = "input layout"; err = AudioUnitSetProperty(sm, kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Input, 0, &bed, sizeof bed); }
+    if (!err) { step = "output format"; err = AudioUnitSetProperty(sm, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &out, sizeof out); }
+    if (!err) (void)AudioUnitSetProperty(sm, kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Output, 0, &stereo, sizeof stereo);
+    if (!err) { step = "algorithm"; err = AudioUnitSetProperty(sm, kAudioUnitProperty_SpatializationAlgorithm, kAudioUnitScope_Input, 0, &algorithm, sizeof algorithm); }
+    if (!err) { step = "source mode"; err = AudioUnitSetProperty(sm, kAudioUnitProperty_SpatialMixerSourceMode, kAudioUnitScope_Input, 0, &mode, sizeof mode); }
+    if (!err) { step = "output type"; err = AudioUnitSetProperty(sm, kAudioUnitProperty_SpatialMixerOutputType, kAudioUnitScope_Global, 0, &type, sizeof type); }
+    if (!err) { step = "slice"; err = AudioUnitSetProperty(sm, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &slice, sizeof slice); }
+    if (!err) { step = "input callback"; err = AudioUnitSetProperty(sm, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb); }
+    if (!err) { step = "mixer initialize"; err = AudioUnitInitialize(sm); }
+    if (err) { fprintf(stderr, "[totk-audio] AUSpatialMixer setup failed at %s (%d)\n", step, (int)err); AudioComponentInstanceDispose(sm); return 0; }
+    int gain_db = env_int("TOTK_SPATIAL_GAIN_DB", 0, -12, 12);   /* the input bus gain in dB (0 by default; tune by ear) */
+    if (gain_db) (void)AudioUnitSetParameter(sm, kSpatialMixerParam_Gain, kAudioUnitScope_Input, 0, (AudioUnitParameterValue)gain_db, 0);
+    if (!new_unit(&u, kAudioUnitType_Output, AUDIO_OUTPUT_SUBTYPE)) { AudioUnitUninitialize(sm); AudioComponentInstanceDispose(sm); return 0; }
+    AURenderCallbackStruct ocb = {spatial_out_render, m};
+    step = "device format";
+    err = AudioUnitSetProperty(u, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &out, sizeof out);
+    if (!err) { step = "device callback"; err = AudioUnitSetProperty(u, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &ocb, sizeof ocb); }
+    if (!err) { step = "device initialize"; err = AudioUnitInitialize(u); }
+    if (err) {
+        fprintf(stderr, "[totk-audio] AUSpatialMixer output setup failed at %s (%d)\n", step, (int)err);
+        free_unit(u, 0); AudioUnitUninitialize(sm); AudioComponentInstanceDispose(sm); return 0;
+    }
+#if !TARGET_OS_IPHONE
+    set_buffer_frames(m, u);
+#endif
+    m->spatial_unit = sm; m->spatial_ok = 1; m->out_ch = 6; m->unit = u; m->unit_ok = 1;
+    consumer_activate(m);
+    if ((err = AudioOutputUnitStart(u))) {
+        fprintf(stderr, "[totk-audio] AUSpatialMixer output start failed (%d)\n", (int)err);
+        m->unit_ok = 0; m->unit = NULL; free_unit(u, 1);
+        m->spatial_ok = 0; m->spatial_unit = NULL; AudioUnitUninitialize(sm); AudioComponentInstanceDispose(sm);
+        consumer_deactivate(m);
+        return 0;
+    }
+    return 1;
+}
+/* Consumer-thread transition drain (called from the spatial feeder thread while spinning up, debouncing an automatic
+   flush, or rebuilding): keeps at most prefill frames in the ring so output_push never overflows into overruns and
+   playback resumes on fresh audio with no backlog trim burst, while m->transition keeps device pacing on wall-clock so
+   the producer never fast-forwards. Strictly single-writer on m->rd (consumer thread owns m->rd while consumer == 1). */
+static void ring_drain_transition(Mixer *m) {
+    unsigned epoch = atomic_load_explicit(&m->stop_epoch, memory_order_acquire);
+    uint64_t rd = atomic_load(&m->rd), wr = atomic_load_explicit(&m->wr, memory_order_acquire);
+    if (epoch != m->callback_epoch) {
+        uint64_t until = atomic_load_explicit(&m->flush_until, memory_order_acquire);
+        if (until > rd) { rd = until < wr ? until : wr; atomic_store_explicit(&m->rd, rd, memory_order_seq_cst); }
+        m->callback_epoch = epoch;
+        m->ready = 0;
+    }
+    m->ready = 0;
+    int tr = atomic_load_explicit(&m->transition, memory_order_acquire);
+    if (tr == MIXER_TRANSITION_DROPPED || !atomic_load_explicit(&m->playing, memory_order_acquire) ||
+        atomic_load_explicit(&g_audio_hold, memory_order_acquire)) {
+        if (rd != wr) atomic_store_explicit(&m->rd, wr, memory_order_seq_cst);
+        atomic_store_explicit(&m->transition, MIXER_TRANSITION_ACTIVE, memory_order_seq_cst);
+        pace_wake(m);
+        return;
+    }
+    int prev = atomic_exchange_explicit(&m->transition, MIXER_TRANSITION_ACTIVE, memory_order_seq_cst);
+    if (prev == MIXER_TRANSITION_DROPPED) {
+        if (rd != wr) atomic_store_explicit(&m->rd, wr, memory_order_seq_cst);
+        pace_wake(m);
+        return;
+    }
+    uint64_t prefill = audio_prefill_frames((uint64_t)m->frame * (uint64_t)prefill_blocks(), (uint64_t)m->frame,
+                                            mixer_prefill_cap(m, (uint64_t)m->frame));
+    if (wr - rd > prefill)
+        atomic_store_explicit(&m->rd, wr - prefill, memory_order_seq_cst);
+    pace_wake(m);
+}
+static unsigned system_spatial_read(void *ctx, float *dst, unsigned frames) {
+    Mixer *m = ctx;
+    if (frames == 0 || !dst) {
+        ring_drain_transition(m);
+        return 0;
+    }
+    ring_read(m, dst, frames, 6);
+    RuntimeAudioTap tap = atomic_load_explicit(&runtime_audio_tap, memory_order_acquire);
+    if (tap) audio_tap_6ch(m, dst, frames, tap);
+    return frames;
+}
+static void system_spatial_failed(void *ctx) {
+    Mixer *m = ctx;
+    atomic_store_explicit(&m->spatial_dead, 1, memory_order_release);
+#if TARGET_OS_IPHONE
+    audio_ios_route_dispatch(AUDIO_IOS_EVENT_ROUTE_CHANGED, "spatial renderer failed");
+#else
+    if (g_route_queue) dispatch_async_f(g_route_queue, NULL, output_route_changed);
+#endif
+}
+/* Headphones: the system renderer (audio_spatial.m). Its feeder takes one renderer frame per CMSampleBuffer. */
+static int open_system_spatial(Mixer *m) {
+    int lead = spatial_lead_env(), gain_db = env_int("TOTK_SPATIAL_GAIN_DB", 0, -12, 12);
+    m->out_ch = 6;
+    atomic_store_explicit(&m->spatial_dead, 0, memory_order_relaxed);
+    atomic_store(&m->period, (uint32_t)m->frame);
+    consumer_activate(m);
+    m->system_spatial = audio_system_spatial_open(m->rate, 6, (unsigned)m->frame, lead, powf(10.0f, (float)gain_db / 20.0f),
+                                                  system_spatial_read, system_spatial_failed, m);
+    if (!m->system_spatial) {
+        consumer_deactivate(m);
+        return 0;
+    }
+    return 1;
+}
+/* Stops every live consumer (joins the spatial feeder thread, stops and uninitializes the AudioUnit) BEFORE clearing
+   m->consumer, so output_push never sees !consumer while an active consumer is still advancing m->rd. */
+static void output_close_route(Mixer *m) {
+    if (m->system_spatial) { void *sp = m->system_spatial; m->system_spatial = NULL; audio_system_spatial_close(sp); }
+    if (m->unit_ok) { AudioComponentInstance u = m->unit; m->unit_ok = 0; m->unit = NULL; free_unit(u, 1); }
+    if (m->spatial_ok) { AudioComponentInstance sm = m->spatial_unit; m->spatial_ok = 0; m->spatial_unit = NULL; AudioUnitUninitialize(sm); AudioComponentInstanceDispose(sm); }
+    atomic_store_explicit(&m->spatial_dead, 0, memory_order_relaxed);
+    consumer_deactivate(m);
+    pace_wake(m);
+}
+/* Decides and opens the route for the current default output; falls back to stereo, then to no sound. Called with
+   g_out_mu held (audio_mixer_open, the default-device / iOS route listener). One [audio] line per decision. */
+static void output_open_route(Mixer *m, const char *why) {
+    char name[128] = "?";
+#if TARGET_OS_IPHONE
+    char uid[128] = "";
+    uint32_t ios_period = 0;
+    AudioDeviceInfo dev = audio_ios_query_output(m->rate, m->channels == 6, name, sizeof name, uid, sizeof uid, &ios_period);
+    uint32_t id = dev.present ? fnv1a_u32(uid[0] ? uid : name) : 0;
+    uint32_t dev_period = ios_period ? ios_period : 512u;
+    atomic_store(&m->period, dev_period);
+#else
+    AudioObjectID id;
+    AudioDeviceInfo dev = query_default_output(&id, name, sizeof name);
+#endif
+    m->spatial_routing = 1;   /* fixed before any consumer starts; immutable while callbacks or feeder run */
+    atomic_store_explicit(&m->tap_rebuilt, atomic_load_explicit(&runtime_audio_tap, memory_order_acquire) != NULL, memory_order_relaxed);
+    AudioRoute want = route_for(m, &dev), got = want;
+    int ok = 0;
+    switch (want) {
+    case AUDIO_ROUTE_SYSTEM_SPATIAL: ok = open_system_spatial(m); break;
+    case AUDIO_ROUTE_SPEAKER_SPATIAL: ok = open_speaker_spatial(m); break;
+    case AUDIO_ROUTE_SURROUND: ok = open_direct(m, 6); break;
+    case AUDIO_ROUTE_STEREO: ok = open_direct(m, 2); break;
+    default: break;
+    }
+    if (!ok && want != AUDIO_ROUTE_STEREO && want != AUDIO_ROUTE_NONE) {
+#if TARGET_OS_IPHONE
+        atomic_store(&m->period, dev_period);
+#endif
+        got = AUDIO_ROUTE_STEREO;
+        ok = open_direct(m, 2);
+    }
+    if (!ok) { got = AUDIO_ROUTE_NONE; m->out_ch = m->channels; consumer_deactivate(m); pace_wake(m); }
+    m->route = got; m->device = id;
+#if TARGET_OS_IPHONE
+    {
+        char label[192];
+        const char *rlabel = got == AUDIO_ROUTE_SYSTEM_SPATIAL ? "5.1 Spatial" :
+                             got == AUDIO_ROUTE_SPEAKER_SPATIAL ? "5.1 Speaker Spatial" :
+                             got == AUDIO_ROUTE_SURROUND ? "5.1 Surround" :
+                             got == AUDIO_ROUTE_STEREO ? "Stereo" : "No Output";
+        if (got == AUDIO_ROUTE_NONE || !dev.present)
+            snprintf(label, sizeof label, "%s", rlabel);
+        else
+            snprintf(label, sizeof label, "%s (%s)", rlabel, name);
+        audio_ios_set_active_route_label(label);
+    }
+#endif
+    char transport[5], source[5]; fourcc_text(dev.transport, transport); fourcc_text(dev.data_source, source);
+    fprintf(stderr, "[audio] route %s%s%s for \"%s\" (%s; transport '%s', source '%s', %d ch%s): game %d ch, sent %d ch float %d Hz, "
+            "device period %u frames, %s\n", audio_route_name(got), got != want ? " instead of " : "", got != want ? audio_route_name(want) : "",
+            dev.present ? name : "no default output", why, transport, source, dev.channels, dev.centre_lfe ? " with C+LFE" : "",
+            atomic_load(&g_active_channels), got == AUDIO_ROUTE_NONE ? 0 : m->out_ch, m->rate, (unsigned)atomic_load(&m->period),
+            m->paced ? "mixing paced by the device" : "mixing paced by the wall clock");
+}
+#if TARGET_OS_IPHONE
+static const char *ios_event_default_why(AudioIosEvent ev) {
+    switch (ev) {
+    case AUDIO_IOS_EVENT_ROUTE_CHANGED: return "iOS route changed";
+    case AUDIO_IOS_EVENT_SPATIAL_CAPS_CHANGED: return "iOS spatial capabilities changed";
+    case AUDIO_IOS_EVENT_INTERRUPTION_BEGAN: return "iOS interruption began";
+    case AUDIO_IOS_EVENT_INTERRUPTION_ENDED: return "iOS interruption ended";
+    case AUDIO_IOS_EVENT_MEDIA_RESET: return "iOS media services reset";
+    case AUDIO_IOS_EVENT_BACKGROUND: return "iOS entered background";
+    case AUDIO_IOS_EVENT_FOREGROUND: return "iOS entered foreground";
+    case AUDIO_IOS_EVENT_RETRY_ACTIVATE: return "iOS retry session activate";
+    }
+    return "iOS audio event";
+}
+/* Serialized solely on audio_ios_route.m's totk.audio.route queue: tracks independent background/interruption pause
+   causes, foreground probe state, deferred route changes during pause, and generation-stamped bounded AVAudioSession
+   activation retries. g_ios_pause_state and g_ios_init_deferred mirror pause/deferred-init state under g_out_mu so a
+   mixer opened on the game thread while paused or awaiting initial activation never starts output prematurely. */
+static int g_ios_bg_paused;
+static int g_ios_interrupted;
+static int g_ios_fg_probe_active;
+static int g_ios_route_dirty;
+static int g_ios_pending_resume;
+static int g_ios_pending_media_reset;
+static int g_ios_resume_retries;
+static int g_ios_init_retry_armed;
+static int g_ios_pause_state;
+static int g_ios_init_deferred;
+static const unsigned kIosResumeRetryMs[4] = {150u, 300u, 600u, 1000u};
+
+static void ios_schedule_activation_retry(const char *reason) {
+    if (g_ios_resume_retries < 4) {
+        unsigned delay_ms = kIosResumeRetryMs[g_ios_resume_retries++];
+        fprintf(stderr, "[audio] iOS audio session activation deferred (%s): retry %d/4 in %u ms\n",
+                reason, g_ios_resume_retries, delay_ms);
+        audio_ios_route_schedule_retry(delay_ms);
+    } else {
+        fprintf(stderr, "[audio] 【红】iOS audio session activation failed after retries (%s): waiting for next foreground/route event\n", reason);
+    }
+}
+
+static void ios_pause_all_locked(void) {
+    for (int i = 0; i < 4; i++) {
+        Mixer *m = g_out[i];
+        if (!m || !m->spatial_routing || m->ios_paused) continue;
+        if (m->system_spatial) {
+            audio_system_spatial_set_paused(m->system_spatial, 1);
+            m->ios_paused = 1;
+        } else if (m->unit_ok && m->unit) {
+            AudioOutputUnitStop(m->unit);
+            consumer_deactivate(m);
+            atomic_store_explicit(&m->transition, MIXER_TRANSITION_ACTIVE, memory_order_seq_cst);
+            m->ios_paused = 1;
+        }
+        pace_wake(m);
+    }
+}
+
+static void ios_resume_all(int media_reset, int already_activated, const char *reason) {
+    if (g_ios_bg_paused || g_ios_interrupted) {
+        g_ios_pending_resume = 1;
+        if (media_reset) g_ios_pending_media_reset = 1;
+        return;
+    }
+    int do_reset = media_reset || g_ios_pending_media_reset;
+    if (do_reset) audio_ios_session_configure(1);
+    if (!already_activated && !audio_ios_session_activate(1, reason)) {
+        g_ios_pending_resume = 1;
+        if (do_reset) g_ios_pending_media_reset = 1;
+        pthread_mutex_lock(&g_out_mu);
+        g_ios_pause_state = 1;
+        if (do_reset) ios_pause_all_locked();
+        pthread_mutex_unlock(&g_out_mu);
+        ios_schedule_activation_retry(reason);
+        return;
+    }
+    audio_ios_route_cancel_retry();
+    int dirty = g_ios_route_dirty;
+    g_ios_pending_resume = 0;
+    g_ios_pending_media_reset = 0;
+    g_ios_resume_retries = 0;
+    g_ios_init_retry_armed = 0;
+    g_ios_route_dirty = 0;
+    g_ios_fg_probe_active = 0;
+
+    pthread_mutex_lock(&g_out_mu);
+    g_ios_pause_state = 0;
+    g_ios_init_deferred = 0;
+    for (int i = 0; i < 4; i++) {
+        Mixer *m = g_out[i];
+        if (!m || !m->spatial_routing) continue;
+        int dead = atomic_exchange_explicit(&m->spatial_dead, 0, memory_order_acquire);
+        char name[128] = "?", uid[128] = "";
+        uint32_t ios_period = 0;
+        AudioDeviceInfo dev = audio_ios_query_output(m->rate, m->channels == 6, name, sizeof name, uid, sizeof uid, &ios_period);
+        uint32_t id = dev.present ? fnv1a_u32(uid[0] ? uid : name) : 0;
+        if (do_reset) {
+            m->spatial_blocked = 0;
+        } else {
+            if (dead) m->spatial_blocked = 1;
+            if (id != m->device) m->spatial_blocked = 0;
+        }
+        AudioRoute want = route_for(m, &dev);
+        /* Already-running healthy route (e.g. DidBecomeActive after Control Center without background/interruption):
+           leave the live consumer untouched so we never race m->ready / m->rd against an active RT callback. */
+        if (!do_reset && !dirty && !dead && !m->ios_paused && id == m->device && want == m->route) {
+            if (ios_period && m->route != AUDIO_ROUTE_SYSTEM_SPATIAL)
+                atomic_store(&m->period, ios_period);
+            continue;
+        }
+        if (!do_reset && !dirty && !dead && m->ios_paused && !m->system_spatial && m->unit_ok && m->unit &&
+            id == m->device && want == m->route) {
+            if (ios_period) atomic_store(&m->period, ios_period);
+            consumer_activate(m);
+            if (AudioOutputUnitStart(m->unit) == noErr) {
+                m->ios_paused = 0;
+                fprintf(stderr, "[audio] iOS RemoteIO output restarted (%s)\n", reason);
+                continue;
+            }
+            consumer_deactivate(m);
+        }
+        m->ios_paused = 0;
+        output_close_route(m);
+        output_open_route(m, reason);
+    }
+    pthread_mutex_unlock(&g_out_mu);
+}
+
+static void ios_try_fg_probe(const char *reason) {
+    /* iOS can omit InterruptionEnded (e.g., Siri or returning from another audio app): probe session activation on a
+       genuine foreground transition with bounded backoff retries so a single transient failure cannot leave audio muted. */
+    if (g_ios_pending_media_reset) audio_ios_session_configure(1);
+    if (audio_ios_session_activate(1, "foreground probe during interruption")) {
+        g_ios_interrupted = 0;
+        g_ios_fg_probe_active = 0;
+        ios_resume_all(0, 1, reason);
+    } else {
+        g_ios_pending_resume = 1;
+        fprintf(stderr, "[audio] iOS foreground probe: interruption still active (%s)\n", reason);
+        ios_schedule_activation_retry(reason);
+    }
+}
+
+static void ios_route_event_cb(AudioIosEvent ev, const char *why, void *ctx) {
+    (void)ctx;
+    const char *reason = (why && *why) ? why : ios_event_default_why(ev);
+    switch (ev) {
+    case AUDIO_IOS_EVENT_BACKGROUND:
+        g_ios_bg_paused = 1;
+        g_ios_fg_probe_active = 0;
+        g_ios_resume_retries = 0;
+        audio_ios_route_cancel_retry();
+        pthread_mutex_lock(&g_out_mu);
+        g_ios_pause_state = 1;
+        ios_pause_all_locked();
+        pthread_mutex_unlock(&g_out_mu);
+        return;
+    case AUDIO_IOS_EVENT_INTERRUPTION_BEGAN:
+        g_ios_interrupted = 1;
+        g_ios_fg_probe_active = 0;
+        g_ios_resume_retries = 0;
+        audio_ios_route_cancel_retry();
+        pthread_mutex_lock(&g_out_mu);
+        g_ios_pause_state = 1;
+        ios_pause_all_locked();
+        pthread_mutex_unlock(&g_out_mu);
+        return;
+    case AUDIO_IOS_EVENT_FOREGROUND:
+        g_ios_bg_paused = 0;
+        g_ios_resume_retries = 0;
+        audio_ios_route_cancel_retry();
+        if (g_ios_interrupted) {
+            g_ios_fg_probe_active = 1;
+            ios_try_fg_probe(reason);
+            return;
+        }
+        ios_resume_all(0, 0, reason);
+        return;
+    case AUDIO_IOS_EVENT_INTERRUPTION_ENDED:
+        g_ios_interrupted = 0;
+        g_ios_fg_probe_active = 0;
+        g_ios_resume_retries = 0;
+        audio_ios_route_cancel_retry();
+        ios_resume_all(0, 0, reason);
+        return;
+    case AUDIO_IOS_EVENT_MEDIA_RESET:
+        g_ios_pending_media_reset = 1;
+        g_ios_resume_retries = 0;
+        audio_ios_route_cancel_retry();
+        if (g_ios_bg_paused || g_ios_interrupted) {
+            g_ios_pending_resume = 1;
+            pthread_mutex_lock(&g_out_mu);
+            g_ios_pause_state = 1;
+            ios_pause_all_locked();
+            pthread_mutex_unlock(&g_out_mu);
+            if (!g_ios_bg_paused && g_ios_interrupted && g_ios_fg_probe_active) {
+                ios_try_fg_probe(reason);
+                return;
+            }
+            fprintf(stderr, "[audio] iOS media reset deferred while paused/interrupted (%s)\n", reason);
+            return;
+        }
+        ios_resume_all(1, 0, reason);
+        return;
+    case AUDIO_IOS_EVENT_RETRY_ACTIVATE: {
+        int init_deferred = 0;
+        pthread_mutex_lock(&g_out_mu);
+        init_deferred = g_ios_init_deferred;
+        pthread_mutex_unlock(&g_out_mu);
+        if (init_deferred && !g_ios_init_retry_armed) {
+            g_ios_init_retry_armed = 1;
+            g_ios_pending_resume = 1;
+            if (!g_ios_bg_paused && !g_ios_interrupted && g_ios_resume_retries == 0)
+                ios_schedule_activation_retry(reason);
+            return;
+        }
+        if (!g_ios_pending_resume || g_ios_bg_paused) return;
+        if (g_ios_interrupted) {
+            if (g_ios_fg_probe_active) ios_try_fg_probe(reason);
+            return;
+        }
+        ios_resume_all(0, 0, reason);
+        return;
+    }
+    case AUDIO_IOS_EVENT_ROUTE_CHANGED:
+    case AUDIO_IOS_EVENT_SPATIAL_CAPS_CHANGED: {
+        if (g_ios_bg_paused) {
+            g_ios_route_dirty = 1;
+            fprintf(stderr, "[audio] iOS route update deferred while paused (%s)\n", reason);
+            return;
+        }
+        if (g_ios_interrupted) {
+            g_ios_route_dirty = 1;
+            if (g_ios_fg_probe_active) {
+                g_ios_resume_retries = 0;
+                audio_ios_route_cancel_retry();
+                ios_try_fg_probe(reason);
+                return;
+            }
+            fprintf(stderr, "[audio] iOS route update deferred while interrupted (%s)\n", reason);
+            return;
+        }
+        int init_deferred = 0;
+        pthread_mutex_lock(&g_out_mu);
+        init_deferred = g_ios_init_deferred;
+        pthread_mutex_unlock(&g_out_mu);
+        if (g_ios_pending_resume || init_deferred) {
+            g_ios_route_dirty = 1;
+            g_ios_resume_retries = 0;
+            audio_ios_route_cancel_retry();
+            ios_resume_all(0, 0, reason);
+            return;
+        }
+        pthread_mutex_lock(&g_out_mu);
+        for (int i = 0; i < 4; i++) {
+            Mixer *m = g_out[i];
+            if (!m || !m->spatial_routing) continue;
+            int dead = atomic_exchange_explicit(&m->spatial_dead, 0, memory_order_acquire);
+            char name[128] = "?", uid[128] = "";
+            uint32_t ios_period = 0;
+            AudioDeviceInfo dev = audio_ios_query_output(m->rate, m->channels == 6, name, sizeof name, uid, sizeof uid, &ios_period);
+            uint32_t id = dev.present ? fnv1a_u32(uid[0] ? uid : name) : 0;
+            if (dead) m->spatial_blocked = 1;
+            if (id != m->device) m->spatial_blocked = 0;
+            AudioRoute want = route_for(m, &dev);
+            int caps_on_sys = (ev == AUDIO_IOS_EVENT_SPATIAL_CAPS_CHANGED && m->route == AUDIO_ROUTE_SYSTEM_SPATIAL);
+            if (!dead && !caps_on_sys && want == m->route && want == AUDIO_ROUTE_SYSTEM_SPATIAL && m->system_spatial) {
+                m->device = id;
+                if (dev.present) {
+                    char label[192];
+                    snprintf(label, sizeof label, "5.1 Spatial (%s)", name);
+                    audio_ios_set_active_route_label(label);
+                }
+                audio_system_spatial_device_changed(m->system_spatial);
+                fprintf(stderr, "[audio] route system-spatial kept for \"%s\" (%s; updating lead)\n",
+                        dev.present ? name : "?", reason);
+                continue;
+            }
+            if (!dead && !caps_on_sys && want == m->route && id == m->device) {
+                if (ios_period && m->route != AUDIO_ROUTE_SYSTEM_SPATIAL)
+                    atomic_store(&m->period, ios_period);
+                continue;
+            }
+            m->ios_paused = 0;
+            output_close_route(m);
+            output_open_route(m, dead ? "spatial renderer failed" : reason);
+        }
+        pthread_mutex_unlock(&g_out_mu);
+        return;
+    }
+    }
+}
+static pthread_once_t g_ios_route_once = PTHREAD_ONCE_INIT;
+static void route_listener_install_ios_once(void) {
+    audio_ios_session_configure(1);
+    int activated = audio_ios_session_activate(1, "renderer opened");
+    if (!activated) {
+        pthread_mutex_lock(&g_out_mu);
+        g_ios_init_deferred = 1;
+        g_ios_pause_state = 1;
+        pthread_mutex_unlock(&g_out_mu);
+    }
+    audio_ios_route_register(ios_route_event_cb, NULL);
+    if (!activated) {
+        audio_ios_route_dispatch(AUDIO_IOS_EVENT_RETRY_ACTIVATE, "initial activate failed");
+    }
+}
+static void route_listener_install(void) {   /* once, for the process */
+    pthread_once(&g_ios_route_once, route_listener_install_ios_once);
+}
+#else
+/* The Mac's default output changed (AirPods connected, the Studio Display plugged in, chosen in the Sound menu), a VR tap
+   was installed, or the system spatial feeder gave up after 20 consecutive failures: decide again and rebuild the outputs
+   whose route or device changed. The system renderer follows the default device by itself only while healthy; a dead one
+   is closed and downgraded to stereo (and a new output device gets a fresh try). Runs on its own serial queue. */
+static void output_route_changed(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&g_out_mu);
+    for (int i = 0; i < 4; i++) {
+        Mixer *m = g_out[i];
+        if (!m || !m->spatial_routing) continue;
+        int dead = atomic_exchange_explicit(&m->spatial_dead, 0, memory_order_acquire);
+        AudioObjectID id; char name[128];
+        AudioDeviceInfo dev = query_default_output(&id, name, sizeof name);
+        if (dead) m->spatial_blocked = 1;
+        if (id != m->device) m->spatial_blocked = 0;
+        AudioRoute want = route_for(m, &dev);
+        if (!dead && want == m->route && id == m->device) continue;
+        if (!dead && want == m->route && want == AUDIO_ROUTE_SYSTEM_SPATIAL && m->system_spatial) {
+            m->device = id;
+            audio_system_spatial_device_changed(m->system_spatial);
+            fprintf(stderr, "[audio] route system-spatial kept for \"%s\" (default output changed; the renderer follows it)\n", name);
+            continue;
+        }
+        output_close_route(m);
+        output_open_route(m, dead ? "spatial renderer failed" : "default output changed");
+    }
+    pthread_mutex_unlock(&g_out_mu);
+}
+static OSStatus default_output_listener(AudioObjectID o, UInt32 n, const AudioObjectPropertyAddress *a, void *ctx) {
+    (void)o; (void)n; (void)a; (void)ctx;
+    if (g_route_queue) dispatch_async_f(g_route_queue, NULL, output_route_changed);
+    return noErr;
+}
+static pthread_once_t g_mac_route_once = PTHREAD_ONCE_INIT;
+static void route_listener_install_mac_once(void) {
+    g_route_queue = dispatch_queue_create("org.macnativegames.totk.audio-route", DISPATCH_QUEUE_SERIAL);
+    AudioObjectPropertyAddress a = {kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    OSStatus err = AudioObjectAddPropertyListener(kAudioObjectSystemObject, &a, default_output_listener, NULL);
+    if (err) fprintf(stderr, "[totk-audio] 【红】default output listener not installed (%d): the route stays as opened\n", (int)err);
+}
+static void route_listener_install(void) {   /* once, for the process */
+    pthread_once(&g_mac_route_once, route_listener_install_mac_once);
+}
+#endif
+#endif
+/* The output for a mixer: the spatial routes when spatial audio is on, else as before. */
+static void output_open(Mixer *m, int rate) {
+#if AUDIO_HAS_SPATIAL
+    if (spatial_on()) {
+        m->spatial_routing = 1; m->rate = rate;
+#if TARGET_OS_IPHONE
+        if (g_ios_pause_state || g_ios_init_deferred) {
+            m->ios_paused = 1;
+            m->route = AUDIO_ROUTE_NONE;
+            m->out_ch = m->channels;
+            consumer_deactivate(m);
+            pace_wake(m);
+            fprintf(stderr, "[audio] iOS output start deferred (%s)\n",
+                    g_ios_init_deferred ? "session activate pending" : "paused");
+            return;
+        }
+#else
+        route_listener_install();
+#endif
+        output_open_route(m, "renderer opened");
+        return;
+    }
+    m->spatial_routing = 0;
+    m->route = AUDIO_ROUTE_LEGACY;
+#endif
+    output_open_legacy(m, rate);
+}
+static void output_close(Mixer *m) {
+#if AUDIO_HAS_SPATIAL
+    if (m->spatial_routing) { output_close_route(m); return; }
+#endif
+    if (m->unit_ok) { AudioComponentInstance u = m->unit; m->unit_ok = 0; m->unit = NULL; AudioOutputUnitStop(u); AudioUnitUninitialize(u); AudioComponentInstanceDispose(u); }
+    consumer_deactivate(m);
+    pace_wake(m);
+}
 /* iOS (from nxnative b301431): the system stops the RemoteIO unit when another app takes the audio session (a call,
    Siri, an alarm) and invalidates it when media services are reset. Nothing started it again, so the game stayed
    silent for the rest of the session. The app's session observers (ios/Sources/main.m) call this: start the open
-   outputs again, or (recreate, and whenever a start fails) build them anew. */
-static pthread_mutex_t g_out_mu = PTHREAD_MUTEX_INITIALIZER;
-static Mixer *g_out[4];
+   outputs again, or (recreate, and whenever a start fails) build them anew. Spatial-routed mixers on iOS delegate
+   through audio_ios_route_dispatch() onto the serialized audio route queue without holding g_out_mu. */
 void runtime_audio_output_restart(int recreate) {
+#if AUDIO_HAS_SPATIAL && TARGET_OS_IPHONE
+    int dispatch_spatial = 0;
+#endif
     pthread_mutex_lock(&g_out_mu);
     for (int i = 0; i < 4; i++) {
         Mixer *m = g_out[i]; if (!m) continue;
+#if AUDIO_HAS_SPATIAL && TARGET_OS_IPHONE
+        if (m->spatial_routing) {
+            dispatch_spatial = 1;
+            continue;
+        }
+#endif
         if (m->unit_ok && !recreate && !AudioOutputUnitStart(m->unit)) { fprintf(stderr, "[totk-audio] output started again\n"); continue; }
-        if (m->unit_ok) { m->unit_ok = 0; AudioOutputUnitStop(m->unit); AudioUnitUninitialize(m->unit); AudioComponentInstanceDispose(m->unit); }
+        output_close(m);
         m->ready = 0; output_open(m, m->rate);
         fprintf(stderr, "[totk-audio] output rebuilt (%s): %s\n", recreate ? "media services reset" : "start failed", m->unit_ok ? "playing" : "no sound");
     }
     pthread_mutex_unlock(&g_out_mu);
+#if AUDIO_HAS_SPATIAL && TARGET_OS_IPHONE
+    if (dispatch_spatial) {
+        audio_ios_route_dispatch(recreate ? AUDIO_IOS_EVENT_MEDIA_RESET : AUDIO_IOS_EVENT_INTERRUPTION_ENDED,
+                                 recreate ? "media services reset" : "interruption ended");
+    }
+#endif
 }
 static void output_push(Mixer *m, const float *src, int frames) {
     int ch = m->channels ? m->channels : 2;
+    atomic_fetch_add_explicit(&m->push_inflight, 1u, memory_order_seq_cst);
+    int consumer = atomic_load_explicit(&m->consumer, memory_order_seq_cst);
     uint64_t wr = atomic_load(&m->wr), rd = atomic_load_explicit(&m->rd, memory_order_acquire);
-    if (m->unit_ok && wr + (uint64_t)frames - rd > RING_FRAMES) { atomic_fetch_add(&m->overruns, 1); return; }   /* device stalled: drop this frame */
+    if (consumer && wr + (uint64_t)frames - rd > RING_FRAMES) {
+        int tr = atomic_load_explicit(&m->transition, memory_order_acquire);
+        while (tr == MIXER_TRANSITION_ACTIVE) {
+            if (atomic_compare_exchange_weak_explicit(&m->transition, &tr, MIXER_TRANSITION_DROPPED,
+                                                      memory_order_acq_rel, memory_order_acquire)) {
+                tr = MIXER_TRANSITION_DROPPED;
+                break;
+            }
+        }
+        if (tr == MIXER_TRANSITION_STEADY) {
+            /* Consumer may have just exited transition and advanced m->rd to free space; re-check before dropping. */
+            rd = atomic_load_explicit(&m->rd, memory_order_acquire);
+            if (wr + (uint64_t)frames - rd <= RING_FRAMES) goto write_ring;
+            atomic_fetch_add(&m->overruns, 1);
+        }
+        atomic_fetch_sub_explicit(&m->push_inflight, 1u, memory_order_seq_cst);
+        return;   /* device stalled (or transitioning): drop this frame */
+    }
+write_ring:
     for (int i = 0; i < frames; i++) {
         uint64_t k = (wr + (uint64_t)i) % RING_FRAMES;
         for (int c = 0; c < ch; c++) m->ring[ch * k + c] = src[ch * i + c];
     }
     atomic_store_explicit(&m->wr, wr + (uint64_t)frames, memory_order_release);
-    if (!m->unit_ok) atomic_store(&m->rd, wr + (uint64_t)frames);   /* no device: the ring only keeps the latest frames */
+    if (!consumer) {
+#ifdef AUDIO_MIXER_TEST_HOOKS
+        if (g_test_push_noconsumer_hook) g_test_push_noconsumer_hook(m);
+#endif
+        if (!atomic_load_explicit(&m->consumer, memory_order_seq_cst))
+            atomic_store_explicit(&m->rd, wr + (uint64_t)frames, memory_order_seq_cst);   /* no device: the ring only keeps the latest frames */
+    }
+    atomic_fetch_sub_explicit(&m->push_inflight, 1u, memory_order_seq_cst);
 }
 
 void audio_mixer_open(AudioRenderer *r) {
@@ -376,7 +1473,7 @@ void audio_mixer_open(AudioRenderer *r) {
     m->sink_offset=calloc(sinks,sizeof(uint32_t));m->sink_old=calloc(sinks,sizeof(uint32_t));m->sink_written=calloc(sinks,sizeof(uint32_t));
     if(!m->sink_address || !m->sink_size || !m->sink_offset || !m->sink_old || !m->sink_written)runtime_fail("audio sink state allocation");
     r->mixer = m;
-    atomic_store(&m->playing,r->state==0);
+    atomic_store(&m->playing, __atomic_load_n(&r->state, __ATOMIC_ACQUIRE) == 0);
     const char *capture=getenv("TOTK_AUDIO_CAPTURE");
     if(capture && *capture){m->capture=fopen(capture,"wbx");if(m->capture){
         const char *skip=getenv("TOTK_AUDIO_CAPTURE_DELAY_S");char *end=NULL;unsigned long seconds=skip?strtoul(skip,&end,10):0;
@@ -396,22 +1493,37 @@ void audio_mixer_open(AudioRenderer *r) {
       if(!m->ramp)fprintf(stderr,"[totk-audio] TOTK_AUDIO_RAMP=0: volume changes and voice stops are not smoothed (the old behaviour, for comparison)\n"); }
 #endif
     prefill_blocks();   // decided before the device's callback can run
+    atomic_store(&m->fold[0], 1.0f); atomic_store(&m->fold[1], 0.7071f); atomic_store(&m->fold[2], 0.7071f);
+#if AUDIO_HAS_SPATIAL
+    atomic_store(&m->period, 512u);
+    /* Device-paced mixing with spatial audio on; TOTK_AUDIO_PACING=clock keeps the wall clock (for an A/B). */
+    { const char *pacing = getenv("TOTK_AUDIO_PACING");
+      if (spatial_on()) {
+          route_listener_install();
+          if (!(pacing && !strcmp(pacing, "clock")) &&
+              semaphore_create(mach_task_self(), &m->pace_sem, SYNC_POLICY_FIFO, 0) == KERN_SUCCESS) m->pace_sem_ok = m->paced = 1;
+      } }
+#endif
     pthread_mutex_lock(&g_out_mu);
-    m->rate = r->param.sample_rate; output_open(m, m->rate);
     for (int i = 0; i < 4; i++) if (!g_out[i]) { g_out[i] = m; break; }
+    m->rate = r->param.sample_rate; output_open(m, m->rate);
     pthread_mutex_unlock(&g_out_mu);
 }
 void audio_mixer_set_running(AudioRenderer *r,int running){
     Mixer *m=r->mixer;if(!m)return;
     if(!running){atomic_store_explicit(&m->flush_until,atomic_load_explicit(&m->wr,memory_order_acquire),memory_order_release);atomic_fetch_add_explicit(&m->stop_epoch,1,memory_order_release);}
-    atomic_store_explicit(&m->playing,running,memory_order_release);
+    atomic_store_explicit(&m->playing,running,memory_order_seq_cst);
+    if(!running)pace_wake(m);
 }
 void audio_mixer_close(AudioRenderer *r) {
     Mixer *m = r->mixer; if (!m) return;
     pthread_mutex_lock(&g_out_mu);
     for (int i = 0; i < 4; i++) if (g_out[i] == m) g_out[i] = NULL;
-    if (m->unit_ok) { m->unit_ok = 0; AudioOutputUnitStop(m->unit); AudioUnitUninitialize(m->unit); AudioComponentInstanceDispose(m->unit); }
+    output_close(m);
     pthread_mutex_unlock(&g_out_mu);
+#if AUDIO_HAS_SPATIAL
+    if (m->pace_sem_ok) { m->pace_sem_ok = 0; semaphore_destroy(mach_task_self(), m->pace_sem); }
+#endif
     if(m->capture_worker){
         pthread_mutex_lock(&m->capture_lock);m->capture_closing=1;pthread_cond_signal(&m->capture_cond);pthread_mutex_unlock(&m->capture_lock);
         pthread_join(m->capture_thread,NULL);pthread_cond_destroy(&m->capture_cond);pthread_mutex_destroy(&m->capture_lock);free(m->capture_buf);
@@ -977,6 +2089,12 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
         const float gain = atomic_load(&device_volume) * (r->mixes[0].in_use ? r->mixes[0].volume : 1.0f);
         const float *ch[6] = {0};
         for (uint32_t c = 0; c < sink->input_count; c++) if (sink->inputs[c] >= 0 && sink->inputs[c] < m->nbuf) ch[c] = mixbuf(m, sink->inputs[c]);
+        {   /* the game's downmix, for the output's stereo fold of the 5.1 mix (spatial audio's stereo route) */
+            int game = sink->input_count >= 6 && sink->downmix_enabled;
+            atomic_store_explicit(&m->fold[0], game ? sink->downmix[0] : 1.0f, memory_order_relaxed);
+            atomic_store_explicit(&m->fold[1], game ? sink->downmix[1] : 0.7071f, memory_order_relaxed);
+            atomic_store_explicit(&m->fold[2], game ? sink->downmix[2] : 0.7071f, memory_order_relaxed);
+        }
         if (out_ch == 6) {
             for (int k = 0; k < frames; k++) {
                 for (int c = 0; c < 6; c++) {
@@ -1030,6 +2148,62 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
     output_push(m, out, frames);
 }
 
+/* Device-paced mixing (audio_route.h): called by the renderer thread before each frame. Waits until the ring has room
+   for one more frame below the target (prefill + one device period), woken by the consumer's reads; 1: render now on
+   the device's clock. 0: use the wall clock for this frame (spatial off, TOTK_AUDIO_PACING=clock, no output, paused,
+   held during the shader warm-up, or a consumer that stopped moving: a stalled or rebuilding device). */
+int audio_mixer_pace(AudioRenderer *r) {
+#if !AUDIO_HAS_SPATIAL
+    (void)r; return 0;
+#else
+    Mixer *m = r ? r->mixer : NULL;
+    if (!m || !m->paced || !m->pace_sem_ok) return 0;
+#define PACE_OFF() (!atomic_load_explicit(&m->consumer, memory_order_seq_cst) || \
+                    atomic_load_explicit(&m->transition, memory_order_seq_cst) != MIXER_TRANSITION_STEADY || \
+                    !atomic_load_explicit(&m->playing, memory_order_seq_cst) || \
+                    atomic_load_explicit(&g_audio_hold, memory_order_seq_cst))
+    if (PACE_OFF()) { m->pace.timeouts = 0; m->pace.stalled = 0; return 0; }
+    uint64_t period = atomic_load(&m->period), frame = (uint64_t)m->frame;
+    uint64_t prefill_req = frame * (uint64_t)prefill_blocks();
+    uint64_t prefill_cap = mixer_prefill_cap(m, period);
+    if (prefill_req > prefill_cap) prefill_req = prefill_cap;
+    uint64_t target = audio_pace_target(prefill_req, period, frame, mixer_ring_cap(m));
+    uint64_t timeout = audio_pace_timeout_ns(period, frame, m->rate);
+    mach_timespec_t wait = {(unsigned)(timeout / 1000000000ull), (clock_res_t)(timeout % 1000000000ull)};
+    mach_timespec_t poll = {0, 0};
+    int timed_out = 0;
+    for (int i = 0; i < 1024; i++) {
+        AudioPaceStep step = audio_pace_step(&m->pace, atomic_load_explicit(&m->rd, memory_order_acquire), atomic_load(&m->wr), frame, target, timed_out);
+        if (step == AUDIO_PACE_RENDER) return 1;
+        if (step == AUDIO_PACE_CLOCK) return 0;
+        while (semaphore_timedwait(m->pace_sem, poll) == KERN_SUCCESS) {}
+        atomic_store_explicit(&m->pace_waiting, 1, memory_order_seq_cst);
+        if (PACE_OFF()) {
+            atomic_store_explicit(&m->pace_waiting, 0, memory_order_seq_cst);
+            while (semaphore_timedwait(m->pace_sem, poll) == KERN_SUCCESS) {}
+            m->pace.timeouts = 0; m->pace.stalled = 0;
+            return 0;
+        }
+        uint64_t rd2 = atomic_load_explicit(&m->rd, memory_order_seq_cst);
+        if (rd2 != m->pace.last_rd || atomic_load(&m->wr) - rd2 + frame <= target) {
+            atomic_store_explicit(&m->pace_waiting, 0, memory_order_seq_cst);
+            while (semaphore_timedwait(m->pace_sem, poll) == KERN_SUCCESS) {}
+            timed_out = 0;
+            continue;
+        }
+        timed_out = semaphore_timedwait(m->pace_sem, wait) == KERN_OPERATION_TIMED_OUT;
+        atomic_store_explicit(&m->pace_waiting, 0, memory_order_seq_cst);
+        if (PACE_OFF()) {
+            while (semaphore_timedwait(m->pace_sem, poll) == KERN_SUCCESS) {}
+            m->pace.timeouts = 0; m->pace.stalled = 0;
+            return 0;
+        }
+    }
+#undef PACE_OFF
+    return 0;
+#endif
+}
+
 /* Probe hook: the latest mixed frames. */
 int audio_mixer_read(AudioRenderer *r, float *out, int frames) {
     Mixer *m = r->mixer; uint64_t wr = atomic_load(&m->wr); if ((uint64_t)frames > wr || frames > RING_FRAMES) return 0;
@@ -1072,7 +2246,11 @@ void audio_device_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) 
 #else
     case 3: case 10: { IpcBuffer b = out_buffer(rq, &pointer); put_name(&b, rs, pointer); return; }  /* GetActiveAudioDeviceName(Auto) */
 #endif
-    case 5: { int32_t n = get_active_channel_count(); IPC_OUT(rs, n); return; }                       /* GetActiveChannelCount */
+    case 5: { int32_t n = get_active_channel_count(); IPC_OUT(rs, n);                                 /* GetActiveChannelCount */
+              /* Whether the game asks again later (a device change it would follow): logged 1st, 2nd, 4th, 8th ... time. */
+              static _Atomic unsigned asked; unsigned k = atomic_fetch_add(&asked, 1) + 1;
+              if (!(k & (k - 1))) fprintf(stderr, "[totk-audio] the game asked the channel count (%u. time): %d\n", k, (int)n);
+              return; }
 #if defined(GAME_FEFW)
     case 13: { IpcBuffer b = out_buffer(rq, &pointer); put_name(&b, rs, pointer); return; }           /* GetActiveAudioOutputDeviceName [13.0.0+] */
 #else

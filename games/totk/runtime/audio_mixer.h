@@ -59,6 +59,7 @@ void audio_mixer_update_effects(AudioRenderer *r);
 void audio_mixer_effect_result(AudioRenderer *r, int id, void *output, unsigned size);
 uint32_t audio_mixer_sink_written(AudioRenderer *r, int id);
 void audio_mixer_render(AudioRenderer *r, double seconds);   /* called with r->lock held, after audio_voices_prepare, before voices advance */
+int audio_mixer_pace(AudioRenderer *r);                      /* renderer thread, before a frame, without r->lock: 1 = paced by the device (it waited), 0 = wall clock */
 void audio_voices_prepare(AudioRenderer *r);                 /* audio_renderer.c: each render frame's voice state changes (flush, stop, start) */
 #if defined(GAME_BOTW) || defined(GAME_BOTW2)
 int audio_mixer_voice_release(AudioRenderer *r, ServerVoice *v);   /* queues the tail of a stopped or paused voice before audio_renderer.c resets it; 1 if it did */
@@ -66,4 +67,5 @@ int audio_mixer_voice_release(AudioRenderer *r, ServerVoice *v);   /* queues the
 int audio_buffer_empty(const AudrenWaveBuffer *b);           /* no samples to decode: played as soon as it is reached */
 int audio_mixer_read(AudioRenderer *r, float *out, int frames);
 int audio_mixer_channels(AudioRenderer *r);
+int audio_mixer_active_channels(void);   /* active output channel count negotiated for this run (2 or 6), shared with ns2_host.c */
 void audio_device_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs);

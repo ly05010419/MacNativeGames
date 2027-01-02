@@ -1,11 +1,18 @@
 #import "advanced_view.h"
 #import <GameController/GameController.h>
+#include <stdlib.h>
 #include "picture_settings.h"
 #include "port_features.h"
 #include "totk_ui_lang.h"
 #include "fps_overlay.h"   /* the overlay modes (shared), as the Mac panel's "性能信息" row */
 
 static NSString *T(NSString *z, NSString *e) { return totk_ui_zh() ? z : e; }
+#if !SHELL_PORT
+static BOOL spatial_audio_on(void) {
+    NSString *v = [NSUserDefaults.standardUserDefaults stringForKey:@"TOTK_SPATIAL_AUDIO"];
+    return [v isEqualToString:@"auto"] || [v isEqualToString:@"on"] || [v isEqualToString:@"1"];
+}
+#endif
 static const unsigned SCENE_WIDTHS[] = {0, 1920, 1600, 1280, 960, 800, 640};   /* 0: automatic */
 static const int HUD_MODES[] = {HUD_MODE_OFF, HUD_MODE_BARE, HUD_MODE_MINIMAL, HUD_MODE_ALL, HUD_MODE_FULL};
 static NSString *hud_title(int mode) {
@@ -33,6 +40,9 @@ static const unsigned SCENE_COUNT = sizeof SCENE_WIDTHS / sizeof *SCENE_WIDTHS;
     pp_metalfx _mfx;
     UILabel *_profileLabel;
     UISegmentedControl *_mode, *_fps, *_aspect;
+#if !SHELL_PORT
+    UISegmentedControl *_spatial;
+#endif
     UIButton *_scene, *_metalfx, *_hud, *_play;
     UISwitch *_taa;
     NSMutableDictionary<NSValue *, UILabel *> *_effects;   // control -> the line under it
@@ -89,6 +99,10 @@ static const unsigned SCENE_COUNT = sizeof SCENE_WIDTHS / sizeof *SCENE_WIDTHS;
        pane keeps them (TOTK_HUD_MODE, which the app hands over at start; fps_overlay.c) and in force at once. */
     _hud = [self menuButton];
     [self add:T(@"性能信息", @"Overlay") control:_hud rows:rows controls:controls];
+#if !SHELL_PORT
+    _spatial = [self segments:@[T(@"关", @"Off"), T(@"自动", @"Auto")] action:@selector(spatialChanged)];
+    [self add:T(@"空间音频", @"Spatial audio") control:_spatial rows:rows controls:controls];
+#endif
     UIButtonConfiguration *pc = [UIButtonConfiguration filledButtonConfiguration];
     pc.title = T(@"开始游戏", @"Play"); pc.image = [UIImage systemImageNamed:@"play.fill"]; pc.imagePadding = 8;
     pc.baseBackgroundColor = [UIColor colorWithRed:0.10 green:0.63 blue:1.0 alpha:1]; pc.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
@@ -196,6 +210,15 @@ static NSString *metalfx_title(pp_metalfx m) {
     [self title:_hud text:hud_title(hud)];
     [self effect:_hud text:hud == HUD_MODE_OFF ? T(@"不显示帧数和其他信息。", @"No frame rate or other information on screen.")
                                                : T(@"画面角上的帧数与信息，和 Mac 的“性能信息”一样。", @"The frame rate and information in the picture's corners, as the Mac's Overlay row.")];
+#if !SHELL_PORT
+    BOOL spatial = spatial_audio_on();
+    _spatial.selectedSegmentIndex = spatial ? 1 : 0;
+    [self effect:_spatial text:spatial
+        ? T(@"以 5.1 声道混音并按当前输出设备路由（AirPods / 耳机启用系统空间音频，内置扬声器启用空间混音，5.1 HDMI 直出，其余折叠为立体声）。（独立于画面设置）",
+            @"Mixes in 5.1 and routes per output device (system Spatial Audio on AirPods/headphones, spatial speaker mix on built-in speakers, direct 5.1 over HDMI, stereo fold elsewhere) (independent of picture profile).")
+        : T(@"原立体声输出（默认，独立于画面设置）。",
+            @"Original stereo output (default, independent of picture profile).")];
+#endif
 
     unsigned w = pp_scene_effective(&_pic, PP_THIS_GAME), limit = pp_scene_limit(&_pic, PP_THIS_GAME);
     BOOL docked = _pic.mode == PP_DOCKED;
@@ -235,6 +258,14 @@ static NSString *metalfx_title(pp_metalfx m) {
     [NSUserDefaults.standardUserDefaults setObject:[NSString stringWithFormat:@"%d", mode] forKey:@"TOTK_HUD_MODE"];
     [self show];
 }
+#if !SHELL_PORT
+- (void)spatialChanged {
+    BOOL on = _spatial.selectedSegmentIndex == 1;
+    [NSUserDefaults.standardUserDefaults setObject:on ? @"auto" : @"off" forKey:@"TOTK_SPATIAL_AUDIO"];
+    setenv("TOTK_SPATIAL_AUDIO", on ? "auto" : "0", 1);
+    [self show];
+}
+#endif
 - (void)title:(UIButton *)b text:(NSString *)text { UIButtonConfiguration *c = b.configuration; c.title = text; b.configuration = c; }
 
 /* Any control but MetalFX: the combination becomes Custom. */

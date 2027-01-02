@@ -17,6 +17,10 @@
 #include "settings_map.h"
 #include "picture_settings.h"
 #include "port_features.h"
+#if defined(MNG_AUDIO_SPATIAL) && MNG_AUDIO_SPATIAL && !SHELL_PORT
+#include "audio_route.h"
+#include "audio_ios_route.h"
+#endif
 #include "ns2_resolution.h"
 #include "totk_shader_contrib.h"   // totk_contrib_prune
 #import "mng_active.h"            // the day's report of active players
@@ -482,11 +486,18 @@ static void contrib_settings_sync(NSString *contrib) {
     }
     [self startGame];
 }
+static BOOL g_game_started;
 - (void)startGame {
     cloud_folder_apply();   // before the game thread: fs_host.c init reads TOTK_CLOUD_SAVE_FOLDER
+    g_game_started = YES;
     /* Playback category (PR #97): plays with the ring / silent switch off and routes to the speaker. Without an active
        session the game's CoreAudio output stays on a null sink on iOS 27 ("no device sink in use"); activating it in
        didFinishLaunching blocked the main thread before the log file was opened. Interruptions: audio_observe. */
+#if defined(MNG_AUDIO_SPATIAL) && MNG_AUDIO_SPATIAL && !SHELL_PORT
+    int spatial_on = audio_spatial_mode(getenv("TOTK_SPATIAL_AUDIO"), NULL, AUDIO_SPATIAL_OFF) == AUDIO_SPATIAL_AUTO;
+    audio_ios_session_configure(spatial_on);
+    audio_ios_session_activate(spatial_on, "launch");
+#else
     AVAudioSession *audio = AVAudioSession.sharedInstance;
     NSError *catErr = nil, *actErr = nil;
     [audio setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault options:0 error:&catErr];
@@ -494,6 +505,7 @@ static void contrib_settings_sync(NSString *contrib) {
     fprintf(stderr, "[totk-audio] audio session category=%s active=%d route=%s err=%s%s\n",
             audio.category.UTF8String ?: "?", (int)activated, audio.currentRoute.outputs.firstObject.portType.UTF8String ?: "?",
             catErr ? catErr.localizedDescription.UTF8String : "none", actErr ? actErr.localizedDescription.UTF8String : "");
+#endif
     pthread_attr_t attr; pthread_attr_init(&attr); pthread_attr_setstacksize(&attr, 64u << 20);
     pthread_t thread; pthread_create(&thread, &attr, run_host, NULL);
     pthread_detach(thread); pthread_attr_destroy(&attr);
@@ -544,15 +556,29 @@ static void audio_resume(int recreate, const char *why) {
 static void audio_observe(void) {
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter; NSOperationQueue *main = NSOperationQueue.mainQueue;
     [nc addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:main usingBlock:^(NSNotification *n) {
+#if defined(MNG_AUDIO_SPATIAL) && MNG_AUDIO_SPATIAL && !SHELL_PORT
+        if (!g_game_started) return;
+        if (runtime_audio_spatial_enabled()) { g_audio_interrupted = NO; return; }
+#endif
         NSUInteger type = [n.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
         fprintf(stderr,"[totk-audio] audio session interruption %s\n",type == AVAudioSessionInterruptionTypeBegan ? "began" : "ended");
         if (type == AVAudioSessionInterruptionTypeBegan) g_audio_interrupted = YES; else audio_resume(0,"interruption ended");
     }];
     [nc addObserverForName:AVAudioSessionMediaServicesWereResetNotification object:nil queue:main usingBlock:^(NSNotification *n) {
-        (void)n; fprintf(stderr,"[totk-audio] media services were reset\n"); audio_resume(1,"media services reset");
+        (void)n;
+#if defined(MNG_AUDIO_SPATIAL) && MNG_AUDIO_SPATIAL && !SHELL_PORT
+        if (!g_game_started) return;
+        if (runtime_audio_spatial_enabled()) { g_audio_interrupted = NO; return; }
+#endif
+        fprintf(stderr,"[totk-audio] media services were reset\n"); audio_resume(1,"media services reset");
     }];
     [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:main usingBlock:^(NSNotification *n) {
         (void)n; UIApplication.sharedApplication.idleTimerDisabled = YES;
+#if defined(MNG_AUDIO_SPATIAL) && MNG_AUDIO_SPATIAL && !SHELL_PORT
+        /* Wait until startGame() publishes the final Start/Advanced screen choice before touching spatial_on()'s latch. */
+        if (!g_game_started) return;
+        if (runtime_audio_spatial_enabled()) { g_audio_interrupted = NO; return; }
+#endif
         if (g_audio_interrupted) audio_resume(0,"became active during an interruption");
     }];
 }

@@ -118,6 +118,38 @@
 		</dict>
 		<dict>
 			<key>FooterText</key>
+			<string>自动：以 5.1 声道混音并按当前输出设备路由（AirPods / 耳机启用系统空间音频，内置扬声器启用空间混音，5.1 HDMI 直出，其余折叠为立体声）。关：保持原立体声输出。重新启动游戏后生效 · Auto: mixes in 5.1 and routes per output device (system Spatial Audio on AirPods/headphones, spatial speaker mix on built-in speakers, direct 5.1 over HDMI, stereo fold elsewhere). Off: keeps the original stereo output. Takes effect after relaunching the game</string>
+			<key>TOTKApp</key>
+			<string>zelda_audio</string>
+			<key>Title</key>
+			<string>音频 · Audio</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<string>off</string>
+			<key>Key</key>
+			<string>TOTK_SPATIAL_AUDIO</string>
+			<key>TOTKApp</key>
+			<string>zelda_audio</string>
+			<key>Title</key>
+			<string>空间音频 · Spatial audio</string>
+			<key>Titles</key>
+			<array>
+				<string>关 · Off</string>
+				<string>自动 · Auto</string>
+			</array>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>Values</key>
+			<array>
+				<string>off</string>
+				<string>auto</string>
+			</array>
+		</dict>
+		<dict>
+			<key>FooterText</key>
 			<string>開啟：遊戲的底座設定，輸出 1920×1080，畫面見下一行（原始 1600×900，和 Switch 底座一樣；高清 1920×1080，更清晰也更吃性能），iPad 預設開啟。關閉：手持 1280×720（內部 960×540），iPhone 預設。重新啟動遊戲後生效 · on: the game's docked settings, 1920×1080 output with the docked scene below (original: 1600×900, as the Switch docked; HD: 1920×1080, sharper and heavier), the iPad's default. Off: handheld 1280×720 (960×540 inside), the iPhone's default. Takes effect after relaunching the game</string>
 			<key>TOTKApp</key>
 			<string>ns2</string>

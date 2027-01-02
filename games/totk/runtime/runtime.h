@@ -38,6 +38,7 @@ void runtime_gpu_path_probe(const char *which);
 int mtl_pipeline_archive_tool(int argc, char **argv);   // Mac only (nvn_mtl.m): the device's pipeline archive for packaging
 void runtime_audio_probe(void);
 void runtime_audio_output_restart(int recreate);   /* audio_mixer.c: start the outputs again after an audio session interruption (iOS) */
+int runtime_audio_spatial_enabled(void);           /* audio_mixer.c: 1 when spatial audio (5.1 + per-device routing) is enabled */
 void *runtime_hle_wrap(void *fn);
 void runtime_hle_stack_set(uintptr_t top);
 void *runtime_font_override(const char *name);

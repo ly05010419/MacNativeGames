@@ -452,5 +452,52 @@ class TouchButtonsPress(unittest.TestCase):
         loop = loop[:loop.index('\n    }')]
         self.assertIn('CGContextSetStrokeColorWithColor(c, ink.CGColor)', loop)
 
+
+class SpatialAudioPackaging(unittest.TestCase):
+    """Opt-in spatial audio wiring for Zelda iOS builds: frameworks, -DMNG_AUDIO_SPATIAL=1, Settings.bundle row,
+    and Advanced screen control without coupling SHELL_PORT ports to audio_route.h."""
+
+    def test_build_ipa_and_project_yml_wire_spatial_audio(self):
+        build = (TOOLS / 'build_ipa.py').read_text()
+        self.assertIn("'AVFoundation'", build)
+        self.assertIn("'CoreMedia'", build)
+        self.assertIn('-DMNG_AUDIO_SPATIAL=1', build)
+        port_build = (TOOLS / 'build_port_ipa.py').read_text()
+        self.assertNotIn('MNG_AUDIO_SPATIAL', port_build, 'non-Zelda ports stay isolated from MNG_AUDIO_SPATIAL')
+        proj = (TOOLS.parent / 'project.yml').read_text()
+        self.assertIn('- sdk: AVFoundation.framework', proj)
+        self.assertIn('- sdk: CoreMedia.framework', proj)
+
+    def test_settings_bundle_has_opt_in_spatial_audio_for_zelda(self):
+        import plistlib
+        raw = plistlib.loads((TOOLS.parent / 'Settings.bundle/Root.plist').read_bytes())
+        rows = {s['Key']: s for s in raw['PreferenceSpecifiers'] if s.get('Key')}
+        self.assertIn('TOTK_SPATIAL_AUDIO', rows)
+        row = rows['TOTK_SPATIAL_AUDIO']
+        self.assertEqual(row['Type'], 'PSMultiValueSpecifier')
+        self.assertEqual(row['DefaultValue'], 'off')
+        self.assertEqual(row['Values'], ['off', 'auto'])
+        self.assertEqual(len(row['Titles']), 2)
+        self.assertEqual(row.get('TOTKApp'), 'zelda_audio')
+        for game in ('totk', 'botw'):
+            pane = build_ipa.pane_for(plistlib.loads((TOOLS.parent / 'Settings.bundle/Root.plist').read_bytes()), game)
+            keys = [s.get('Key') for s in pane['PreferenceSpecifiers'] if s.get('Key')]
+            self.assertIn('TOTK_SPATIAL_AUDIO', keys, game)
+        for game in ('ns2', 'acnh', 'odyssey', 'pla', 'mk8dx', 'p5r', 'aocx'):
+            pane = build_ipa.pane_for(plistlib.loads((TOOLS.parent / 'Settings.bundle/Root.plist').read_bytes()), game)
+            keys = [s.get('Key') for s in pane['PreferenceSpecifiers'] if s.get('Key')]
+            self.assertNotIn('TOTK_SPATIAL_AUDIO', keys, game)
+
+    def test_advanced_view_spatial_control_is_guarded_and_decoupled(self):
+        view = (TOOLS.parent / 'Sources/advanced_view.m').read_text()
+        self.assertNotIn('audio_route.h', view, 'SHELL_PORT ports must stay decoupled from audio_route.h')
+        self.assertIn('forKey:@"TOTK_SPATIAL_AUDIO"', view)
+        self.assertIn('setenv("TOTK_SPATIAL_AUDIO", on ? "auto" : "0", 1);', view)
+        spatial_pos = view.index('_spatial = [self segments:')
+        hud_pos = view.index('_hud = [self menuButton];')
+        self.assertGreater(spatial_pos, hud_pos, 'Spatial audio control sits after _hud')
+        guard = view[view.rindex('#if', 0, spatial_pos):spatial_pos]
+        self.assertIn('!SHELL_PORT', guard)
+
 if __name__ == '__main__':
     unittest.main()
