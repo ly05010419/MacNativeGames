@@ -3709,7 +3709,7 @@ static void load_controller_map(void) {
 #else
 #include "gamepad_game.h"   /* this game's hooks and switches */
 #endif
-#if (defined(GAME_BOTW) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 #include "gyro_tilt.h"        // tilt mode: the sticks as a tilted and turned controller
 #endif
 #include "gamepad_core.h"   /* the shared plumbing (shared/runtime) */
@@ -3745,21 +3745,23 @@ static void gamepad_mapping_reset(void) {   /* main thread */
 #endif
 }
 
-#if (defined(GAME_BOTW) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
 /* ---- Tilt mode (runtime/gyro_tilt.h; rebased from PR #1354 by @liafonx) ----
-   For Breath of the Wild and Breath of the Wild NS2 motion-control puzzles on a controller without motion sensors.
-   LB + LT (Switch L + ZL) pressed together turn it on and off, when gyro_tilt_allowed says so (TOTK_GYRO_EMU; by
-   default only while no controller feeds real motion). While on, a 10 ms timer turns a virtual controller lying face up
-   by the sticks (left: tilt, right x: turn, each about the player's axes at a speed; let go and it stays, gyro_tilt.h)
-   and feeds the pose to the sensor in the mouse's place (runtime_motion_mouse); the game gets neither stick meanwhile
-   (runtime/input.c). While the settings panel or a text field has the controller, the pose holds still. B (leaving the
-   device) lays it flat again. Off: the sensor goes back to the mouse mode's gyro or to the controller. */
+   For Breath of the Wild and Breath of the Wild NS2 motion-control puzzles on a controller without motion sensors
+   (or on-screen touch controls on iOS). LB + LT (Switch L + ZL) pressed together turn it on and off, when
+   gyro_tilt_allowed says so (TOTK_GYRO_EMU; by default only while no controller feeds real motion). While on, a 10 ms
+   timer turns a virtual controller lying face up by the sticks (left: tilt, right x: turn, each about the player's axes
+   at a speed; let go and it stays, gyro_tilt.h) and feeds the pose to the sensor in the mouse's place
+   (runtime_motion_tilt); the game gets neither stick meanwhile (runtime/input.c). While the settings panel or a text
+   field has the controller, the pose holds still. B (leaving the device) lays it flat again. Off: the sensor goes back
+   to the mouse mode's gyro, the phone's gyro, or the controller. */
 static _Atomic int tiltMode;                   /* tilt mode owns the sensor while on (runtime_motion_tilt) */
 static GyroTilt tilt;                          /* tilt queue */
 static uint64_t tiltLast;
 static dispatch_source_t tiltTimer;
 static dispatch_queue_t tiltQueue;
 static GyroTiltChord tiltChord;                /* main queue (refresh_gamepads) */
+static GyroTiltChord touchTiltChord;           /* gamepadLock (runtime_touch_pad_set) */
 static _Atomic uint64_t tiltReset;             /* B pressed: turn it back to flat from this time (0: none) */
 static int tiltHoming;                         /* tilt queue: on the way back to flat */
 int runtime_tilt_available(void) { return 1; }
@@ -3806,7 +3808,11 @@ static void tilt_tick(void) {
     uint64_t now = runtime_now_ns();
     int holding = gyro_tilt_reset_consume(&tiltReset, now, &tiltHoming);
     pthread_mutex_lock(&gamepadLock);
-    if (!atomic_load(&textCapture) && !holding && !tiltHoming) { lx = gamepadState.lx; ly = gamepadState.ly; rx = gamepadState.rx; }
+    if (!atomic_load(&textCapture) && !holding && !tiltHoming) {
+        lx = stronger_axis(gamepadState.lx, touchState.lx);
+        ly = stronger_axis(gamepadState.ly, touchState.ly);
+        rx = stronger_axis(gamepadState.rx, touchState.rx);
+    }
     pthread_mutex_unlock(&gamepadLock);
     double dt = tiltLast && now > tiltLast && now - tiltLast < 100000000ull ? (now - tiltLast) / 1e9 : TILT_TICK_NS / 1e9, gyro[3], acc[3];
     tiltLast = now;
@@ -3827,7 +3833,8 @@ static void tilt_toggle(const char *why) {   /* main queue */
                 : "a controller with a gyro is in use or TOTK_GYRO_EMU=0 (TOTK_GYRO_EMU=1 allows it anyway)");
         return;
     }
-    if (!tiltQueue) tiltQueue = dispatch_queue_create("totk.tilt", DISPATCH_QUEUE_SERIAL);
+    static dispatch_once_t tiltQueueOnce;
+    dispatch_once(&tiltQueueOnce, ^{ tiltQueue = dispatch_queue_create("totk.tilt", DISPATCH_QUEUE_SERIAL); });
     if (on) tilt_settings_load();   /* before the first tick */
     dispatch_sync(tiltQueue, ^{
         if (on) {
@@ -4785,7 +4792,7 @@ static void map_buttons_at(PadMapping *map, const PadSample *source, uint64_t no
     expire_raw_buttons_locked(now);
     uint64_t edges = physical & ~physicalPrev, synthetic = 0, suppressed = 0, trigger = settings_trigger();
     int shotButton = atomic_load(&screenshotButton), shotHeld = !atomic_load(&textCapture) && shotButton >= 0 && (physical >> shotButton & 1), shotFire = 0;
-#if (defined(GAME_BOTW) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     int tiltPressed = gyro_tilt_chord(&tiltChord, physical, edges, now) && !atomic_load(&textCapture);
 #endif
 #endif
@@ -5249,8 +5256,9 @@ static void refresh_gamepads(void) {
     gamepad_game_touchpad_update(touchpad);
 #endif
     pressedEdges |= next.buttons & ~gamepadState.buttons;
-#if (defined(GAME_BOTW) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
     int tiltCancel = !atomic_load(&textCapture) && (next.buttons & ~gamepadState.buttons & 2) != 0;   /* the game's B (Cancel) pressed, not a panel pick */
+    int tiltAnyConnected = next.connected || touchState.connected;
 #endif
     int changed = next.buttons != gamepadState.buttons || next.lx != gamepadState.lx || next.ly != gamepadState.ly ||
                   next.rx != gamepadState.rx || next.ry != gamepadState.ry;
@@ -5346,10 +5354,10 @@ static void update_feedback_controllers(void) {
     feedbackControllers = [targets copy];
 #else
     if (changed && next.connected) awake_note_input();
-#if (defined(GAME_BOTW) || defined(GAME_BOTW2)) && !TARGET_OS_IPHONE
-    /* After the unlock: the tilt timer takes gamepadLock. The last controller gone: tilt mode ends, so the keyboard drives again. */
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
+    /* After the unlock: the tilt timer takes gamepadLock. The last controller gone (and no touch pad): tilt mode ends. */
     if (tiltPressed) tilt_toggle("LB + LT");
-    else if (!next.connected && atomic_load(&tiltMode)) tilt_toggle("controller disconnected");
+    else if (!tiltAnyConnected && atomic_load(&tiltMode)) tilt_toggle("controller disconnected");
     else if (atomic_load(&tiltMode) && !runtime_tilt_allowed())
         tilt_toggle("a controller with a gyro of its own is in use");   /* LB + LT is off for those too (runtime_tilt_allowed) */
     else if (tiltCancel && atomic_load(&tiltMode)) {
@@ -6505,6 +6513,10 @@ void runtime_gamepad_clear(void) { runtime_gamepad_clear_player(-1); }
 #endif
 #endif
 void runtime_touch_pad_set(const RuntimeGamepadState *s) {
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
+    uint64_t now = runtime_now_ns();
+    int touchTiltPressed = 0, touchTiltCancel = 0, touchAnyConnected = 0;
+#endif
     pthread_mutex_lock(&gamepadLock);
 #if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
     pressedEdges |= s->buttons & ~touchState.buttons;
@@ -6525,6 +6537,12 @@ void runtime_touch_pad_set(const RuntimeGamepadState *s) {
     mappings[0].pressedEdges |= s->buttons & ~touchState.buttons;
 #else
     pressedEdges |= s->buttons & ~touchState.buttons;
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
+    uint64_t touchEdges = s->buttons & ~touchState.buttons;
+    touchTiltPressed = gyro_tilt_chord(&touchTiltChord, s->buttons, touchEdges, now) && !atomic_load(&textCapture);
+    touchTiltCancel = !atomic_load(&textCapture) && (touchEdges & 2) != 0;
+    touchAnyConnected = gamepadState.connected || s->connected;
+#endif
 #endif
 #endif
 #endif
@@ -6533,6 +6551,17 @@ void runtime_touch_pad_set(const RuntimeGamepadState *s) {
 #endif
     touchState = *s;
     pthread_mutex_unlock(&gamepadLock);
+#if defined(GAME_BOTW) || defined(GAME_BOTW2)
+    if (touchTiltPressed) tilt_toggle("L + ZL");
+    else if (!touchAnyConnected && atomic_load(&tiltMode)) tilt_toggle("controller disconnected");
+    else if (atomic_load(&tiltMode) && !runtime_tilt_allowed())
+        tilt_toggle("a controller with a gyro of its own is in use");
+    else if (touchTiltCancel && atomic_load(&tiltMode)) {
+        uint64_t resetAt = runtime_now_ns() + TILT_RESET_NS;
+        atomic_store(&tiltReset, resetAt ? resetAt : 1);
+        fprintf(stderr, "[totk-input] tilt mode: B pressed, the controller turns back to flat in %.1f s\n", TILT_RESET_NS / 1e9);
+    }
+#endif
 }
 
 #if defined(GAME_MVDK)

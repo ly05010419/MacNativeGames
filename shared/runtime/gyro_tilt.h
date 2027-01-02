@@ -1,7 +1,7 @@
-/* Tilt mode: a controller without motion sensors (an Xbox pad) tilts and turns a virtual controller lying face up, for the
-   motion-control puzzles (Breath of the Wild and Breath of the Wild NS2: Myahm Agana's maze board, Toto Sah's stairs).
-   LB + LT (Switch L + ZL) pressed together turn it on and off (gyro_tilt_chord); runtime/gamepad.m ticks it and feeds the
-   six-axis sensor.
+/* Tilt mode: a controller without motion sensors (an Xbox pad, or on-screen touch controls on iOS) tilts and turns a
+   virtual controller lying face up, for the motion-control puzzles (Breath of the Wild and Breath of the Wild NS2:
+   Myahm Agana's maze board, Toto Sah's stairs). LB + LT (Switch L + ZL) pressed together turn it on and off
+   (gyro_tilt_chord); runtime/gamepad.m ticks it and feeds the six-axis sensor.
    Every stick axis turns it at a speed, about an axis fixed to the player, never to the controller: left stick up tips the
    far edge down (about x), right tips the right edge down (about y), right stick right turns it clockwise seen from above
    (about the vertical, mouse mode's sign, runtime/mouse_look.h). Let go and it stays where it is; push again and it moves on

@@ -231,6 +231,60 @@ int main(int argc, const char **argv) { @autoreleasepool {
     hidPad.present = 0; hidPad.buttons = 0; fakeNow += 200000000ull; refresh_gamepads();
     assert(!runtime_tilt_active());
 
+    /* iOS on-screen touchpad tilt mode (no physical controller connected; phone gyro active):
+       L (bit 6) + ZL (bit 8) toggles tilt ON, suppresses phone gyro and touch sticks, survives refresh_gamepads(),
+       drives tilt pose from touch sticks, B triggers homing deadline, and L+ZL toggles tilt OFF. */
+    runtime_motion_phone(1);
+    {
+        RuntimeGamepadState ts = {.connected = 1, .buttons = 1ull << 6};
+        fakeNow += 200000000ull;
+        runtime_touch_pad_set(&ts);
+        assert(!runtime_tilt_active());
+        ts.buttons = (1ull << 6) | (1ull << 8);
+        fakeNow += 50000000ull;
+        runtime_touch_pad_set(&ts);
+        assert(runtime_tilt_active() == 1);
+
+        /* refresh_gamepads with no physical pad must keep tilt ON while touch pad is connected. */
+        refresh_gamepads();
+        assert(runtime_tilt_active() == 1);
+
+        /* Touch stick moves tilt pose via tilt_tick while input.c zeroes sticks sent to the game. */
+        ts.buttons = 0; ts.lx = 32767; ts.ly = 0; ts.rx = 0; ts.ry = 0;
+        fakeNow += 20000000ull;
+        runtime_touch_pad_set(&ts);
+        probe_input_read(&lx, &ly, &rx, &ry);
+        assert(lx == 0 && ly == 0 && rx == 0 && ry == 0);
+        dispatch_sync(tiltQueue, ^{
+            fakeNow += TILT_TICK_NS;
+            tilt_tick();
+            fakeNow += TILT_TICK_NS;
+            tilt_tick();
+        });
+        RuntimeMotionState s = {0};
+        assert(runtime_motion_read(&s, 1) == 1);
+        /* Phone gyro samples arriving while tilt owns fusion must be dropped. */
+        const double phoneAcc[3] = {0, 1, 0}, phoneGyro[3] = {5.0, 0, 0};
+        fakeNow += 10000000ull;
+        runtime_motion_feed(phoneAcc, phoneGyro, fakeNow);
+        RuntimeMotionState s2 = {0};
+        assert(runtime_motion_read(&s2, 1) == 1 && fabs(s2.acc[1]) < 0.2f);
+
+        /* B on touch pad sets reset deadline. */
+        ts.lx = 0; ts.buttons = 2;
+        fakeNow += 20000000ull;
+        runtime_touch_pad_set(&ts);
+        assert(atomic_load(&tiltReset) != 0);
+
+        /* L + ZL on touch pad turns tilt OFF and releases sticks back to input.c. */
+        ts.buttons = 0; fakeNow += 200000000ull; runtime_touch_pad_set(&ts);
+        ts.buttons = (1ull << 6) | (1ull << 8); fakeNow += 50000000ull; runtime_touch_pad_set(&ts);
+        assert(!runtime_tilt_active());
+        ts = (RuntimeGamepadState){0};
+        runtime_touch_pad_set(&ts);
+    }
+    runtime_motion_phone(0);
+
     /* After tilt mode is off, sticks reach input.c again. */
     hidPad.present = 1; hidPad.lx = 24000; hidPad.ly = 0; hidPad.rx = 0; hidPad.ry = 0;
     refresh_gamepads();
@@ -388,6 +442,31 @@ class GyroTiltRuntimeAndPanelTests(unittest.TestCase):
             run = subprocess.run([str(exe), 'tilt'], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn('pass: tilt mode settings menus', run.stdout)
+
+    def test_iphoneos_arm64_syntax_checks(self):
+        sdk = subprocess.run(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], capture_output=True, text=True)
+        if sdk.returncode != 0 or not sdk.stdout.strip():
+            self.skipTest('iphoneos SDK not available')
+        sdk_path = sdk.stdout.strip()
+        common = [
+            'xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64', '-isysroot', sdk_path,
+            '-mios-version-min=17.0', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+            '-Wno-deprecated-declarations', '-DGAME_TOTK_RT=1',
+            '-I' + str(TOTK / 'runtime'), '-I' + str(GFX), '-I' + str(GFX / 'include'),
+            '-fsyntax-only',
+        ]
+        targets = (
+            ('bw2_input', ['-DGAME_BOTW2=1', '-DGAME_NS2=1', str(TOTK / 'runtime/input.c')]),
+            ('bw2_gamepad', ['-fobjc-arc', '-DGAME_BOTW2=1', '-DGAME_NS2=1', str(TOTK / 'runtime/gamepad.m')]),
+            ('bw2_motion', ['-DGAME_BOTW2=1', '-DGAME_NS2=1', str(TOTK / 'runtime/motion_fusion.c')]),
+            ('botw190_input', ['-DGAME_BOTW=1', '-DGAME_BOTW190=1', str(TOTK / 'runtime/input.c')]),
+            ('botw190_gamepad', ['-fobjc-arc', '-DGAME_BOTW=1', '-DGAME_BOTW190=1', str(TOTK / 'runtime/gamepad.m')]),
+            ('botw190_motion', ['-DGAME_BOTW=1', '-DGAME_BOTW190=1', str(TOTK / 'runtime/motion_fusion.c')]),
+        )
+        for label, args in targets:
+            with self.subTest(target=label):
+                res = subprocess.run(common + args, capture_output=True, text=True, timeout=60)
+                self.assertEqual(res.returncode, 0, f'{label} iphoneos syntax failed:\n{res.stdout}\n{res.stderr}')
 
 
 if __name__ == '__main__':
