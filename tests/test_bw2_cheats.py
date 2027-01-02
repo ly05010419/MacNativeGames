@@ -1,5 +1,6 @@
 """Tests for Breath of the Wild NS2 Edition (GAME_BOTW2, 417ADA05F4C747CD) built-in cheats."""
 import json
+import os
 import pathlib
 import re
 import struct
@@ -9,6 +10,10 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(pathlib.Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import local_paths
+
 MAKE_MNG_CHEATS = ROOT / 'games/totk/scripts/make_mng_cheats.py'
 CHEATS_MNG_H = ROOT / 'games/totk/runtime/cheats_mng.h'
 BW2_BIN = ROOT / 'games/botw2/assets/rewritten-words/bw2.bin'
@@ -16,7 +21,12 @@ BW2_RUNTIME_SITES = ROOT / 'games/totk/scripts/bw2_runtime_sites.txt'
 BW2_PROBE_C = ROOT / 'games/totk/tests/cheats/bw2_cheats_probe.c'
 CHEAT_VM_C = ROOT / 'games/totk/runtime/cheat_vm.c'
 RUNTIME_INC = ROOT / 'games/totk/runtime'
-RETAIL_MAIN_ELF = pathlib.Path('/Volumes/ns2-APFS/work/bw2/totk/extracted/bw2/elf/main.elf')
+_RETAIL_MAIN_ELF_ENV = os.environ.get('MNG_BW2_MAIN_ELF', '').strip()
+RETAIL_MAIN_ELF = (
+    pathlib.Path(_RETAIL_MAIN_ELF_ENV)
+    if _RETAIL_MAIN_ELF_ENV
+    else local_paths.artifact('work/bw2/totk/extracted/bw2/elf/main.elf')
+)
 
 BW2_CODE_END = 0x16627f0
 BW2_ELF_TEXT_FILE_OFF = 0x1000
@@ -155,7 +165,7 @@ class TestBw2BuiltInCheats(unittest.TestCase):
 
     def test_bw2_retail_words_match_main_elf_when_present(self):
         if not RETAIL_MAIN_ELF.is_file():
-            self.skipTest(f'local retail main.elf not present at {RETAIL_MAIN_ELF}')
+            self.skipTest('local retail bw2 main.elf not configured (set MNG_BW2_MAIN_ELF or mng.artifacts)')
         sections = parse_bw2_sites(self._bw2_text())
         checked = 0
         with RETAIL_MAIN_ELF.open('rb') as f:

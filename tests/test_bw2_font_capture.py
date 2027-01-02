@@ -12,9 +12,14 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import local_paths
+
 TOTK = ROOT / 'games/totk'
 RUNTIME = TOTK / 'runtime'
-RETAIL_ELF = Path('/Volumes/ns2-APFS/work/bw2/totk/extracted/bw2/elf/main.elf')
+_RETAIL_ELF_ENV = os.environ.get('MNG_BW2_MAIN_ELF', '').strip()
+RETAIL_ELF = Path(_RETAIL_ELF_ENV) if _RETAIL_ELF_ENV else local_paths.artifact('work/bw2/totk/extracted/bw2/elf/main.elf')
 
 
 def _parse_header_words():
@@ -194,7 +199,7 @@ class Bw2FontCaptureTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
                 self.assertIn('font typing data-page table in use', res.stdout)
 
-    @unittest.skipUnless(RETAIL_ELF.exists(), 'retail bw2 main.elf not present on this machine')
+    @unittest.skipUnless(RETAIL_ELF.is_file(), 'retail bw2 main.elf not present locally (set MNG_BW2_MAIN_ELF or mng.artifacts)')
     def test_matches_retail_main_elf(self):
         """When local retail bw2 main.elf is present, verify every checked .text/.rodata/.data word byte-for-byte."""
         elf = RETAIL_ELF.read_bytes()
