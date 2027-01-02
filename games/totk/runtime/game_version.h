@@ -40,14 +40,24 @@
    main+0x5756ac / 0xc610b8 / 0x15337d0), Actor::setMtx main+0x15337ac (Player vtable+0x2a8, called with (actor,
    mtx34, 1, 1) at main+0xc610d0 / 0x1544734 to update matrix, model and Havok body), GraphicsNvn singleton
    main+0x1e34748 -> DisplayBufferNvn at +0x50 (set at main+0xe93e3c -> 0xe9bb1c) -> frame-end NVNsync* at +0x70
-   (waited once per frame at main+0xe94a7c -> 0xe9af08 inside GameFrameworkNvn::waitForGpu). */
-#define BOTW190_PLAYER_ROOT       0x1e13ed0u
-#define BOTW190_PLAYER_STEP       0x60u
-#define BOTW190_PLAYER_POS        0x88u
-#define BOTW190_ACTOR_NAME        0x10u
-#define BOTW190_ACTOR_MTX         0x398u
-#define BOTW190_SET_MTX           0x15337acu
-#define BOTW190_GRAPHICS_NVN_SLOT 0x1e34748u
+   (waited once per frame at main+0xe94a7c -> 0xe9af08 inside GameFrameworkNvn::waitForGpu), and WorldMgr::sInstance
+   main+0x1e57580 (vtable main+0x1d518e0, WorldMgr::WorldMgr main+0x1432778) -> +0x5c0 count / +0x5c8 mSubManagers[0]
+   (TimeMgr*, vtable main+0x1d50e08, TimeMgr::TimeMgr main+0x1425444) -> +0xb8 mTime / +0xc0 mNextTime (degrees 0..360,
+   15 deg/h; TimeMgr::calc main+0x1426054 applies mNextTime >= 0 and notifies WeatherMgr). */
+#define BOTW190_PLAYER_ROOT             0x1e13ed0u
+#define BOTW190_PLAYER_STEP             0x60u
+#define BOTW190_PLAYER_POS              0x88u
+#define BOTW190_ACTOR_NAME              0x10u
+#define BOTW190_ACTOR_MTX               0x398u
+#define BOTW190_SET_MTX                 0x15337acu
+#define BOTW190_GRAPHICS_NVN_SLOT       0x1e34748u
+#define BOTW190_WORLD_MGR_SLOT          0x1e57580u
+#define BOTW190_WORLD_MGR_VTABLE        0x1d518e0u
+#define BOTW190_WORLD_MGR_COUNT_OFF     0x5c0u
+#define BOTW190_WORLD_MGR_MANAGERS_OFF  0x5c8u
+#define BOTW190_TIME_MGR_VTABLE         0x1d50e08u
+#define BOTW190_TIME_MGR_TIME_OFF       0xb8u
+#define BOTW190_TIME_MGR_NEXT_TIME_OFF  0xc0u
 #elif defined(GAME_DKB)
 /* Donkey Kong Bananza (040074A01BF12000), update v458752 (SDK 20.5.19 for the Switch 2, NVN2), docs/ns2-port.md: a Switch 2
    game (GAME_NS2) on this host. runtime/game_patches_ns2.c replaces game_patches.c; TOTK's crash fixups and survey are
