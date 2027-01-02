@@ -15,6 +15,9 @@ static class RawWriteCapsule
 
     public static unsafe JsonObject Create(string path, string source, JsonObject reflection)
     {
+        // iOS disables raw_write_auto (!TARGET_OS_IPHONE in nvn_raw_write_auto.inc) and does not link oot_spirv_tools.
+        // OperatingSystem.IsIOS() folds at NativeAOT compile time so ios-arm64 drops the P/Invoke references completely.
+        if (OperatingSystem.IsIOS()) return null;
         byte[] input = File.ReadAllBytes(path);
         // This is only a quick absence check. The analyzer separately accounts
         // for every physical store/atomic and rejects an unattested writer.
