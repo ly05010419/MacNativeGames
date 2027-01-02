@@ -58,6 +58,7 @@ static void factors(void) {
     CHECK(ui_layout_for(1.6) == 1.6 && ui_layout_for(2560.0 / 1600) == 1.6 && near(ui_layout_for(0), 16.0 / 9) &&
           near(ui_layout_for(21.0 / 9), 16.0 / 9) && near(ui_layout_for(1.547), 16.0 / 9), "layouts for a ratio");
     CHECK(near(ui_layout_loaded(NULL), 16.0 / 9) && near(ui_layout_loaded("x"), 16.0 / 9) && near(ui_layout_loaded("1.6"), 1.6), "layouts loaded");
+    CHECK(!ui_layout_auto_active(NULL) && !ui_layout_auto_active("") && !ui_layout_auto_active("0") && ui_layout_auto_active("1"), "auto layout flag");
     totk_ui_squeeze(ui_layout_relative(1.6, 1.6), &ux, &uy);
     CHECK(ux == 1 && uy == 1, "16:10 layouts at 16:10: %f %f", ux, uy);
     totk_ui_squeeze(ui_layout_relative(0, 1.6), &ux, &uy);
@@ -73,6 +74,8 @@ static void factors(void) {
     CHECK(!ui_layout_modded(dir), "a mod without layouts");
     f = fopen(file, "a"); fputs(UI_LAYOUT_ARCHIVE "140.Nin_NX_NVN.blarc.zs\t1\ta\tb\n", f); fclose(f);
     CHECK(ui_layout_modded(dir), "a mod with its own layout archive");
+    f = fopen(file, "w"); fputs("# path\n" UI_LAYOUT_ARCHIVE "140.Nin_Ounce_NVN2.blarc.zs\t1\ta\tb\n", f); fclose(f);
+    CHECK(ui_layout_modded(dir), "an NS2 mod with its own layout archive");
     remove(file); remove(dir);
     /* the HUD band at 16:10: a full-canvas viewport flattened about the centre covers 2560x1440 of a 2560x1600 window */
     totk_ui_squeeze(1.6, &ux, &uy);

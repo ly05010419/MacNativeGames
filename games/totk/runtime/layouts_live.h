@@ -1,4 +1,4 @@
-/* The UI layouts changed in the running game (Tears of the Kingdom 1.4.3 on the Mac): from its own 16:9 ones to the
+/* The UI layouts changed in the running game (Tears of the Kingdom 1.4.3 / NS2 Edition on the Mac): from its own 16:9 ones to the
    16:10 ones (ui_layouts.h) and back, when the settings panel's aspect ratio asks for the other set. Included by
    services.c after mem_scan.h, whose reads it uses.
    What there is to change (read in the game's memory, 2026-12-20): the layout archive, unpacked, lies there once, and the
@@ -13,14 +13,14 @@
    suspended); any re-verification failure aborts cleanly with zero writes. The boot and title archives' layouts are listed as
    unchanged; a root that fits nothing listed gets what nearly every layout does, the scale. */
 #pragma once
-#if defined(TOTK_GAME_V143) && !TARGET_OS_IPHONE
+#if (defined(TOTK_GAME_V143) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE
 #include "ui_layouts.h"
 
 int runtime_guest_freeze_begin(unsigned *ports, int max);   /* threads.c, in every build of this runtime */
 void runtime_guest_freeze_end(const unsigned *ports, int nports);
 
 enum { LL_ROOTS = 512, LL_PANES = 6000, LL_NAMES = 192, LL_LINE = 16384, LL_MAX_WRITES = 8192, LL_MAX_THREADS = 512, LL_UNKNOWN_LOG = 32 };
-enum { LL_FAIL_NONE = 0, LL_FAIL_ARCHIVE_HEAD, LL_FAIL_ARCHIVE_WORD, LL_FAIL_PANE_VERIFY, LL_FAIL_ARCHIVE_WRITE, LL_FAIL_PANE_WRITE };
+enum { LL_FAIL_NONE = 0, LL_FAIL_ARCHIVE_HEAD, LL_FAIL_ARCHIVE_WORD, LL_FAIL_PANE_VERIFY, LL_FAIL_ARCHIVE_WRITE, LL_FAIL_PANE_WRITE, LL_FAIL_ROLLBACK };
 
 typedef struct { char name[32]; float y, sy; int n; char names[LL_NAMES][25]; } LLayout;
 typedef struct { char layout[32], pane[25], field[3]; float own, tall; int n; char beside[64][25]; } LEdit;
@@ -30,8 +30,9 @@ typedef struct { uint64_t field_at, flags_at; float old_val, new_val; uint8_t ol
 typedef struct { int nports; unsigned ports[LL_MAX_THREADS]; } LLPause;
 static struct { int nl, ne, nw; LLayout l[160]; LEdit e[96]; LWord w[1024]; uint8_t head[64]; } *ll;
 static double ll_shape;   /* 0: as the start loaded them */
+static int ll_poisoned;   /* 1: rollback failed after a partial write; refuse all further hot-swaps until restart */
 static pthread_mutex_t ll_lock = PTHREAD_MUTEX_INITIALIZER;
-static const uint8_t *ll_pat; static size_t ll_len; static uint64_t *ll_out; static int ll_max, ll_n;
+static const uint8_t *ll_pat; static size_t ll_len; static uint64_t *ll_out; static int ll_max, ll_n, ll_overflow;
 
 /* The shape of the layouts in force: nvn_mtl.m squeezes the UI from it. */
 double runtime_layout_aspect(void) {
@@ -56,31 +57,38 @@ static void ll_pause_end(const LLPause *p) {
 }
 static void ll_run(uint64_t start, uint64_t end) {
     enum { WINDOW = 1 << 20 }; static uint8_t buf[WINDOW + 64];
-    for (uint64_t a = start; a < end && ll_n < ll_max; a += WINDOW) {
+    for (uint64_t a = start; a < end && !ll_overflow; a += WINDOW) {
         uint64_t len = end - a; if (len > WINDOW + ll_len - 1) len = WINDOW + ll_len - 1;
         if (len < ll_len || !scan_read(a, buf, len)) continue;
-        for (const uint8_t *p = buf, *stop = buf + len - ll_len + 1; p < stop && ll_n < ll_max; p++) {
+        for (const uint8_t *p = buf, *stop = buf + len - ll_len + 1; p < stop; p++) {
             if (!(p = memchr(p, ll_pat[0], (size_t)(stop - p)))) break;
-            if (!memcmp(p, ll_pat, ll_len)) ll_out[ll_n++] = a + (uint64_t)(p - buf);
+            if (!memcmp(p, ll_pat, ll_len)) {
+                if (ll_n < ll_max) ll_out[ll_n++] = a + (uint64_t)(p - buf);
+                else { ll_overflow = 1; break; }
+            }
         }
     }
 }
 static void ll_range(uint64_t start, uint64_t end) {   /* the touched pages, as mem_scan.h find_range */
+    if (ll_overflow) return;
     uint64_t pg = vm_page_size, a = start & ~(pg - 1), run = 0; int in = 0; static char vec[4096];
-    while (a < end) {
+    while (a < end && !ll_overflow) {
         uint64_t span = end - a; if (span > sizeof vec * pg) span = sizeof vec * pg;
         if (mincore((void *)(uintptr_t)a, span, vec)) { if (in) { ll_run(run, a); in = 0; } a += span; continue; }
-        for (uint64_t k = 0; k * pg < span; k++) {
+        for (uint64_t k = 0; k * pg < span && !ll_overflow; k++) {
             uint64_t p = a + k * pg, lo = p < start ? start : p;
             if (vec[k] & (MINCORE_INCORE | MINCORE_PAGED_OUT)) { if (!in) { run = lo; in = 1; } }
             else if (in) { ll_run(run, p); in = 0; }
         }
         a += span;
     }
-    if (in) ll_run(run, end);
+    if (in && !ll_overflow) ll_run(run, end);
 }
-static int ll_find(const void *pat, size_t len, uint64_t *out, int max) {
-    ll_pat = pat; ll_len = len; ll_out = out; ll_max = max; ll_n = 0; scan_ranges(ll_range); return ll_n;
+static int ll_find(const void *pat, size_t len, uint64_t *out, int max, int *overflow) {
+    ll_pat = pat; ll_len = len; ll_out = out; ll_max = max; ll_n = 0; ll_overflow = 0;
+    scan_ranges(ll_range);
+    if (overflow) *overflow = ll_overflow;
+    return ll_n;
 }
 static int ll_hex(const char *s, uint8_t *to, int n) { for (int i = 0; i < n; i++) { unsigned b; if (sscanf(s + 2 * i, "%2x", &b) != 1) return 0; to[i] = (uint8_t)b; } return 1; }
 static int ll_load(const char *path) {
@@ -168,12 +176,16 @@ int runtime_layouts_live(double shape, const char *path) {
     static LWrite writes[LL_MAX_WRITES];
     static struct { uint64_t root; int np; char first[25]; } unknown_log[LL_UNKNOWN_LOG];
     pthread_mutex_lock(&one); int done = 0; const double was = runtime_layout_aspect(), t0 = scan_now();
+    if (ll_poisoned) {
+        fprintf(stderr, "[layouts] live layout switching disabled after incomplete rollback\n");
+        goto out;
+    }
     const int tall = fabs(shape - UI_LAYOUT_TALL) < 0.01, now = fabs(was - UI_LAYOUT_TALL) < 0.01;
     if (tall == now) { done = 1; goto out; }
     if (!ll_load(path)) goto out;
 
     /* Phase 1: off-thread scanning with zero guest writes. */
-    uint64_t at[4]; int n = ll_find(ll->head, 64, at, 4);
+    uint64_t at[4]; int n = ll_find(ll->head, 64, at, 4, NULL);
     if (n != 1) { fprintf(stderr, "[layouts] the layout archive is in memory %d times: not changed\n", n); goto out; }
     const uint64_t archive = at[0];
     for (int i = 0; i < ll->nw; i++) {
@@ -183,7 +195,12 @@ int runtime_layouts_live(double shape, const char *path) {
             goto out;
         }
     }
-    const int nr = ll_find("RootPane", 9, roots, LL_ROOTS);
+    int roots_overflow = 0;
+    const int nr = ll_find("RootPane", 9, roots, LL_ROOTS, &roots_overflow);
+    if (roots_overflow) {
+        fprintf(stderr, "[layouts] more than %d RootPane matches in memory: not changed\n", LL_ROOTS);
+        goto out;
+    }
 
     /* Phase 2: brief paused guest window — re-verify archive and all panes, then commit via mach_vm_write. */
     LLPause pause;
@@ -247,22 +264,29 @@ int runtime_layouts_live(double shape, const char *path) {
         if (!ll_write(archive + ll->w[aw].at, tall ? ll->w[aw].tall : ll->w[aw].own, 4)) break;
     }
     if (aw < ll->nw) {
-        for (int r = aw - 1; r >= 0; r--) (void)ll_write(archive + ll->w[r].at, now ? ll->w[r].tall : ll->w[r].own, 4);
-        fail = LL_FAIL_ARCHIVE_WRITE;
+        int rb_ok = 1;
+        for (int r = aw - 1; r >= 0; r--)
+            if (!ll_write(archive + ll->w[r].at, now ? ll->w[r].tall : ll->w[r].own, 4)) rb_ok = 0;
+        if (!rb_ok) { ll_poisoned = 1; fail = LL_FAIL_ROLLBACK; }
+        else fail = LL_FAIL_ARCHIVE_WRITE;
         goto resume;
     }
-    int pw = 0;
+    int pw = 0, pw_field_wrote = 0;
     for (; pw < nwrites; pw++) {
-        if (!ll_write(writes[pw].field_at, &writes[pw].new_val, 4) ||
-            !ll_write(writes[pw].flags_at, &writes[pw].new_flags, 1)) break;
+        if (!ll_write(writes[pw].field_at, &writes[pw].new_val, 4)) break;
+        if (!ll_write(writes[pw].flags_at, &writes[pw].new_flags, 1)) { pw_field_wrote = 1; break; }
     }
     if (pw < nwrites) {
-        for (int r = pw; r >= 0; r--) {
-            (void)ll_write(writes[r].field_at, &writes[r].old_val, 4);
-            if (r < pw) (void)ll_write(writes[r].flags_at, &writes[r].old_flags, 1);
+        int rb_ok = 1;
+        if (pw_field_wrote && !ll_write(writes[pw].field_at, &writes[pw].old_val, 4)) rb_ok = 0;
+        for (int r = pw - 1; r >= 0; r--) {
+            if (!ll_write(writes[r].field_at, &writes[r].old_val, 4)) rb_ok = 0;
+            if (!ll_write(writes[r].flags_at, &writes[r].old_flags, 1)) rb_ok = 0;
         }
-        for (int r = ll->nw - 1; r >= 0; r--) (void)ll_write(archive + ll->w[r].at, now ? ll->w[r].tall : ll->w[r].own, 4);
-        fail = LL_FAIL_PANE_WRITE;
+        for (int r = ll->nw - 1; r >= 0; r--)
+            if (!ll_write(archive + ll->w[r].at, now ? ll->w[r].tall : ll->w[r].own, 4)) rb_ok = 0;
+        if (!rb_ok) { ll_poisoned = 1; fail = LL_FAIL_ROLLBACK; }
+        else fail = LL_FAIL_PANE_WRITE;
         goto resume;
     }
     committed = 1;
@@ -276,6 +300,7 @@ resume:
         else if (fail == LL_FAIL_PANE_VERIFY) fprintf(stderr, "[layouts] pane verification failed before commit: not changed\n");
         else if (fail == LL_FAIL_ARCHIVE_WRITE) fprintf(stderr, "[layouts] archive write failed: rolled back\n");
         else if (fail == LL_FAIL_PANE_WRITE) fprintf(stderr, "[layouts] pane write failed: rolled back\n");
+        else if (fail == LL_FAIL_ROLLBACK) fprintf(stderr, "[layouts] rollback failed after write error: live switching disabled until restart\n");
         goto out;
     }
     for (int i = 0; i < nunknown_log; i++)

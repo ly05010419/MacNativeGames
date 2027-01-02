@@ -1,4 +1,4 @@
-/* The UI layouts of the aspect ratio picked in the settings panel (Tears of the Kingdom 1.4.3 on the Mac; ui_layouts.h):
+/* The UI layouts of the aspect ratio picked in the settings panel (Tears of the Kingdom 1.4.3 / NS2 Edition on the Mac; ui_layouts.h):
    put into the running game. When that did not work, the panel says that they come with the next start, which picks them by
    the saved ratio (app/launcher.m). Included by settings_game.h (part 1) before its rows. */
 #pragma once
@@ -9,9 +9,10 @@
 extern double runtime_layout_aspect(void) __attribute__((weak_import));
 extern int runtime_layouts_live(double shape, const char *path) __attribute__((weak_import));   /* layouts_live.h */
 static void settings_footer_note(NSString *text, BOOL bad);   /* settings_panel.h */
-static BOOL layouts_available(void) {   /* the app has them (built since), and no mod brings its own layouts */
+static BOOL layouts_available(void) {   /* the app has them (built since), and no mod or explicit env override brings its own layouts */
  static int have=-1;if(have<0)have=!access("extracted/" TOTK_GAME_DIR "/" UI_LAYOUT_TALL_FOLDER "/manifest.tsv",R_OK)&&!ui_layout_modded(getenv("TOTK_ROMFS_MODS"));
- return have&&runtime_layout_aspect&&runtime_layouts_live&&!getenv("TOTK_ASPECT")&&!getenv("TOTK_UI_SQUEEZE");
+ const int explicit_override=!ui_layout_auto_active(getenv("TOTK_LAYOUT_AUTO"))&&(getenv("TOTK_ROMFS_PATCHES")||getenv("TOTK_LAYOUT_ASPECT"));
+ return have&&runtime_layout_aspect&&runtime_layouts_live&&!getenv("TOTK_ASPECT")&&!getenv("TOTK_UI_SQUEEZE")&&!explicit_override;
 }
 static double layouts_wanted(void) { return settingsWindowRes?16.0/9:ui_layout_for(runtime_aspect_ratio()); }
 static struct {

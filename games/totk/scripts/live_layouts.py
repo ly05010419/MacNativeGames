@@ -13,7 +13,7 @@ E <layout|*> <pane> <y|sy|h|Y> <own> <tall> [siblings...]   a pane; *: a part's,
 
 Y is a y an animation's last key holds: set only where the pane has exactly the old value.
 
-usage: live_layouts.py <own romfs-patches> <tall romfs-patches> --version v143"""
+usage: live_layouts.py <own romfs-patches> <tall romfs-patches> --version v143|tk2"""
 import argparse, json, struct, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -72,19 +72,29 @@ def lines(own, new, k, others=()):
         out.append(f'E\tAppMap_00\t{pane}\tY\t{own_y!r}\t{tall_y!r}')
     return out
 
+def other_archive_paths(files, version):
+    """Boot and Title layout archive paths matching `version`'s platform (Nin_NX_NVN or Nin_Ounce_NVN2)."""
+    suffix = f'.{m.PLATFORM.get(version, "Nin_NX_NVN")}.blarc.zs'
+    return [path for path in sorted(files)
+            if path.startswith(('UI/LayoutArchive/Boot.Product.', 'UI/LayoutArchive/Title.Product.')) and path.endswith(suffix)]
+
+
 def main():
-    ap = argparse.ArgumentParser(description=__doc__); ap.add_argument('own', type=Path); ap.add_argument('tall', type=Path); ap.add_argument('--version', default='v143'); a = ap.parse_args()
-    root = m.root; files = {f['path']: f for f in json.loads((root / f'extracted/{a.version}/romfs/index.json').read_text())['files']}
-    with (root / f'extracted/{a.version}/romfs/romfs.bin').open('rb') as image:
+    ap = argparse.ArgumentParser(description=__doc__); ap.add_argument('own', type=Path); ap.add_argument('tall', type=Path)
+    ap.add_argument('--version', choices=tuple(m.COMMON), default='v143')
+    ap.add_argument('--romfs', type=Path, help='IVFC-verified RomFS folder holding index.json and romfs.bin (default: extracted/<version>/romfs)')
+    a = ap.parse_args()
+    romfs_dir = a.romfs or (m.root / f'extracted/{a.version}/romfs')
+    files = {f['path']: f for f in json.loads((romfs_dir / 'index.json').read_text())['files']}
+    with (romfs_dir / 'romfs.bin').open('rb') as image:
         f = files['Pack/ZsDic.pack.zs']; image.seek(f['offset']); pack = zstd.decompress(image.read(f['size']))
     dictionaries = {d.dict_id: d for d in (zstd.ZstdDict(pack[lo:hi]) for lo, hi in m.sarc_members(pack).values())}
     def read(folder):
         raw = (folder / m.common_archive(a.version)).read_bytes(); return zstd.decompress(raw, zstd_dict=dictionaries[zstd.get_frame_info(raw).dictionary_id])
     others = []
-    with (root / f'extracted/{a.version}/romfs/romfs.bin').open('rb') as image:
-        for path in sorted(files):
-            if path.startswith(('UI/LayoutArchive/Boot.Product.', 'UI/LayoutArchive/Title.Product.')):
-                image.seek(files[path]['offset']); raw = image.read(files[path]['size']); others.append(zstd.decompress(raw, zstd_dict=dictionaries[zstd.get_frame_info(raw).dictionary_id]))
+    with (romfs_dir / 'romfs.bin').open('rb') as image:
+        for path in other_archive_paths(files, a.version):
+            image.seek(files[path]['offset']); raw = image.read(files[path]['size']); others.append(zstd.decompress(raw, zstd_dict=dictionaries[zstd.get_frame_info(raw).dictionary_id]))
     assert len(others) == 2
     out = lines(read(a.own), read(a.tall), 0.9, others)
     (a.tall / 'live.tsv').write_text('\n'.join(out) + '\n'); print(json.dumps(dict(status='pass', lines=len(out))))

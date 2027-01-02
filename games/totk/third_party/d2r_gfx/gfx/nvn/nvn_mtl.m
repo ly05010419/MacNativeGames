@@ -8118,7 +8118,7 @@ static int g_uw_ui;
 _Atomic long g_uw_log;   // diagnostic "flag uw_log <frames>": log the canvas draws of that many frames
 _Atomic long g_draw_log;   // diagnostic "flag draw_log <frames>": log every draw and dispatch of that many frames (same [uw] lines)
 static double uw_ratio(void) { float a = runtime_aspect_now ? runtime_aspect_now() : 0; return a > 0 ? a : 0; }
-#if !defined(GAME_BOTW) && !defined(GAME_NS2) && !defined(GAME_OOT)   /* TOTK, every version (no version macro here); only 1.4.3 on the Mac sets TOTK_LAYOUT_ASPECT */
+#if (!defined(GAME_BOTW) && !defined(GAME_NS2) && !defined(GAME_OOT)) || defined(GAME_TOTK2)   /* TOTK (every Switch 1 version) and Switch 2 Edition; only 1.4.3 / tk2 on the Mac set TOTK_LAYOUT_ASPECT */
 extern double runtime_layout_aspect(void) __attribute__((weak_import));   // the layouts in force (runtime/layouts_live.h)
 static double uw_layout(void) { return runtime_layout_aspect ? runtime_layout_aspect() : 16.0 / 9.0; }
 static double uw_ui_ratio(void) { return ui_layout_relative(uw_ratio(), uw_layout()); }   // the picture as the loaded layouts see it
