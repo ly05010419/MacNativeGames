@@ -1807,13 +1807,31 @@ static void patch_capture_res(Module *m) {
    scripts/patch_sites.py reserves for the build's --mod; tests/test_runtime_pchtxt.py keeps the two lists equal) stops
    the start. */
 #include "botw_pchtxt_sites.h"
+#ifdef GAME_BOTW190
+#include "botw_survey_cam.h"
+#endif
 
-static void patch_pchtxt(Module *m) { pchtxt_apply(m, "botw", g_pchtxt_reserved, sizeof g_pchtxt_reserved / sizeof *g_pchtxt_reserved); }
+static void patch_pchtxt(Module *m) {
+#if defined(GAME_BOTW190) && !TARGET_OS_IPHONE && defined(__aarch64__)
+    const char *survey = getenv("TOTK_SURVEY");
+    if (!ios_code() && survey && !strcmp(survey, "1")) {
+        const size_t base_n = sizeof g_pchtxt_reserved / sizeof *g_pchtxt_reserved;
+        const size_t extra_n = sizeof g_botw190_survey_pchtxt_reserved / sizeof *g_botw190_survey_pchtxt_reserved;
+        PchtxtSite combined[sizeof g_pchtxt_reserved / sizeof *g_pchtxt_reserved +
+                            sizeof g_botw190_survey_pchtxt_reserved / sizeof *g_botw190_survey_pchtxt_reserved];
+        memcpy(combined, g_pchtxt_reserved, sizeof g_pchtxt_reserved);
+        memcpy(combined + base_n, g_botw190_survey_pchtxt_reserved, sizeof g_botw190_survey_pchtxt_reserved);
+        pchtxt_apply(m, "botw", combined, base_n + extra_n);
+        return;
+    }
+#endif
+    pchtxt_apply(m, "botw", g_pchtxt_reserved, sizeof g_pchtxt_reserved / sizeof *g_pchtxt_reserved);
+}
 void runtime_game_patches(Module *m) {
     fprintf(stderr, "[botw] %s game-code patches\n", TOTK_GAME_VERSION);
     botw_stereo_install(m);
-    runtime_survey_init(m);   /* TOTK_SURVEY=1: survey pos / move (world_survey.c) */
     patch_pchtxt(m);   /* first: on a Mac the patches below check the original words they replace (the phone's code is patched at build, CODE_PATCHED_AT_BUILD) */
+    runtime_survey_init(m);   /* after patch_pchtxt: TOTK_SURVEY=1 verifies original Actor::setMtx words on 1.9.0 (world_survey.c) */
     if (!patch_output_res(m)) patch_render_1080(m);
     patch_phone_render(m);
 #ifdef GAME_BOTW190
@@ -1835,6 +1853,9 @@ void runtime_game_patches(Module *m) {
     botw_mouse_camera_install(m);
 #endif
     patch_picked(m);   /* after the stubs at the patch area's end (patch_font_size, patch_capture_res) */
+#if !TARGET_OS_IPHONE && defined(__aarch64__)
+    patch_bench_cam(m);
+#endif
     patch_botw190_ios_cheats(m);
 #endif
     { const char *a = getenv("TOTK_EXCL_ACQUIRE");

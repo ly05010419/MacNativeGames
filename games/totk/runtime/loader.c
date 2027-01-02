@@ -670,7 +670,7 @@ int runtime_module_offset(uint64_t pc,const char **name,uint64_t *off) {
 }
 uintptr_t runtime_frame_controller_return_pc(void) {
 #if defined(GAME_BOTW) || (defined(GAME_NS2) && !defined(GAME_TOTK2))
- return 0; /* no survey on Breath of the Wild or other Switch 2 games */
+ return 0; /* BotW 1.9.0 survey resolves its frame-end NVNsync statically via runtime_survey_sync_address; no survey on other BotW/Switch 2 games */
 #elif defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
  /* The older graphics diagnostic reads the pre-1.4 controller layout. The survey only needs the system object (caller's x19
     at x29 + 0x38, same frame as 1.2.1; main+0x2c1e2a8 on NS2 1.4.3) for its frame-end fence, so 1.4.3 / NS2 finds it only while TOTK_SURVEY is on. */
