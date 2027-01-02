@@ -1169,7 +1169,7 @@ OVERLAY_RECORD = 'overlay.json'
 # 1 GiB zero-copy limit (games/totk/runtime/game_patches_v143.c, 2026-10-25: the game stopped at the start).
 OUTPUT_SIZES = ('2560x1440',)
 # The UI laid out for a 16:10 picture, beside the build's other RomFS patches; the launcher picks them by the saved ratio.
-TALL_LAYOUT_VERSION, TALL_LAYOUTS = 'v143', 'romfs-patches-16x10'
+TALL_LAYOUT_VERSIONS, TALL_LAYOUTS = ('v143', 'tk2'), 'romfs-patches-16x10'
 VR_BIG_SIZES = ('3056x2720', '4576x4080', '4096x4416')   # zeldaVR (--vr): VR native 4K / 4K + MetalFX / native 6K (runtime/game_patches_v143.c vr_big_mode)
 
 
@@ -1506,7 +1506,7 @@ def step_update_data(tree, game, update, keys, logs, *, version, mod=None, nativ
     steps += [('make_output_res_overlay.py', args) for args in large_output_overlay_args(native_4k, native_5k)]
     if vr:   # zeldaVR (--vr): the headset-shaped canvases of VR native 4K / 4K + MetalFX / native 6K
         steps += [('make_output_res_overlay.py', [size, '--scene', size]) for size in VR_BIG_SIZES]
-    if version == TALL_LAYOUT_VERSION:   # the Mac's 16:10 UI layouts (runtime/ui_layouts.h), and what changes them in the running game
+    if version in TALL_LAYOUT_VERSIONS:   # the Mac's 16:10 UI layouts (runtime/ui_layouts.h), and what changes them in the running game
         steps += tall_layout_steps(tree, version)
     for i, (script, arguments) in enumerate(steps):
         if heapdef and script == 'make_output_res_overlay.py':   # every variant of the file keeps the mod's heap sizes
@@ -3874,6 +3874,11 @@ def main_ns2(args, dump):
         say('2/4 data: RomFS overlays (quick-menu capture timing, game-over retry)')
         run([py, 'scripts/make_romfs_patches.py', '--version', v],
             logs / f'romfs_patches-{v}.log', cwd=tree, env=env)
+        if v in TALL_LAYOUT_VERSIONS and not device_app:   # the Mac's 16:10 UI layouts (runtime/ui_layouts.h), and what changes them in the running game
+            say('2/4 data: 16:10 UI layouts (macOS)')
+            for i, (script, arguments) in enumerate(tall_layout_steps(tree, v)):
+                run([py, f'scripts/{script}', *arguments, '--version', v],
+                    logs / f'tall_layouts-{v}-{i}.log', cwd=tree, env=env)
     if mod:
         check_mod_overlays(tree, mod, v)
     # A .nup carries its game's own icon in its package table's meta block (TLV ICON, a JPEG, the picture a card image's

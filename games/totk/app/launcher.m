@@ -25,7 +25,7 @@
 #include "../runtime/game_version.h"
 #include "../runtime/controller_map.h"
 #include "../runtime/runtime.h"
-#ifdef TOTK_GAME_V143
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
 #include "../runtime/ui_layouts.h"   /* the 16:10 layouts */
 #endif
 #include "../runtime/autoload.h"   /* runtime_autoload_marker: back into the save after 重启游戏 */
@@ -476,12 +476,12 @@ int runtime_app_launch(int argc, char **argv, char ***boot) {
             dup2(fileno(lf), STDERR_FILENO);
             fclose(lf);
         }
-#ifdef TOTK_GAME_V143
+#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)
         /* The UI layouts of the saved aspect ratio (runtime/ui_layouts.h); a start that names its own ratio, squeeze or
            patches keeps them. With the resolution following the window the shape can change at any time: the game's own.
            `open` hands the environment on, so a restart from the settings panel arrives with the last start's choice:
            TOTK_LAYOUT_AUTO marks it as this code's, to be made again. */
-        if (getenv("TOTK_LAYOUT_AUTO")) { unsetenv("TOTK_LAYOUT_AUTO"); unsetenv("TOTK_LAYOUT_ASPECT"); unsetenv("TOTK_ROMFS_PATCHES"); }
+        if (ui_layout_auto_active(getenv("TOTK_LAYOUT_AUTO"))) { unsetenv("TOTK_LAYOUT_AUTO"); unsetenv("TOTK_LAYOUT_ASPECT"); unsetenv("TOTK_ROMFS_PATCHES"); }
         if (!getenv("TOTK_ASPECT") && !getenv("TOTK_UI_SQUEEZE") && !getenv("TOTK_ROMFS_PATCHES") && !getenv("TOTK_LAYOUT_ASPECT")) {
             NSString *kept = controls.stringByDeletingLastPathComponent;   /* the settings files lie beside controls.txt */
             NSString *(^word)(NSString *) = ^NSString *(NSString *name) {

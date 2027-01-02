@@ -340,11 +340,11 @@ def prepare_tall_layouts(tree, data, res, version, logs, env, app):
     is checked to be the app's, or from the one the app carries (build_app.adopt_game_data: a clone, for a work folder that
     has none); the folder to place in the staged app, or None. Without them the app squeezes the UI at 16:10 as before."""
     name = build_app.TALL_LAYOUTS
-    if version != build_app.TALL_LAYOUT_VERSION or (res / f'extracted/{version}/{name}/live.tsv').is_file():
+    if version not in build_app.TALL_LAYOUT_VERSIONS or (res / f'extracted/{version}/{name}/live.tsv').is_file():
         return None
     folder = tree / f'extracted/{version}/romfs'
     try:
-        if not (folder / 'romfs.bin').is_file():
+        if not (folder / 'romfs.bin').is_file() and not build_app.ns2_game(version):
             build_app.adopt_game_data(tree, app, version, folder, logs)
         check_work_romfs(tree, data, version, 'its 16:10 UI layouts')
     except BuildError as error:

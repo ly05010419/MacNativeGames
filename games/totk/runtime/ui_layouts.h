@@ -1,4 +1,4 @@
-/* The game's UI layouts for a 16:10 picture (Tears of the Kingdom 1.4.3 on the Mac): which set a start loads.
+/* The game's UI layouts for a 16:10 picture (Tears of the Kingdom 1.4.3 / NS2 Edition on the Mac): which set a start loads.
    The game lays its UI out for 16:9. scripts/tall_layout.py makes the same layouts for 16:10 from the player's own game
    files; build_app.py puts them beside romfs-patches (its manifest.tsv, and live.tsv for layouts_live.h). app/launcher.m takes
    them when the saved aspect ratio is 16:10 and names their shape in TOTK_LAYOUT_ASPECT; nvn_mtl.m squeezes the UI from the
@@ -21,6 +21,8 @@ static inline double ui_layout_loaded(const char *e) {
     double a = e ? strtod(e, NULL) : 0;
     return a >= 0.5 && a <= 8 ? a : 16.0 / 9.0;
 }
+/* Whether TOTK_LAYOUT_AUTO marks the launcher's own 16:10 choice (non-empty and not "0"). */
+static inline int ui_layout_auto_active(const char *e) { return e && *e && strcmp(e, "0") != 0; }
 /* Whether the player's mods (TOTK_ROMFS_MODS, a folder with manifest.tsv) bring their own layout archive: it is the one
    the game reads (romfs.c), so the 16:10 set is not used. */
 static inline int ui_layout_modded(const char *mods) {

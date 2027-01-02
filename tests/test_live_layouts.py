@@ -32,6 +32,8 @@ LAYOUTS_LIVE_PROBE = r'''
 static pthread_mutex_t memory_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t *g_region;
 static size_t g_region_len;
+static uint8_t *g_extra_region;
+static size_t g_extra_len;
 
 static double scan_now(void) {
     struct timespec t;
@@ -46,6 +48,7 @@ static _Atomic int g_scan_ranges_calls = 0;
 static void scan_ranges(void (*each)(uint64_t start, uint64_t end)) {
     atomic_fetch_add(&g_scan_ranges_calls, 1);
     if (g_region && g_region_len) each((uintptr_t)g_region, (uintptr_t)g_region + g_region_len);
+    if (g_extra_region && g_extra_len) each((uintptr_t)g_extra_region, (uintptr_t)g_extra_region + g_extra_len);
 }
 
 #ifdef PROBE_SEALED_FREEZE_GATE
@@ -119,10 +122,25 @@ static int g_pause_calls = 0;
 static int g_resume_calls = 0;
 static int g_pause_should_fail = 0;
 static void (*g_on_pause)(void) = NULL;
+static int g_write_calls = 0;
+static int g_fail_write_at1 = 0;
+static int g_fail_write_at2 = 0;
+static kern_return_t probe_mach_vm_write(vm_map_t task, mach_vm_address_t address, vm_offset_t data, mach_msg_type_number_t count) {
+    int n = ++g_write_calls;
+    if ((g_fail_write_at1 && n == g_fail_write_at1) || (g_fail_write_at2 && n == g_fail_write_at2))
+        return KERN_PROTECTION_FAILURE;
+    return mach_vm_write(task, address, data, count);
+}
+#define mach_vm_write probe_mach_vm_write
 #endif
 
+#ifndef GAME_TOTK2
 #define TOTK_GAME_V143 1
+#endif
 #include "layouts_live.h"
+#ifndef PROBE_SEALED_FREEZE_GATE
+#undef mach_vm_write
+#endif
 
 #ifndef PROBE_SEALED_FREEZE_GATE
 int runtime_guest_freeze_begin(unsigned *ports, int max) {
@@ -414,6 +432,47 @@ int main(int argc, char **argv) {
     assert(memcmp(g_region + OFF_WORD0, g_w0_tall, 4) == 0);
     assert(fabsf(read_f32(g_region, OFF_ROOT1 + 0x4c) - 0.9f) < 1e-5f);
     assert(mprotect(g_region + 0x8000, 0x4000, PROT_READ | PROT_WRITE) == 0);
+    /* Return back to 16:9 before subsequent tests. */
+    g_on_pause = NULL;
+    assert(runtime_layouts_live(16.0 / 9.0, tsv) == 1);
+
+    /* 7. RootPane scan overflow (> LL_ROOTS matches) -> abort in Phase 1 before pausing, zero writes. */
+    reset_guest(0);
+    g_extra_len = 0x10000;
+    g_extra_region = mmap(NULL, g_extra_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    assert(g_extra_region != MAP_FAILED);
+    memset(g_extra_region, 0, g_extra_len);
+    for (int i = 0; i < LL_ROOTS + 2; i++) memcpy(g_extra_region + (size_t)i * 16, "RootPane", 9);
+    g_pause_calls = g_resume_calls = g_write_calls = 0; g_pause_should_fail = 0; g_on_pause = NULL;
+    assert(runtime_layouts_live(UI_LAYOUT_TALL, tsv) == 0);
+    assert(g_pause_calls == 0 && g_resume_calls == 0 && g_write_calls == 0);
+    assert(fabs(runtime_layout_aspect() - 16.0 / 9.0) < 1e-6);
+    assert_still_own();
+    munmap(g_extra_region, g_extra_len); g_extra_region = NULL; g_extra_len = 0;
+
+    /* 8. Partial pane write failure (flags write fails after field write) with successful rollback -> restored & not poisoned. */
+    reset_guest(0);
+    g_pause_calls = g_resume_calls = g_write_calls = 0; g_fail_write_at1 = 4; g_fail_write_at2 = 0;
+    assert(runtime_layouts_live(UI_LAYOUT_TALL, tsv) == 0);
+    assert(g_pause_calls == 1 && g_resume_calls == 1);
+    assert(fabs(runtime_layout_aspect() - 16.0 / 9.0) < 1e-6);
+    assert_still_own();
+    g_fail_write_at1 = 0; g_write_calls = 0;
+    assert(runtime_layouts_live(UI_LAYOUT_TALL, tsv) == 1);
+    assert(fabs(runtime_layout_aspect() - UI_LAYOUT_TALL) < 1e-6);
+    assert(runtime_layouts_live(16.0 / 9.0, tsv) == 1);
+
+    /* 9. Partial write failure + rollback failure -> permanently disables live switching (no double-scaling on retry). */
+    reset_guest(0);
+    g_pause_calls = g_resume_calls = g_write_calls = 0; g_fail_write_at1 = 4; g_fail_write_at2 = 5;
+    assert(runtime_layouts_live(UI_LAYOUT_TALL, tsv) == 0);
+    assert(g_pause_calls == 1 && g_resume_calls == 1);
+    assert(fabs(runtime_layout_aspect() - 16.0 / 9.0) < 1e-6);
+    /* Retry after poisoned: must fail immediately with zero pauses and zero writes. */
+    g_pause_calls = g_resume_calls = g_write_calls = 0; g_fail_write_at1 = g_fail_write_at2 = 0;
+    assert(runtime_layouts_live(UI_LAYOUT_TALL, tsv) == 0);
+    assert(runtime_layouts_live(16.0 / 9.0, tsv) == 0);
+    assert(g_pause_calls == 0 && g_resume_calls == 0 && g_write_calls == 0);
 
     puts("layouts live safe-point ok");
 #endif
@@ -595,6 +654,24 @@ int main(void) {
     assert(g_call_count == 1);
     assert(atomic_load(&g_footer_notes) == 0);
 
+    /* 5. Explicit TOTK_ROMFS_PATCHES / TOTK_LAYOUT_ASPECT overrides disable live layouts unless TOTK_LAYOUT_AUTO=1. */
+    unsetenv("TOTK_LAYOUT_AUTO"); unsetenv("TOTK_ROMFS_PATCHES"); unsetenv("TOTK_LAYOUT_ASPECT");
+    assert(layouts_available() == YES);
+    setenv("TOTK_ROMFS_PATCHES", "0", 1);
+    assert(layouts_available() == NO);
+    setenv("TOTK_LAYOUT_AUTO", "0", 1);
+    assert(layouts_available() == NO);
+    setenv("TOTK_LAYOUT_AUTO", "1", 1);
+    assert(layouts_available() == YES);
+    setenv("TOTK_LAYOUT_ASPECT", "1.6", 1);
+    assert(layouts_available() == YES);
+    unsetenv("TOTK_LAYOUT_AUTO");
+    assert(layouts_available() == NO);
+    unsetenv("TOTK_ROMFS_PATCHES");
+    assert(layouts_available() == NO);
+    unsetenv("TOTK_LAYOUT_ASPECT");
+    assert(layouts_available() == YES);
+
     puts("settings layouts coalescing ok");
     return 0;
 }
@@ -645,6 +722,24 @@ class LiveLayouts(unittest.TestCase):
         self.assertEqual(edits[0], ['E', '*', 'N_Pattern_00', 'y', '0.0', '60.0', 'N_Pattern_00', 'N_Other_00'])
         self.assertEqual([(r[2], r[3], float(r[4]), float(r[5])) for r in edits[1:]], [(f'N_Cut_0{i}', 'Y', -360.0, -420.0) for i in range(4)])
 
+    def test_other_archive_paths_filters_by_platform(self):
+        files = {
+            'UI/LayoutArchive/Boot.Product.140.Nin_NX_NVN.blarc.zs': {},
+            'UI/LayoutArchive/Boot.Product.140.Nin_Ounce_NVN2.blarc.zs': {},
+            'UI/LayoutArchive/Common.Product.140.Nin_NX_NVN.blarc.zs': {},
+            'UI/LayoutArchive/Common.Product.140.Nin_Ounce_NVN2.blarc.zs': {},
+            'UI/LayoutArchive/Title.Product.140.Nin_NX_NVN.blarc.zs': {},
+            'UI/LayoutArchive/Title.Product.140.Nin_Ounce_NVN2.blarc.zs': {},
+        }
+        self.assertEqual(live.other_archive_paths(files, 'v143'), [
+            'UI/LayoutArchive/Boot.Product.140.Nin_NX_NVN.blarc.zs',
+            'UI/LayoutArchive/Title.Product.140.Nin_NX_NVN.blarc.zs',
+        ])
+        self.assertEqual(live.other_archive_paths(files, 'tk2'), [
+            'UI/LayoutArchive/Boot.Product.140.Nin_Ounce_NVN2.blarc.zs',
+            'UI/LayoutArchive/Title.Product.140.Nin_Ounce_NVN2.blarc.zs',
+        ])
+
 
 class InTheApp(unittest.TestCase):
     @unittest.skipIf(_BUILD_IMPORT_ERROR is not None, f'needs the build\'s Python: {_BUILD_IMPORT_ERROR}')
@@ -662,10 +757,45 @@ class InTheApp(unittest.TestCase):
             check.side_effect = update_runtime.BuildError('another RomFS')
             self.assertIsNone(update_runtime.prepare_tall_layouts(tree, tree, res, 'v143', tree, {}, 'an app'), 'the app stays as it is')
             check.side_effect = None
-            self.assertIsNone(update_runtime.prepare_tall_layouts(tree, tree, res, 'v121', tree, {}, 'an app'), 'only 1.4.3 has them')
-            folder = res / 'extracted/v143/romfs-patches-16x10'; folder.mkdir(parents=True); (folder / 'live.tsv').write_text('')
-            self.assertIsNone(update_runtime.prepare_tall_layouts(tree, tree, res, 'v143', tree, {}, 'an app'), 'the app has them')
-            run.assert_not_called()
+            for version in ('v121', 'bw2'):
+                self.assertIsNone(update_runtime.prepare_tall_layouts(tree, tree, res, version, tree, {}, 'an app'), f'{version} has no 16:10 layouts')
+            for version in ('v143', 'tk2'):
+                run.reset_mock()
+                adopt.reset_mock()
+                made = update_runtime.prepare_tall_layouts(tree, tree, res, version, tree, {}, 'an app')
+                self.assertEqual(made, tree / f'extracted/{version}/romfs-patches-16x10')
+                self.assertEqual([c.args[0][1] for c in run.call_args_list],
+                                 ['scripts/make_romfs_patches.py', 'scripts/make_romfs_patches.py', 'scripts/live_layouts.py'])
+                self.assertTrue(all(c.args[0][-2:] == ['--version', version] for c in run.call_args_list))
+                if version == 'v143':
+                    adopt.assert_called_once()
+                else:
+                    adopt.assert_not_called()
+                run.reset_mock()
+                folder = res / f'extracted/{version}/romfs-patches-16x10'; folder.mkdir(parents=True, exist_ok=True); (folder / 'live.tsv').write_text('')
+                self.assertIsNone(update_runtime.prepare_tall_layouts(tree, tree, res, version, tree, {}, 'an app'), 'the app has them')
+                run.assert_not_called()
+
+    @unittest.skipIf(_BUILD_IMPORT_ERROR is not None, f'needs the build\'s Python: {_BUILD_IMPORT_ERROR}')
+    def test_build_app_includes_tk2_tall_layouts(self):
+        self.assertEqual(build_app.TALL_LAYOUT_VERSIONS, ('v143', 'tk2'))
+        source = (ROOT / 'build_app.py').read_text()
+        self.assertIn('if v in TALL_LAYOUT_VERSIONS and not device_app:', source)
+        self.assertIn('for i, (script, arguments) in enumerate(tall_layout_steps(tree, v)):', source)
+
+    def test_game_totk2_guards_enabled(self):
+        self.assertIn('#if (defined(TOTK_GAME_V143) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE',
+                      (ROOT / 'games/totk/runtime/layouts_live.h').read_text())
+        self.assertIn('#if defined(TOTK_GAME_V143) || defined(GAME_TOTK2)',
+                      (ROOT / 'games/totk/app/launcher.m').read_text())
+        self.assertIn('if (ui_layout_auto_active(getenv("TOTK_LAYOUT_AUTO")))',
+                      (ROOT / 'games/totk/app/launcher.m').read_text())
+        self.assertIn('#if (defined(TOTK_GAME_V143) || defined(GAME_TOTK2)) && TARGET_OS_OSX',
+                      (ROOT / 'games/totk/runtime/settings_game.h').read_text())
+        self.assertIn('#if (defined(TOTK_GAME_V143) || defined(GAME_TOTK2)) && TARGET_OS_OSX',
+                      (ROOT / 'games/totk/runtime/frontend.m').read_text())
+        self.assertIn('#if (!defined(GAME_BOTW) && !defined(GAME_NS2) && !defined(GAME_OOT)) || defined(GAME_TOTK2)',
+                      (ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m').read_text())
 
     @unittest.skipIf(_BUILD_IMPORT_ERROR is not None, f'needs the build\'s Python: {_BUILD_IMPORT_ERROR}')
     def test_the_runtime_reads_the_folder_the_build_makes(self):
@@ -711,6 +841,18 @@ class LiveLayoutsSafetyAndCoalescing(unittest.TestCase):
             run = subprocess.run([str(exe), str(tsv)], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn('layouts live safe-point ok', run.stdout)
+
+            exe_tk2 = Path(tmp) / 'probe_tk2'
+            build_tk2 = subprocess.run(
+                [compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                 '-fsanitize=undefined', '-fno-sanitize-recover=all',
+                 '-DGAME_TOTK2=1', '-DGAME_NS2=1',
+                 '-I', str(runtime_dir), str(src), '-o', str(exe_tk2)],
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(build_tk2.returncode, 0, build_tk2.stdout + build_tk2.stderr)
+            run_tk2 = subprocess.run([str(exe_tk2), str(tsv)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run_tk2.returncode, 0, run_tk2.stdout + run_tk2.stderr)
+            self.assertIn('layouts live safe-point ok', run_tk2.stdout)
 
             exe_freeze = Path(tmp) / 'probe_freeze'
             gfx_inc = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn/include'
