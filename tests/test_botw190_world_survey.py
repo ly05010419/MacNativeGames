@@ -371,25 +371,31 @@ int main(void) {
     runtime_survey_tick(14);
     check(route_pose == 1 && route_frozen == 0 && route_on == 2, "route advanced past freeze 0 after holdfor=4 s");
 
-    /* Freeze 1 at exact route_length() (t=2.5 s): MUST hold freeze and NOT prematurely emit route_done! */
+    /* Freeze 1 at exact route_length() (t=2.5 s): crossing from 0.5 s with dt=2.1 s only accumulates ~0.1 s
+       overshoot into route_held (not the full 2.1 s), and MUST hold freeze without premature route_done! */
     route_last = now_seconds() - 2.1;
     runtime_survey_tick(15);
-    check(route_on == 2 && fabsf(route_t - 2.5f) < 1e-4f && route_pose == 1 && !route_frozen,
-          "route holds at freeze == route_length() without premature route_done");
-    /* Frame 15 already accumulated ~2.1 s of hold; add 1.2 s -> ~3.3 s (past 3 s route_frozen, still < 4 s holdfor) */
-    route_last = now_seconds() - 1.2;
+    check(route_on == 2 && fabsf(route_t - 2.5f) < 1e-4f && route_pose == 1 && !route_frozen && route_held < 0.5f,
+          "route holds at freeze == route_length() and accumulates only overshoot on crossing tick");
+    /* Add 2.0 s -> ~2.1 s held: still below 3 s route_frozen threshold */
+    route_last = now_seconds() - 2.0;
     runtime_survey_tick(16);
+    check(route_on == 2 && !route_frozen && route_pose == 1,
+          "route does not emit route_frozen prematurely after 2.1 s held");
+    /* Add 1.0 s -> ~3.1 s held: past 3 s route_frozen, still < 4 s holdfor */
+    route_last = now_seconds() - 1.0;
+    runtime_survey_tick(17);
     check(route_on == 2 && route_frozen == 1 && route_pose == 1,
           "route emits route_frozen at route_length() after 3 s hold");
     route_last = now_seconds() - 1.0;
-    runtime_survey_tick(17);
+    runtime_survey_tick(18);
     memcpy(&cam_active, runtime_bench_cam, 4);
     check(route_on == 0 && !runtime_survey_pending && cam_active == 0,
           "route finishes cleanly with route_done and cam_off after final freeze holdfor completes");
 
     /* Re-run route and verify user input cancels cleanly */
     check(runtime_survey_command(cmd) == 1 && runtime_survey_pending, "second route queued");
-    runtime_survey_tick(18);
+    runtime_survey_tick(19);
     check(route_on == 1, "second route active");
     runtime_survey_cancel_user();
     memcpy(&cam_active, runtime_bench_cam, 4);

@@ -887,7 +887,7 @@ void runtime_survey_tick(uint64_t frame) {
                 route_t += dt;
                 int holding_freeze = 0;
                 if (route_pose < route_freezes && route_t >= route_freeze[route_pose]) {
-                    route_t = route_freeze[route_pose]; route_held += dt;
+                    route_held += route_t - route_freeze[route_pose]; route_t = route_freeze[route_pose];
                     if (route_held >= 3 && !route_frozen) {
                         route_frozen = 1;
                         fprintf(stderr, "[survey] tag=%s status=route_frozen pose=%u frame=%llu\n", hold_tag, route_pose, (unsigned long long)frame);
