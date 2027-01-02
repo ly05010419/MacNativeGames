@@ -18,12 +18,14 @@
 #include <math.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 enum {
     BOTW_PHYS_WORLDS = 8,            /* inline data-page veneer slots on BotW 1.9.0 */
     BOTW_PHYS_TRACKED = 64,          /* full software + bw2 body-veneer table slots (never evict an active world) */
+    BOTW_PHYS_EVICTED = 512,         /* evicted scaled-world originals so reactivated worlds are never double-scaled */
     BOTW_PHYS_SOLVER_INFO = 0x2b0,   /* hkpWorld -> hkpSolverInfo (handed to the body integration loops) */
     BOTW_PHYS_CLASSES = 0x314,       /* hkpWorld -> 6 deactivation classes, 0x20 bytes each */
     BOTW_PHYS_TICK_TABLE = 0x80,     /* data page +0x80: 8 inline slots on 1.9.0, or {slots64_ptr, tramp_ptr} on bw2 */
@@ -53,12 +55,25 @@ typedef struct {
     float put_r;              /* frame ratio those scaled values were computed for */
 } BotwPhysWorld;
 
+typedef struct {
+    uint64_t world;        /* 0 = free (protected by g_botw_phys_lock) */
+    uint64_t solver_info;  /* world + BOTW_PHYS_SOLVER_INFO */
+    uint64_t evicted_seq;  /* monotonic eviction sequence for LRU replacement */
+    float game[6][2];      /* original unscaled {multiplier, sleep_speed} per deactivation class */
+    float put[6][2];       /* last scaled values written to hkpWorld */
+    float put_r;           /* frame ratio those scaled values were computed for */
+} BotwPhysEvicted;
+
 static atomic_flag g_botw_phys_lock = ATOMIC_FLAG_INIT;
 static uint64_t g_botw_phys_seq;
 static uint64_t g_botw_phys_gen;
 static BotwPhysWorld g_botw_phys_worlds[BOTW_PHYS_TRACKED];
+static BotwPhysEvicted g_botw_phys_evicted_inline[BOTW_PHYS_EVICTED];
+static BotwPhysEvicted *g_botw_phys_evicted = g_botw_phys_evicted_inline;
+static int g_botw_phys_evicted_cap = BOTW_PHYS_EVICTED;
+static uint64_t g_botw_phys_evicted_seq;
 static uint8_t g_botw_phys_slot_owner_plus1[BOTW_PHYS_TRACKED];   /* 0 = free, 1..BOTW_PHYS_TRACKED = world_idx + 1 */
-static _Alignas(16) BotwPhysTickSlot g_botw_phys_slots64[BOTW_PHYS_TRACKED];
+static __attribute__((unused)) _Alignas(16) BotwPhysTickSlot g_botw_phys_slots64[BOTW_PHYS_TRACKED];
 static BotwPhysTickSlot *g_botw_phys_table;
 static int g_botw_phys_table_len = BOTW_PHYS_WORLDS;
 static _Atomic uint64_t *g_botw_phys_step_data;
@@ -130,10 +145,71 @@ static void botw_phys_release_table_slot_locked(int slot) {
     }
 }
 
+static void botw_phys_save_evicted_locked(const BotwPhysWorld *ev) {
+    if (!ev || !ev->world) return;
+    const uint64_t sinfo = ev->world + BOTW_PHYS_SOLVER_INFO;
+    int match = -1, free_idx = -1, oldest = 0;
+    for (int i = 0; i < g_botw_phys_evicted_cap; i++) {
+        if (g_botw_phys_evicted[i].world == ev->world && g_botw_phys_evicted[i].solver_info == sinfo) {
+            match = i;
+            break;
+        }
+        if (!g_botw_phys_evicted[i].world) {
+            if (free_idx < 0) free_idx = i;
+        } else if (g_botw_phys_evicted[i].evicted_seq < g_botw_phys_evicted[oldest].evicted_seq) {
+            oldest = i;
+        }
+    }
+    if (ev->put_r == 0.0f || ev->put_r == 1.0f) {
+        /* World memory currently holds unscaled originals; drop any stale evicted record. */
+        if (match >= 0) memset(&g_botw_phys_evicted[match], 0, sizeof g_botw_phys_evicted[match]);
+        return;
+    }
+    if (match < 0 && free_idx < 0 && g_botw_phys_evicted_cap < 65536) {
+        int new_cap = g_botw_phys_evicted_cap * 2;
+        BotwPhysEvicted *grown = (BotwPhysEvicted *)calloc((size_t)new_cap, sizeof *grown);
+        if (grown) {
+            memcpy(grown, g_botw_phys_evicted, (size_t)g_botw_phys_evicted_cap * sizeof *grown);
+            if (g_botw_phys_evicted != g_botw_phys_evicted_inline) free(g_botw_phys_evicted);
+            free_idx = g_botw_phys_evicted_cap;
+            g_botw_phys_evicted = grown;
+            g_botw_phys_evicted_cap = new_cap;
+        }
+    }
+    int dst = match >= 0 ? match : (free_idx >= 0 ? free_idx : oldest);
+    g_botw_phys_evicted[dst].world = ev->world;
+    g_botw_phys_evicted[dst].solver_info = sinfo;
+    g_botw_phys_evicted[dst].evicted_seq = ++g_botw_phys_evicted_seq;
+    memcpy(g_botw_phys_evicted[dst].game, ev->game, sizeof ev->game);
+    memcpy(g_botw_phys_evicted[dst].put, ev->put, sizeof ev->put);
+    g_botw_phys_evicted[dst].put_r = ev->put_r;
+}
+
+static int botw_phys_take_evicted_locked(uint64_t world, BotwPhysWorld *dst) {
+    const uint64_t sinfo = world + BOTW_PHYS_SOLVER_INFO;
+    for (int i = 0; i < g_botw_phys_evicted_cap; i++) {
+        if (g_botw_phys_evicted[i].world == world && g_botw_phys_evicted[i].solver_info == sinfo) {
+            memcpy(dst->game, g_botw_phys_evicted[i].game, sizeof dst->game);
+            memcpy(dst->put, g_botw_phys_evicted[i].put, sizeof dst->put);
+            dst->put_r = g_botw_phys_evicted[i].put_r;
+            memset(&g_botw_phys_evicted[i], 0, sizeof g_botw_phys_evicted[i]);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void botw_phys_tick_reset(void) {
     botw_phys_lock();
     g_botw_phys_seq = 0;
+    g_botw_phys_evicted_seq = 0;
     memset(g_botw_phys_worlds, 0, sizeof g_botw_phys_worlds);
+    if (g_botw_phys_evicted != g_botw_phys_evicted_inline) {
+        free(g_botw_phys_evicted);
+        g_botw_phys_evicted = g_botw_phys_evicted_inline;
+        g_botw_phys_evicted_cap = BOTW_PHYS_EVICTED;
+    }
+    memset(g_botw_phys_evicted_inline, 0, sizeof g_botw_phys_evicted_inline);
     memset(g_botw_phys_slot_owner_plus1, 0, sizeof g_botw_phys_slot_owner_plus1);
     if (g_botw_phys_table) {
         const int n = botw_phys_table_count();
@@ -167,9 +243,15 @@ static int botw_phys_find_world_locked(uint64_t world, uint64_t seq, uint64_t no
     if (idx < 0) return -1;   /* all software slots belong to currently active worlds; never evict */
     if (g_botw_phys_worlds[idx].table_slot_plus1)
         botw_phys_release_table_slot_locked((int)g_botw_phys_worlds[idx].table_slot_plus1 - 1);
-    memset(&g_botw_phys_worlds[idx], 0, sizeof g_botw_phys_worlds[idx]);
-    g_botw_phys_worlds[idx].world = world;
-    *fresh = 1;
+    /* Take incoming world's saved originals BEFORE saving the evicted slot so a full evicted ledger
+       can never overwrite the returning world's own entry. */
+    BotwPhysWorld incoming = {0};
+    incoming.world = world;
+    int restored = botw_phys_take_evicted_locked(world, &incoming);
+    if (g_botw_phys_worlds[idx].world)
+        botw_phys_save_evicted_locked(&g_botw_phys_worlds[idx]);
+    g_botw_phys_worlds[idx] = incoming;
+    *fresh = restored ? 0 : 1;
     return idx;
 }
 

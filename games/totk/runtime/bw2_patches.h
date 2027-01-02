@@ -511,6 +511,8 @@ void runtime_fov_scale_set(double k) {
      is NOP'd so class 2's m_positionSqrd (+0x364/+0x368) stays at the 30 fps 2 cm / 8 cm tolerances matching the paced
      check interval. */
 _Static_assert(BOTW_PHYS_TICK_TABLE >= FOV_GAME_SLOT + 4, "bw2 data page: Havok tick table overlaps FOV");
+_Static_assert(BOTW_PHYS_TICK_TABLE + BOTW_PHYS_WORLDS * sizeof(BotwPhysTickSlot) <= 0x4000,
+               "bw2 data page: Havok tick table exceeds 16 KiB page");
 static void bw2_patch_phys_tick(Module *m, uint64_t page, uint64_t block) {
     if (bw2_off("TOTK_PHYS_TICK")) {
         fprintf(stderr, "[totk] " EDITION_NAME ": Havok deactivation per rendered frame, as shipped (TOTK_PHYS_TICK=0)\n");

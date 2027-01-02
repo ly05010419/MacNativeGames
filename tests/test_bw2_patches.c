@@ -734,6 +734,183 @@ static void check_phys_tick(void) {
               "dynamic switch step %u (%gHz) class 3: (%g,%g) != (%g,%g)", si, seq_hz[si], c3_dyn[0], c3_dyn[1], wm, ws_v);
     }
 
+    /* Deterministic 64-slot eviction + reactivation regression:
+       Evict an idle scaled world from all 64 slots of g_botw_phys_worlds[] by filling all 64 slots with 64 other worlds,
+       then reactivate it at 60 Hz, 120 Hz, and 30 Hz (and repeat eviction once more). Its sleep/deactivation floats must
+       NEVER be double-halved, must rescale from saved originals at 120 Hz, and must restore exact originals at 30 Hz.
+       Also verify a recreated world at an evicted address (fresh unscaled floats) scales once cleanly. */
+    static uint8_t evict_worlds[65][0x440];
+    for (int i = 0; i < 65; i++) {
+        memset(evict_worlds[i], 0, 0x440);
+        for (int c = 0; c < 6; c++) {
+            float pair[2] = {base_mult[c], base_speed[c]};
+            memcpy(evict_worlds[i] + 0x314 + 0x20 * c + 8, pair, 8);
+        }
+    }
+    runtime_frame_step_pin(1000.0 / 60.0);   /* r = 0.5 */
+    for (int cycle = 0; cycle < 2; cycle++) {
+        uint64_t wp0 = (uintptr_t)evict_worlds[0];
+        memcpy(holder + 0x10, &wp0, 8);
+        for (int f = 0; f < 2; f++) {
+            memset(&reg, 0, sizeof reg); reg.x[8] = wp0; reg.x[20] = (uintptr_t)holder;
+            enter(&reg, m.base + 0xfbfb6c);
+        }
+        for (int c = 0; c < 6; c++) {
+            if (c == 2) continue;
+            float pair[2]; memcpy(pair, evict_worlds[0] + 0x314 + 0x20 * c + 8, 8);
+            CHECK(near_to(pair[0], powf(base_mult[c], 0.5f)) && near_to(pair[1], base_speed[c] * 0.5f),
+                  "evict cycle %d pre-evict class %d: (%g,%g)", cycle, c, pair[0], pair[1]);
+        }
+        /* Age evict_worlds[0] (and all prior worlds) past BOTW_PHYS_STALE_STEPS (120) via evict_worlds[1]. */
+        uint64_t wp1 = (uintptr_t)evict_worlds[1];
+        memcpy(holder + 0x10, &wp1, 8);
+        for (int f = 0; f < 125; f++) {
+            memset(&reg, 0, sizeof reg); reg.x[8] = wp1; reg.x[20] = (uintptr_t)holder;
+            enter(&reg, m.base + 0xfbfb6c);
+        }
+        /* Fill all 64 software slots with evict_worlds[1..64], deterministically evicting evict_worlds[0]. */
+        for (int i = 2; i < 65; i++) {
+            uint64_t wpi = (uintptr_t)evict_worlds[i];
+            memcpy(holder + 0x10, &wpi, 8);
+            memset(&reg, 0, sizeof reg); reg.x[8] = wpi; reg.x[20] = (uintptr_t)holder;
+            enter(&reg, m.base + 0xfbfb6c);
+        }
+        /* Age evict_worlds[1..63] past stale threshold via evict_worlds[64] so evict_worlds[0] can re-enter a slot. */
+        uint64_t wp64 = (uintptr_t)evict_worlds[64];
+        memcpy(holder + 0x10, &wp64, 8);
+        for (int f = 0; f < 125; f++) {
+            memset(&reg, 0, sizeof reg); reg.x[8] = wp64; reg.x[20] = (uintptr_t)holder;
+            enter(&reg, m.base + 0xfbfb6c);
+        }
+        /* Reactivate evict_worlds[0] at 60 Hz (r = 0.5): MUST NOT double-halve sleep speed or re-root multiplier! */
+        memcpy(holder + 0x10, &wp0, 8);
+        unsigned wt = 0, ft = 0, ct = 0;
+        evict_worlds[0][0x3ef] = 0; motion_free[0xd] = 0; motion_constr[0xd] = 0;
+        for (int f = 0; f < 24; f++) {
+            uint8_t pw = evict_worlds[0][0x3ef], pf = motion_free[0xd], pc = motion_constr[0xd];
+            memset(&reg, 0, sizeof reg); reg.x[8] = wp0; reg.x[20] = (uintptr_t)holder;
+            enter(&reg, m.base + 0xfbfb6c);
+            wt += (unsigned)(evict_worlds[0][0x3ef] != pw);
+            memset(&reg, 0, sizeof reg); reg.x[0] = wp0 + 0x2b0; reg.x[7] = (uintptr_t)motion_free;
+            enter(&reg, m.base + 0xfc3124);
+            ft += (unsigned)(motion_free[0xd] != pf);
+            memset(&reg, 0, sizeof reg); reg.x[0] = wp0 + 0x2b0; reg.x[23] = (uintptr_t)motion_constr;
+            enter(&reg, m.base + 0xfc4160);
+            ct += (unsigned)(motion_constr[0xd] != pc);
+        }
+        CHECK(wt == 12 && ft == 12 && ct == 12,
+              "evict cycle %d reactivated 60Hz ticks: w=%u f=%u c=%u, want 12", cycle, wt, ft, ct);
+        for (int c = 0; c < 6; c++) {
+            float pair[2]; memcpy(pair, evict_worlds[0] + 0x314 + 0x20 * c + 8, 8);
+            if (c == 2) {
+                CHECK(fbits(pair[0]) == fbits(base_mult[2]) && fbits(pair[1]) == fbits(base_speed[2]),
+                      "evict cycle %d reactivated class 2 untouched", cycle);
+            } else {
+                CHECK(near_to(pair[0], powf(base_mult[c], 0.5f)) && near_to(pair[1], base_speed[c] * 0.5f),
+                      "evict cycle %d reactivated class %d double-scaled: (%g,%g) != (%g,%g)",
+                      cycle, c, pair[0], pair[1], powf(base_mult[c], 0.5f), base_speed[c] * 0.5f);
+            }
+        }
+    }
+    /* Rescale reactivated evict_worlds[0] to 120 Hz (r = 0.25) and then restore at 30 Hz (r = 1.0): must use saved originals. */
+    {
+        uint64_t wp0 = (uintptr_t)evict_worlds[0];
+        memcpy(holder + 0x10, &wp0, 8);
+        runtime_frame_step_pin(1000.0 / 120.0);
+        memset(&reg, 0, sizeof reg); reg.x[8] = wp0; reg.x[20] = (uintptr_t)holder;
+        enter(&reg, m.base + 0xfbfb6c);
+        for (int c = 0; c < 6; c++) {
+            if (c == 2) continue;
+            float pair[2]; memcpy(pair, evict_worlds[0] + 0x314 + 0x20 * c + 8, 8);
+            CHECK(near_to(pair[0], powf(base_mult[c], 0.25f)) && near_to(pair[1], base_speed[c] * 0.25f),
+                  "evicted->reactivated 120Hz class %d: (%g,%g) != (%g,%g)",
+                  c, pair[0], pair[1], powf(base_mult[c], 0.25f), base_speed[c] * 0.25f);
+        }
+        runtime_frame_step_pin(1000.0 / 30.0);
+        memset(&reg, 0, sizeof reg); reg.x[8] = wp0; reg.x[20] = (uintptr_t)holder;
+        enter(&reg, m.base + 0xfbfb6c);
+        for (int c = 0; c < 6; c++) {
+            if (c == 2) continue;
+            float pair[2]; memcpy(pair, evict_worlds[0] + 0x314 + 0x20 * c + 8, 8);
+            CHECK(near_to(pair[0], base_mult[c]) && near_to(pair[1], base_speed[c]),
+                  "evicted->reactivated 30Hz restore class %d: (%g,%g) != (%g,%g)",
+                  c, pair[0], pair[1], base_mult[c], base_speed[c]);
+        }
+        /* Recreated world at evicted address evict_worlds[1] (fresh unscaled defaults): scales once cleanly at 60 Hz. */
+        for (int c = 0; c < 6; c++) {
+            float pair[2] = {base_mult[c], base_speed[c]};
+            memcpy(evict_worlds[1] + 0x314 + 0x20 * c + 8, pair, 8);
+        }
+        uint64_t wp1 = (uintptr_t)evict_worlds[1];
+        memcpy(holder + 0x10, &wp1, 8);
+        runtime_frame_step_pin(1000.0 / 60.0);
+        memset(&reg, 0, sizeof reg); reg.x[8] = wp1; reg.x[20] = (uintptr_t)holder;
+        enter(&reg, m.base + 0xfbfb6c);
+        for (int c = 0; c < 6; c++) {
+            if (c == 2) continue;
+            float pair[2]; memcpy(pair, evict_worlds[1] + 0x314 + 0x20 * c + 8, 8);
+            CHECK(near_to(pair[0], powf(base_mult[c], 0.5f)) && near_to(pair[1], base_speed[c] * 0.5f),
+                  "recreated-after-evict class %d: (%g,%g) != (%g,%g)",
+                  c, pair[0], pair[1], powf(base_mult[c], 0.5f), base_speed[c] * 0.5f);
+        }
+    }
+
+    /* 576-world full-evicted-table overflow + oldest reactivation regression:
+       Step 576 distinct worlds at 60 Hz so the 64-slot active table AND 512-slot inline evicted table fill and grow,
+       then reactivate world[0] (the very oldest evicted world): take-before-save + dynamic growth MUST preserve its
+       originals (sleep_speed stays 0.5x, NEVER 0.25x, and 30 Hz restores exact originals). */
+    {
+        enum { N_MANY = 576 };
+        uint8_t (*many)[0x440] = (uint8_t (*)[0x440])calloc(N_MANY, 0x440);
+        CHECK(many != NULL, "calloc 576 worlds");
+        for (int i = 0; i < N_MANY; i++) {
+            for (int c = 0; c < 6; c++) {
+                float pair[2] = {base_mult[c], base_speed[c]};
+                memcpy(many[i] + 0x314 + 0x20 * c + 8, pair, 8);
+            }
+        }
+        runtime_frame_step_pin(1000.0 / 60.0);
+        for (int i = 0; i < N_MANY; i++) {
+            uint64_t wp = (uintptr_t)many[i];
+            memcpy(holder + 0x10, &wp, 8);
+            /* Step 121 times on every 64th boundary so prior batch ages past BOTW_PHYS_STALE_STEPS. */
+            int reps = (i > 0 && (i % 64) == 0) ? 122 : 1;
+            for (int s = 0; s < reps; s++) {
+                memset(&reg, 0, sizeof reg); reg.x[8] = wp; reg.x[20] = (uintptr_t)holder;
+                enter(&reg, m.base + 0xfbfb6c);
+            }
+        }
+        /* Age the final batch via many[N_MANY - 1], then reactivate oldest evicted many[0]. */
+        uint64_t wp_last = (uintptr_t)many[N_MANY - 1];
+        memcpy(holder + 0x10, &wp_last, 8);
+        for (int s = 0; s < 122; s++) {
+            memset(&reg, 0, sizeof reg); reg.x[8] = wp_last; reg.x[20] = (uintptr_t)holder;
+            enter(&reg, m.base + 0xfbfb6c);
+        }
+        uint64_t wp0 = (uintptr_t)many[0];
+        memcpy(holder + 0x10, &wp0, 8);
+        memset(&reg, 0, sizeof reg); reg.x[8] = wp0; reg.x[20] = (uintptr_t)holder;
+        enter(&reg, m.base + 0xfbfb6c);
+        for (int c = 0; c < 6; c++) {
+            if (c == 2) continue;
+            float pair[2]; memcpy(pair, many[0] + 0x314 + 0x20 * c + 8, 8);
+            CHECK(near_to(pair[0], powf(base_mult[c], 0.5f)) && near_to(pair[1], base_speed[c] * 0.5f),
+                  "576-world oldest reactivated class %d: (%g,%g) != (%g,%g)",
+                  c, pair[0], pair[1], powf(base_mult[c], 0.5f), base_speed[c] * 0.5f);
+        }
+        runtime_frame_step_pin(1000.0 / 30.0);
+        memset(&reg, 0, sizeof reg); reg.x[8] = wp0; reg.x[20] = (uintptr_t)holder;
+        enter(&reg, m.base + 0xfbfb6c);
+        for (int c = 0; c < 6; c++) {
+            if (c == 2) continue;
+            float pair[2]; memcpy(pair, many[0] + 0x314 + 0x20 * c + 8, 8);
+            CHECK(near_to(pair[0], base_mult[c]) && near_to(pair[1], base_speed[c]),
+                  "576-world oldest 30Hz restore class %d: (%g,%g) != (%g,%g)",
+                  c, pair[0], pair[1], base_mult[c], base_speed[c]);
+        }
+        free(many);
+    }
+
     /* 64-slot body veneer traversal + deterministic & concurrent A -> B -> A ABA recycle proofs:
        1. data_page+0x80 holds a 16-byte aligned pointer to the 64-slot table; cleared slots 0..62 must not
           truncate traversal to slot 63 (the 64th slot).
