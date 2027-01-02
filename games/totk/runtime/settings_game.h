@@ -157,6 +157,12 @@
 /* the 蓝图 page on the NS2 Edition: its saves are 1.4.3's format (0x49e946), its history in the same GameData tables
    (blueprint_live.h BL_MGR_AT); shared into Tears of the Kingdom's list (blueprint_site.h BLUEPRINT_GAME) */
 #define SETTINGS_HAS_BLUEPRINTS 1
+/* Tears of the Kingdom NS2 Edition: the 角色替换 page (GameBanana 7617, Switch 1 Playable Characters 36350 and Models
+   22388; its RomFS is 1.4.3 and romfs.c overlays TOTK_ROMFS_MODS on GAME_TOTK2). */
+#define SETTINGS_HAS_CHARACTERS 1
+#define SETTINGS_GAMEBANANA_GAME 7617
+#define SETTINGS_GAMEBANANA_CHARACTERS 36350
+#define SETTINGS_GAMEBANANA_MODELS 22388
 #endif
 #if defined(GAME_BOTW2) && !TARGET_OS_IPHONE
 /* the 金手指 page on Breath of the Wild NS2 Edition: the app's own durability cheat for its build (417ADA05F4C747CD,

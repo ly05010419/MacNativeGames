@@ -1044,5 +1044,176 @@ int main(int argc, char **argv) {
             self.assertIn('main+0x428b84', run.stdout)
 
 
+class Totk2CharactersTab(unittest.TestCase):
+    """The 角色替换 page on Tears of the Kingdom NS2 Edition (GAME_TOTK2, macOS only): matches Switch 1 GAME_TOTK
+    (GameBanana 7617: Playable Characters 36350, Models 22388), stays disabled on iOS (TARGET_OS_IPHONE=1), and aligns
+    with the Launcher's tk2 mod tooling."""
+    RUNTIME = ROOT / 'games/totk/runtime'
+
+    def test_settings_game_tk2_macros_and_builder_alignment(self):
+        settings = game_text(self.RUNTIME / 'settings_game.h')
+        block = settings[settings.index('#if defined(GAME_TOTK2) && !TARGET_OS_IPHONE'):]
+        block = block[:block.index('#endif')]
+        for define in (
+            '#define SETTINGS_HAS_CHARACTERS 1',
+            '#define SETTINGS_GAMEBANANA_GAME 7617',
+            '#define SETTINGS_GAMEBANANA_CHARACTERS 36350',
+            '#define SETTINGS_GAMEBANANA_MODELS 22388',
+        ):
+            self.assertIn(define, block)
+        self.assertNotIn('SETTINGS_SHOW_CHARACTERS', block)
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from tools.builder import controller_mods, games, mod_library, mod_tkmm
+        self.assertIn('mods', games.PAGES['tk2'])
+        self.assertEqual(controller_mods.LATEST['tk2'], 'tk2')
+        self.assertEqual(mod_library.TITLE_IDS['tk2'], '0100F2C0115B6000')
+        self.assertIsNotNone(mod_tkmm.TOTK.match('tk2'))
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'clang required')
+    def test_settings_game_enables_gamebanana_7617_on_macos_and_disables_on_ios(self):
+        import shutil, tempfile
+        cc = shutil.which('clang')
+        if not cc:
+            self.skipTest('clang is required')
+        hdr = (self.RUNTIME / 'settings_game.h').read_text()
+        part1_macros = hdr[:hdr.index('#include "totk_fps_limit.h"')]
+        mac_check = (
+            '#include <TargetConditionals.h>\n'
+            '#define SETTINGS_GAME_PART 1\n'
+            '#include "game_version.h"\n'
+            + part1_macros + '\n#endif\n'
+            '#if !defined(SETTINGS_HAS_CHARACTERS) || SETTINGS_HAS_CHARACTERS != 1\n'
+            '#error "SETTINGS_HAS_CHARACTERS must be 1 on macOS"\n#endif\n'
+            '#if SETTINGS_GAMEBANANA_GAME != 7617 || SETTINGS_GAMEBANANA_CHARACTERS != 36350 || SETTINGS_GAMEBANANA_MODELS != 22388\n'
+            '#error "GameBanana 7617 IDs mismatch"\n#endif\n'
+            'int ok = 1;\n'
+        )
+        ios_check = (
+            '#include <TargetConditionals.h>\n'
+            '#ifdef FORCE_IOS_GUARD\n'
+            '#undef TARGET_OS_IPHONE\n'
+            '#define TARGET_OS_IPHONE 1\n'
+            '#endif\n'
+            '#define SETTINGS_GAME_PART 1\n'
+            '#include "game_version.h"\n'
+            + part1_macros + '\n#endif\n'
+            '#if defined(SETTINGS_HAS_CHARACTERS)\n'
+            '#error "SETTINGS_HAS_CHARACTERS must stay disabled on iOS"\n#endif\n'
+            '#if defined(SETTINGS_GAMEBANANA_GAME) || defined(SETTINGS_GAMEBANANA_CHARACTERS) || defined(SETTINGS_GAMEBANANA_MODELS)\n'
+            '#error "GameBanana macros must stay undefined on iOS"\n#endif\n'
+            'int ok = 1;\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            mac_c = Path(tmp) / 'check_mac.c'
+            ios_c = Path(tmp) / 'check_ios.c'
+            mac_c.write_text(mac_check)
+            ios_c.write_text(ios_check)
+            for label, flags in (
+                ('tk2_mac', ['-DGAME_TOTK_RT=1', '-DGAME_TOTK2=1', '-DGAME_NS2=1']),
+                ('totk_v143_mac', ['-DGAME_TOTK_RT=1', '-DGAME_TOTK=1', '-DTOTK_GAME_V143=1']),
+            ):
+                with self.subTest(case=label):
+                    res = subprocess.run(
+                        [cc, '-fsyntax-only', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                         *flags, f'-I{self.RUNTIME}', str(mac_c)],
+                        capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(res.returncode, 0, res.stderr)
+            with self.subTest(case='tk2_ios_forced'):
+                res = subprocess.run(
+                    [cc, '-fsyntax-only', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                     '-DGAME_TOTK_RT=1', '-DGAME_TOTK2=1', '-DGAME_NS2=1', '-DFORCE_IOS_GUARD=1',
+                     f'-I{self.RUNTIME}', str(ios_c)],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+            sdk = subprocess.run(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'],
+                                 capture_output=True, text=True, timeout=15)
+            if sdk.returncode == 0 and sdk.stdout.strip():
+                with self.subTest(case='tk2_iphoneos_sdk'):
+                    res = subprocess.run(
+                        ['xcrun', '--sdk', 'iphoneos', 'clang', '-target', 'arm64-apple-ios17.0',
+                         '-fsyntax-only', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                         '-DGAME_TOTK_RT=1', '-DGAME_TOTK2=1', '-DGAME_NS2=1',
+                         f'-I{self.RUNTIME}', str(ios_c)],
+                        capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(res.returncode, 0, res.stderr)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'AppKit requires macOS')
+    def test_tk2_characters_page_probe(self):
+        """Instantiate production TOTKCharactersPage compiled with GAME_TOTK2 and verify GameBanana 7617 categories
+        and 1.4.3 version-fit matching without opening a visible window."""
+        import shutil, tempfile
+        cc = shutil.which('clang')
+        if not cc:
+            self.skipTest('clang is required')
+        hdr = (self.RUNTIME / 'settings_game.h').read_text()
+        part1_macros = hdr[:hdr.index('#include "totk_fps_limit.h"')]
+        probe_src = (
+            '#import <Cocoa/Cocoa.h>\n'
+            '#include <assert.h>\n'
+            '#include <stdio.h>\n'
+            '#include <string.h>\n'
+            '#define SETTINGS_GAME_PART 1\n'
+            '#include "game_version.h"\n'
+            + part1_macros + '\n#endif\n'
+            '#define SETTINGS_GAME_VERSION TOTK_GAME_VERSION\n'
+            '#define TOTK_UI(zh, en) (en)\n'
+            'static NSString *settings_text(const char *zh, const char *en) { (void)zh; return @(en); }\n'
+            'static void settings_show(int open) { (void)open; }\n'
+            'void runtime_front_request_close(void) {}\n'
+            'enum { SETTINGS_PAGE_CHARACTERS = 0 };\n'
+            '@interface TOTKPageScroll : NSScrollView @end\n'
+            '@implementation TOTKPageScroll @end\n'
+            '@interface TOTKRowBand : NSView @end\n'
+            '@implementation TOTKRowBand @end\n'
+            '@interface TOTKSettingsPanel : NSView\n'
+            '@property NSInteger page;\n'
+            '@property(strong) NSArray<NSView *> *pages;\n'
+            '-(void)updateTargets;\n'
+            '@end\n'
+            '@implementation TOTKSettingsPanel\n'
+            '-(void)updateTargets {}\n'
+            '@end\n'
+            '#include "character_tab.h"\n'
+            'int main(void) { @autoreleasepool {\n'
+            '    assert(SETTINGS_HAS_CHARACTERS == 1);\n'
+            '    assert(SETTINGS_GAMEBANANA_GAME == 7617);\n'
+            '    assert(SETTINGS_GAMEBANANA_CHARACTERS == 36350);\n'
+            '    assert(SETTINGS_GAMEBANANA_MODELS == 22388);\n'
+            '    assert(strcmp(SETTINGS_GAME_VERSION, "1.4.3") == 0);\n'
+            '    NSSet<NSNumber *> *tops = character_tab_tops();\n'
+            '    assert([tops isEqualToSet:([NSSet setWithObjects:@36350, @22388, nil])]);\n'
+            '    TOTKCharactersPage *page = [[TOTKCharactersPage alloc] initWithFrame:NSMakeRect(0, 0, 640, 420)];\n'
+            '    assert(page != nil);\n'
+            '    assert([page category] == 36350 && !page.mine);\n'
+            '    page.kind.selectedSegment = 1;\n'
+            '    assert([page category] == 22388 && !page.mine);\n'
+            '    page.kind.selectedSegment = 2;\n'
+            '    assert(page.mine);\n'
+            '    assert(character_library_fits(@{@"_aTags": @[@"Game Version: Version 1.4.3"]}, @SETTINGS_GAME_VERSION));\n'
+            '    assert(!character_library_fits(@{@"_aTags": @[@"Game Version: Version 1.2.1"]}, @SETTINGS_GAME_VERSION));\n'
+            '    puts("PASS: tk2 characters page");\n'
+            '    return 0;\n'
+            '} }\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            m_path = Path(tmp) / 'tk2_chars_probe.m'
+            exe = Path(tmp) / 'tk2_chars_probe'
+            m_path.write_text(probe_src)
+            build = subprocess.run(
+                [cc, '-std=c11', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-Wno-deprecated-declarations',
+                 '-DGAME_TOTK_RT=1', '-DGAME_TOTK2=1', '-DGAME_NS2=1',
+                 f'-I{self.RUNTIME}', str(m_path), '-framework', 'Cocoa', '-o', str(exe)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn('PASS: tk2 characters page', run.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()
