@@ -45,6 +45,7 @@ extern int runtime_shadow_res_locked(void);
 extern int runtime_shadow_res_saved(void);
 extern void runtime_shadow_res_save(int size);
 extern int runtime_game_fps_limit(void);
+extern uint8_t *runtime_bench_cam;
 
 static unsigned failures;
 #define CHECK(c, ...) do { if (!(c)) { failures++; printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -114,6 +115,8 @@ static const struct { uint32_t off, word; } SITES[] = {
     {0x8f9974, 0xd2814009}, {0x8f9980, 0xf2c0b409}, {0x8f99a8, 0xd2814009}, {0x8f99b4, 0xf2c0b409}, {0xf39104, 0xd2814009}, {0xf39110, 0xf2c0b409},
     {0x8f990c, 0xd281e009}, {0x8f9918, 0xf2c10e09}, {0x8f9940, 0xd281e009}, {0x8f994c, 0xf2c10e09},
     {0xf38f4c, 0x52a3980a}, {0x8f9530, 0x52a18000}, {0x8f9194, 0xd2a53008}, {0x8f919c, 0xf2c00048}, {0x1220, 0xd2a5b000}, {0x1224, 0xf2c00040},
+    /* CameraState::updateViewMatrix (survey-only benchmark camera, TOTK_SURVEY=1) */
+    {0xdb5770, 0xaa0003f3}, {0xdb5774, 0x94000765}, {0xdb578c, 0xaa1303e0}, {0xdb579c, 0x17ffffdb},
 };
 static Module m;
 static uint32_t word_at(uint64_t off) { uint32_t w; memcpy(&w, m.base + off, 4); return w; }
@@ -812,6 +815,99 @@ static void check_phys_tick(void) {
     runtime_frame_step_pin(0);
 }
 
+static void check_bench_cam(void) {
+    CHECK(runtime_bench_cam == m.base + DATA_PAGE + 0x200, "runtime_bench_cam pointer mismatch");
+    for (unsigned i = 0; i < 112; i++) {
+        if (runtime_bench_cam[i]) { CHECK(0, "bench cam block not zeroed at +%u", i); break; }
+    }
+    /* Mock validator at main+0xdb7508: increment a counter in [x0, #0x60] (unused slot) and return 0. */
+    const uint32_t old_val[4] = {word_at(0xdb7508), word_at(0xdb750c), word_at(0xdb7510), word_at(0xdb7514)};
+    put(0xdb7508, 0xb9406008u); /* ldr w8, [x0, #0x60] */
+    put(0xdb750c, 0x11000508u); /* add w8, w8, #1 */
+    put(0xdb7510, 0xb9006008u); /* str w8, [x0, #0x60] */
+    put(0xdb7514, 0xd65f03c0u); /* ret */
+
+    static uint8_t mgr[0x208], cam_main[0x90], cam_other[0x90];
+    memset(mgr, 0, sizeof mgr); memset(cam_main, 0, sizeof cam_main); memset(cam_other, 0, sizeof cam_other);
+    const float orig_eye[3] = {1.0f, 2.0f, 3.0f}, orig_at[3] = {4.0f, 5.0f, 6.0f}, orig_up[3] = {0.0f, 1.0f, 0.0f};
+    const float orig_fov = 0.8726646f;
+    memcpy(cam_main + 0x38, orig_eye, 12); memcpy(cam_main + 0x44, orig_at, 12);
+    memcpy(cam_main + 0x50, orig_up, 12); memcpy(cam_main + 0x74, &orig_fov, 4);
+    memcpy(cam_other + 0x38, orig_eye, 12); memcpy(cam_other + 0x44, orig_at, 12);
+    memcpy(cam_other + 0x50, orig_up, 12); memcpy(cam_other + 0x74, &orig_fov, 4);
+    put64(0x1f26c30, (uintptr_t)mgr);
+    int32_t idx = 0; memcpy(mgr + 0x104, &idx, 4);
+    uint64_t p_main = (uintptr_t)cam_main, p_other = (uintptr_t)cam_other;
+    memcpy(mgr + 0x108, &p_main, 8);
+    memcpy(mgr + 0x110, &p_other, 8);
+
+    /* 1. Inactive (active=0): main camera untouched, validator main+0xdb7508 still runs. */
+    Regs r; memset(&r, 0, sizeof r); r.x[0] = p_main;
+    run(0xdb5770, 0xdb5778, &r);
+    uint32_t calls = 0; memcpy(&calls, cam_main + 0x60, 4);
+    CHECK(calls == 1, "inactive bench cam still runs validator (calls=%u)", calls);
+    CHECK(!memcmp(cam_main + 0x38, orig_eye, 12) && !memcmp(cam_main + 0x74, &orig_fov, 4), "inactive bench cam leaves main camera untouched");
+
+    /* 2. Active (active=1): populate bench cam block (as world_survey.c cam_set does). */
+    const float new_eye[3] = {100.5f, 250.25f, -300.75f};
+    const float new_at[3] = {101.5f, 250.25f, -300.75f};
+    const float new_up[3] = {0.0f, 0.9961947f, 0.0871557f};
+    const float new_fov = 1.0471976f;
+    memcpy(runtime_bench_cam + 56, new_up, 12);
+    memcpy(runtime_bench_cam + 72, new_eye, 12);
+    memcpy(runtime_bench_cam + 84, new_at, 12);
+    memcpy(runtime_bench_cam + 96, &new_fov, 4);
+    atomic_store((_Atomic uint32_t *)(void *)runtime_bench_cam, 1);
+
+    /* 2a. Non-main camera (cam_other while selector.index == 0 -> cam_main): untouched! */
+    memset(&r, 0, sizeof r); r.x[0] = p_other;
+    run(0xdb5770, 0xdb5778, &r);
+    CHECK(!memcmp(cam_other + 0x38, orig_eye, 12) && !memcmp(cam_other + 0x44, orig_at, 12) &&
+          !memcmp(cam_other + 0x50, orig_up, 12) && !memcmp(cam_other + 0x74, &orig_fov, 4),
+          "non-main camera untouched when bench cam active");
+
+    /* 2b. Negative selector index (-1): untouched! */
+    idx = -1; memcpy(mgr + 0x104, &idx, 4);
+    memset(&r, 0, sizeof r); r.x[0] = p_main;
+    run(0xdb5770, 0xdb5778, &r);
+    CHECK(!memcmp(cam_main + 0x38, orig_eye, 12), "negative selector index leaves camera untouched");
+
+    /* 2c. Main camera selected at index 0: eye, at, up, and fovy all overridden and validator runs! */
+    idx = 0; memcpy(mgr + 0x104, &idx, 4);
+    memset(&r, 0, sizeof r); r.x[0] = p_main;
+    run(0xdb5770, 0xdb5778, &r);
+    memcpy(&calls, cam_main + 0x60, 4);
+    CHECK(calls == 3, "active bench cam runs validator (calls=%u)", calls);
+    CHECK(!memcmp(cam_main + 0x38, new_eye, 12) && !memcmp(cam_main + 0x44, new_at, 12) &&
+          !memcmp(cam_main + 0x50, new_up, 12) && !memcmp(cam_main + 0x74, &new_fov, 4),
+          "active bench cam overwrote main camera eye/at/up/fov (idx 0)");
+
+    /* 2d. Main camera selected at index 1 (cam_other): overridden! */
+    idx = 1; memcpy(mgr + 0x104, &idx, 4);
+    memset(&r, 0, sizeof r); r.x[0] = p_other;
+    run(0xdb5770, 0xdb5778, &r);
+    CHECK(!memcmp(cam_other + 0x38, new_eye, 12) && !memcmp(cam_other + 0x44, new_at, 12) &&
+          !memcmp(cam_other + 0x50, new_up, 12) && !memcmp(cam_other + 0x74, &new_fov, 4),
+          "active bench cam overwrote main camera eye/at/up/fov (idx 1)");
+
+    /* 2e. Out-of-range index (>= 2) falls back to index 0 (matches main+0xdb706c). */
+    memcpy(cam_main + 0x38, orig_eye, 12);
+    idx = 2; memcpy(mgr + 0x104, &idx, 4);
+    memset(&r, 0, sizeof r); r.x[0] = p_main;
+    run(0xdb5770, 0xdb5778, &r);
+    CHECK(!memcmp(cam_main + 0x38, new_eye, 12), "selector index >= 2 falls back to slot 0");
+
+    /* 2f. Null manager: untouched! */
+    put64(0x1f26c30, 0);
+    memcpy(cam_main + 0x38, orig_eye, 12);
+    memset(&r, 0, sizeof r); r.x[0] = p_main;
+    run(0xdb5770, 0xdb5778, &r);
+    CHECK(!memcmp(cam_main + 0x38, orig_eye, 12), "null manager leaves camera untouched");
+
+    atomic_store((_Atomic uint32_t *)(void *)runtime_bench_cam, 0);
+    for (int i = 0; i < 4; i++) put(0xdb7508 + i * 4, old_val[i]);
+}
+
 static _Atomic int g_movie_reader_stop;
 static _Atomic unsigned g_movie_reader_bad;
 static void *movie_fps_reader(void *arg) {
@@ -840,6 +936,7 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < sizeof SITES / sizeof *SITES; i++) if (word_at(SITES[i].off) != SITES[i].word) { changed++; printf("changed main+%#x\n", SITES[i].off); }
     if (!strcmp(mode, "patch")) {
         CHECK(changed == 19 + 9 + 13 + 1, "%u words changed", changed);
+        CHECK(word_at(0xdb5774) == 0x94000765u && !runtime_bench_cam, "bench cam must stay off without TOTK_SURVEY=1");
         CHECK(near_to(page_float(0), 0.5f), "the first frames' ratio is %g", page_float(0));
         const float ratios[] = {0.5f, 0.23f, 0.3f, 0.6f, 1.0f, 1.7f};
         for (unsigned i = 0; i < sizeof ratios / sizeof *ratios; i++) { runtime_frame_step_pin(ratios[i] / 30 * 1000); run_all(roundf(ratios[i] / 30 * 1e6f) / 1e6f * 30); }
@@ -909,6 +1006,9 @@ int main(int argc, char **argv) {
         put64(MOVIE_WORD, 0);
         int cleared = runtime_game_fps_limit();
         printf("movie-fps active=%d cleared=%d\n", active, cleared);
+    } else if (!strcmp(mode, "bench-cam")) {
+        CHECK(changed == 19 + 9 + 13 + 1 + 1, "bench-cam: %u words changed", changed);
+        check_bench_cam();
     } else if (!strcmp(mode, "5k")) check_canvas(1);
     else printf("%u words changed\n", changed);
     printf("%u failures; %s\n", failures, mode);

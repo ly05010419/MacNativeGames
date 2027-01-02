@@ -5,6 +5,7 @@
    Only called after the actual game frame-end GPU wait, never from the input file thread. */
 #include "world_survey.h"
 #include "game_version.h"
+#include <TargetConditionals.h>
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
@@ -17,7 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#if defined(GAME_BOTW) || (defined(GAME_NS2) && !defined(GAME_TOTK2))   /* no survey: TOTK's offsets */
+#if defined(GAME_BOTW) || (defined(GAME_NS2) && !defined(GAME_TOTK2) && !(defined(GAME_BOTW2) && !TARGET_OS_IPHONE))   /* no survey: TOTK / BotW NS2 offsets */
 /* Breath of the Wild 1.6.0: no frame-end hook (the survey sync object is never found, see runtime_survey_sync), so
    "survey pos" reads and "survey move" writes the player's position from the command thread. The pointer chains from
    main's data segment are the ones Bloom (Swiffy22) found for 1.6.0 (the botw-save-state tool uses them); the code is
@@ -202,16 +203,25 @@ uintptr_t runtime_player_pos_address(void) {
 }
 #endif
 #else
+#if defined(GAME_BOTW2)
+enum { ACTOR_POS = BOTW2_PLAYER_POS, FORCE_MATRIX = BOTW2_PLAYER_SET_MTX };
+static uintptr_t survey_main;
+static void (*survey_force)(void *, const float *, uint32_t, uint32_t);
+#else
 enum { SCENE_SLOT = GAME_ADDR(0x4663f08), FORCE_MATRIX = GAME_ADDR(0x69a18c), ACTOR_POS = GAME_ACTOR_POS, ACTOR_ROT = GAME_ACTOR_ROT };
 static uintptr_t survey_main;
 static void (*survey_force)(void *, const float *, uint32_t);
+#endif
 static _Atomic int survey_enabled;
 _Atomic int runtime_survey_pending;
 /* The frame-end sync, read by hle_nvn.c (built once for all versions): *(sys+[0]), then +[1] through one more pointer if
    [1] >= 0. 1.4.3's frame controller (main+0x2db94c) waits on *(*(sys+0x150)+0x78), found with TOTK_SURVEY_DEBUG;
-   NS2 1.4.3's frame-end (main+0x6ae034 / 0x6ae208) waits on *(*(sys+0x168)+0x78). */
+   NS2 1.4.3's frame-end (main+0x6ae034 / 0x6ae208) waits on *(*(sys+0x168)+0x78);
+   BotW NS2 resolves GameFrameworkNvn+0x1d0 statically via runtime_survey_sync_address(). */
 #if defined(GAME_TOTK2)
 const int32_t runtime_survey_sync[2] = {0x168, 0x78};
+#elif defined(GAME_BOTW2)
+const int32_t runtime_survey_sync[2] = {0, -1};
 #elif defined(TOTK_GAME_V143)
 const int32_t runtime_survey_sync[2] = {0x150, 0x78};
 #else
@@ -292,7 +302,7 @@ static CamFrame cam_blend(float x, const CamFrame *a, const CamFrame *b) {
     o.fov = deg > 160 ? 2.7925f : fmaxf(deg, 5) * 0.0174533f;
     return o;
 }
-static float ease_last(float x) { return 1.0f - (float)pow(1.0 - x / 1.5, 1.55); }
+static float ease_last(float x) { double r = 1.0 - (double)x / 1.5; return r <= 0.0 ? 1.0f : 1.0f - (float)pow(r, 1.55); }
 static float route_length(void) { return route[route_n - 2].t + 1.5f * (route[route_n - 1].t - route[route_n - 2].t); }
 /* UltraCam's benchmark tick (9a250): the frame at t seconds into the flight. */
 static CamFrame route_sample(float t) {
@@ -354,6 +364,7 @@ static int route_load(const char *path) {
     }
     return 1;
 }
+#if !defined(GAME_BOTW2)
 static void survey_debug_layout(uintptr_t module, uintptr_t scene) {
     static unsigned reports;
     if (!getenv("TOTK_SURVEY_DEBUG") || reports++ >= 3) return;
@@ -375,6 +386,7 @@ static void survey_debug_layout(uintptr_t module, uintptr_t scene) {
         }
     }
 }
+#endif
 #if defined(GAME_TOTK)
 static uintptr_t player_actor(void) {
     uintptr_t module = read_ptr(survey_main + SCENE_SLOT);
@@ -422,8 +434,70 @@ uintptr_t runtime_survey_sync_address(void) {
     uintptr_t disp = gfx ? read_ptr(gfx + 0x80) : 0;
     return disp ? read_ptr(disp + 0x78) : 0;
 }
+#elif defined(GAME_BOTW2)
+/* Breath of the Wild NS2 (1.9.0): live Player* via PlayerInfo::sInstance (main+0x1efd308, vtable main+0x1d90670) ->
+   +0x60 Player* (vtable main+0x1d90698) -> +0x1788 contiguous float[3] mPos (updated every frame in Player::postCalc
+   main+0x96e170 and in Player::setMtx main+0x970b4c). */
+#include "bow_state.h"
+static uintptr_t player_actor(void) {
+    if (!survey_main) return 0;
+    uintptr_t info = read_ptr(survey_main + BOTW2_PLAYER_INFO_SLOT);
+    uintptr_t info_vt = info ? read_ptr(info) : 0;
+    if (info_vt != survey_main + BOTW2_PLAYER_INFO_VTABLE) return 0;
+    uintptr_t player = read_ptr(info + BOTW2_PLAYER_INFO_PLAYER);
+    uintptr_t player_vt = player ? read_ptr(player) : 0;
+    if (player_vt != survey_main + BOTW2_PLAYER_VTABLE) return 0;
+    float xyz[3];
+    if (!read_mem(player + ACTOR_POS, xyz, sizeof xyz) || !valid_xyz(xyz)) return 0;
+    /* Re-verify root pointers after reading xyz to reject mid-unload pointer swaps. */
+    if (read_ptr(survey_main + BOTW2_PLAYER_INFO_SLOT) != info ||
+        read_ptr(info + BOTW2_PLAYER_INFO_PLAYER) != player) return 0;
+    return player;
+}
+/* Frame-end NVNsync*: RootTask (main+0x1f25f40) -> +0xb0 TaskMgr* -> +0x48 GameFrameworkNvn* -> +0x1d0 NVNsync*
+   (waited every frame at main+0xb4d1dc..0xb4d1f0 in GameFrameworkNvn::waitStartDisplayLoop_). */
+uintptr_t runtime_survey_sync_address(void) {
+    if (!survey_main) return 0;
+    uintptr_t root = read_ptr(survey_main + BOTW2_ROOT_TASK_SLOT);
+    uintptr_t root_vt = root ? read_ptr(root) : 0;
+    if (root_vt != survey_main + BOTW2_ROOT_TASK_VTABLE) return 0;
+    uintptr_t mgr = read_ptr(root + BOTW2_TASK_MGR_OFF);
+    uintptr_t mgr_vt = mgr ? read_ptr(mgr) : 0;
+    if (mgr_vt != survey_main + BOTW2_TASK_MGR_VTABLE) return 0;
+    uintptr_t fw = read_ptr(mgr + BOTW2_FRAMEWORK_OFF);
+    uintptr_t fw_vt = fw ? read_ptr(fw) : 0;
+    if (fw_vt != survey_main + BOTW2_FRAMEWORK_VTABLE) return 0;
+    return read_ptr(fw + BOTW2_FRAMEWORK_SYNC_OFF);
+}
+/* TimeMgr*: WorldMgr::sInstance (main+0x1f52f20, vtable main+0x1e2e950) -> +0x5c8 sub-managers[0] (vtable main+0x1e2de78).
+   TimeMgr::mTime (+0xb8) is in degrees 0..360 (15 deg/hour, +0.25 deg/real-sec). Writing mNextTime (+0xc0 >= 0) lets
+   TimeMgr::calc (main+0x12d22a8) apply the new time, notify WeatherMgr, and sync back to GameDataMgr on the next frame. */
+static uintptr_t bw2_time_mgr(void) {
+    if (!survey_main) return 0;
+    uintptr_t world = read_ptr(survey_main + BOTW2_WORLD_MGR_SLOT);
+    uintptr_t world_vt = world ? read_ptr(world) : 0;
+    if (world_vt != survey_main + BOTW2_WORLD_MGR_VTABLE) return 0;
+    uintptr_t mgrs = read_ptr(world + BOTW2_WORLD_MGR_MANAGERS_OFF);
+    uintptr_t tm = mgrs ? read_ptr(mgrs) : 0;
+    uintptr_t tm_vt = tm ? read_ptr(tm) : 0;
+    if (tm_vt != survey_main + BOTW2_TIME_MGR_VTABLE) return 0;
+    if (read_ptr(survey_main + BOTW2_WORLD_MGR_SLOT) != world ||
+        read_ptr(world + BOTW2_WORLD_MGR_MANAGERS_OFF) != mgrs ||
+        read_ptr(mgrs) != tm) return 0;
+    return tm;
+}
+static int bw2_clock_write_deg(float deg) {
+    uintptr_t tm = bw2_time_mgr();
+    if (!tm || !isfinite(deg)) return 0;
+    deg = fmodf(deg, 360.0f);
+    if (deg < 0.0f) deg += 360.0f;
+    *(volatile float *)(tm + BOTW2_TIME_MGR_NEXT_TIME_OFF) = deg;
+    return 1;
+}
+static int bw2_clock_req_pending;
+static float bw2_clock_req_deg;
 #else
-#error "world_survey.c: unexpected TOTK survey target"
+#error "world_survey.c: unexpected survey target"
 #endif
 /* The roots have fixed, normalized suffixes. Resolve the base first so the fallback is still an absolute,
    normalized path when a user profile has not been created yet; existing roots also resolve symlinks. */
@@ -442,7 +516,11 @@ static int profile_within_user_root(const char *target, const char *base, const 
 }
 void runtime_survey_init(Module *m) {
     const char *enabled = getenv("TOTK_SURVEY");
+#ifdef GAME_BOTW2
+    if (getenv("TOTK_EXPORT_IOS") || !enabled || strcmp(enabled, "1")) return;
+#else
     if (!enabled || strcmp(enabled, "1")) return;
+#endif
     const char *owner = getenv("TOTK_SLOT_OWNER"), *profile = getenv("TOTK_PROFILE_DIR");
     char target[PATH_MAX];
     if (!owner || !owner[0] || !strcmp(owner, "user") || !profile || !realpath(profile, target))
@@ -450,6 +528,17 @@ void runtime_survey_init(Module *m) {
     if (profile_within_user_root(target, getenv("HOME"), "/Library/Application Support/MacNativeGames/" GAME_FOLDER "/profile") ||
         profile_within_user_root(target, ".", "/analysis/phase6-profile"))
         runtime_fail("TOTK_SURVEY requires an agent-owned session and a separate test profile");
+#if defined(GAME_BOTW2)
+    const uint32_t expected[] = {0xd503237f, 0xd101c3ff, 0xfd0013ea, 0xf90027f7, 0x6d02a3e9};   // NS2 1.9.0 Player::setMtx
+    if (strcmp(m->name, "main") || BOTW2_PLAYER_INFO_SLOT + 8u > m->size || BOTW2_ROOT_TASK_SLOT + 8u > m->size ||
+        BOTW2_WORLD_MGR_SLOT + 8u > m->size || FORCE_MATRIX + sizeof expected > m->text_end ||
+        memcmp(m->base + FORCE_MATRIX, expected, sizeof expected))
+        runtime_fail("survey requires verified Breath of the Wild NS2 Player::setMtx entry");
+    survey_main = (uintptr_t)m->base;
+    survey_force = (void (*)(void *, const float *, uint32_t, uint32_t))(m->base + FORCE_MATRIX);
+    survey_enabled = 1;
+    fprintf(stderr, "[survey] enabled (Breath of the Wild NS2): test profile, game frame-end commands, verified Player::setMtx\n");
+#else
 #if defined(GAME_TOTK2)
     const uint32_t expected[] = {0xd503237f, 0xa9bc7bfd, 0xa9015ff8, 0xa90257f6, 0xa9034ff4};   // NS2 1.4.3: pacibsp + 1.4.3 frame
 #elif defined(TOTK_GAME_V143)
@@ -464,6 +553,7 @@ void runtime_survey_init(Module *m) {
     survey_force = (void (*)(void *, const float *, uint32_t))(m->base + FORCE_MATRIX);
     survey_enabled = 1;
     fprintf(stderr, "[survey] enabled: test profile, game frame-end commands, original forceSetMatrix\n");
+#endif
 }
 static void report(const char *tag, const char *status, uint64_t frame, uintptr_t actor) {
     float xyz[3];
@@ -472,6 +562,7 @@ static void report(const char *tag, const char *status, uint64_t frame, uintptr_
                 tag, status, (unsigned long long)frame, (unsigned long long)actor, xyz[0], xyz[1], xyz[2]);
     else fprintf(stderr, "[survey] tag=%s status=%s frame=%llu actor=0\n", tag, status, (unsigned long long)frame);
 }
+#ifndef GAME_BOTW2
 /* survey clockscan <lo> <hi> / survey clockscan2 <dmin> <dmax> (diagnostic): floats in the guest's writable memory
    between lo and hi, then those of them that changed by dmin..dmax since; finds the time of day by its rate. */
 static struct { uintptr_t at; float v; } *scan_hits;
@@ -514,6 +605,7 @@ static void clock_scan(float lo, float hi, int second, float dmin, float dmax) {
     }
     fprintf(stderr, "[survey] clockscan: %zu floats in %.4f..%.4f over %zu regions, %zu MB (%zu dense regions left out)\n", scan_n, lo, hi, regions, bytes >> 20, dense);
 }
+#endif
 /* The time of day (seconds, a float the game advances by 60 a second) has no fixed address: the first route with an
    "hour" needs it found first, while the player stands in the world (survey clockfind; the clock stops while an area
    loads, as after a teleport): any float in 1..24 h in the guest's memory, then twice more, 2 s apart, only those. The clock is the largest group of values that advanced by 40..130 a second and agree
@@ -525,11 +617,32 @@ static uintptr_t clock_at[CLOCK_MAX];
 static unsigned clock_n;
 static int clock_state;   // 3 once searched (found or not)
 static void clock_write(int hour) {
+#ifdef GAME_BOTW2
+    float deg = (float)(hour % 24) * 15.0f;
+    if (bw2_clock_write_deg(deg))
+        fprintf(stderr, "[survey] time of day %02d:00 (TimeMgr %.1f deg)\n", hour % 24, deg);
+    else
+        fprintf(stderr, "[survey] time of day %02d:00 not set (TimeMgr unavailable)\n", hour % 24);
+#else
     for (unsigned i = 0; i < clock_n; i++) *(volatile float *)clock_at[i] = (float)(hour * 3600);
     if (clock_n) fprintf(stderr, "[survey] time of day %02d:00 (%u clock values)\n", hour, clock_n);
+#endif
 }
 /* Runs on the input-file thread (survey clockfind) while the game runs on: the frame thread must not stall for the scan. */
 static void clock_find(void) {
+#ifdef GAME_BOTW2
+    uintptr_t tm = bw2_time_mgr();
+    float deg = 0.0f;
+    if (tm) read_mem(tm + BOTW2_TIME_MGR_TIME_OFF, &deg, sizeof deg);
+    pthread_mutex_lock(&survey_lock);
+    clock_n = 0;
+    if (tm) clock_at[clock_n++] = tm + BOTW2_TIME_MGR_NEXT_TIME_OFF;
+    clock_state = 3;
+    pthread_mutex_unlock(&survey_lock);
+    fprintf(stderr, "[survey] time of day: TimeMgr=%#llx mTime=%.1f deg%s\n", (unsigned long long)tm, deg,
+            tm ? "" : "; TimeMgr unavailable");
+    return;
+#else
     clock_scan(3600, 86000, 0, 0, 0);
     double t0 = now_seconds(); usleep(2500000);
     double dt = now_seconds() - t0;
@@ -563,13 +676,37 @@ static void clock_find(void) {
     fprintf(stderr, "[survey] time of day: %zu values advanced like the clock, %u agree (%.0f s)%s\n", kept, clock_n,
             best ? scan_hits[best_i].v : 0.0f, clock_n ? "" : "; scene hours are not set");
     free(scan_hits); scan_hits = NULL; scan_n = 0;
+#endif
 }
 int runtime_survey_command(const char *line) {
     if (strncmp(line, "survey ", 7)) return 0;
     if (!atomic_load(&survey_enabled)) { fprintf(stderr, "[survey] status=disabled\n"); return 1; }
     { float x, y;
+#ifdef GAME_BOTW2
+      if (sscanf(line, "survey clockscan2 %f %f", &x, &y) == 2 || sscanf(line, "survey clockscan %f %f", &x, &y) == 2) {
+          fprintf(stderr, "[survey] clockscan disabled on BotW NS2: TimeMgr is resolved directly\n");
+          return 1;
+      }
+      if (!strncmp(line, "survey clockfind", 16)) { clock_find(); return 1; }
+      if (sscanf(line, "survey clockset %f", &x) == 1) {
+          if (!isfinite(x) || x < 0.0f || x > 24.0f) {
+              fprintf(stderr, "[survey] rejected: clockset expects 0..24 hours\n");
+              return 1;
+          }
+          float deg = fmodf(x * 15.0f, 360.0f);
+          if (deg < 0.0f) deg += 360.0f;
+          pthread_mutex_lock(&survey_lock);
+          bw2_clock_req_deg = deg;
+          bw2_clock_req_pending = 1;
+          atomic_store_explicit(&runtime_survey_pending, 1, memory_order_release);
+          pthread_mutex_unlock(&survey_lock);
+          fprintf(stderr, "[survey] clockset %.2f h queued for frame-end TimeMgr update (%.1f deg)\n", x, deg);
+          return 1;
+      }
+#else
       if (sscanf(line, "survey clockscan2 %f %f", &x, &y) == 2) { clock_scan(0, 0, 1, x, y); return 1; }
       if (!strncmp(line, "survey clockfind", 16)) { clock_find(); return 1; }   // the clock for route hours (about 6 s)
+#endif
       { unsigned long long pa; unsigned pn;   // diagnostic: survey peek <hex address> <bytes>, words and module offsets
         if (sscanf(line, "survey peek %llx %u", &pa, &pn) == 2 && pn <= 4096) {
             for (unsigned o = 0; o < pn; o += 8) { uint64_t w = 0; if (!read_mem((uintptr_t)pa + o, &w, 8)) break;
@@ -583,11 +720,18 @@ int runtime_survey_command(const char *line) {
           for (unsigned i = 0; i < clock_n; i++) if ((clock_at[i] & 0xffffff) == 0xc0f7b0) { runtime_watch_set(clock_at[i], 4); return 1; }
           if (clock_n) runtime_watch_set(clock_at[0], 4);
           return 1; }
+#ifndef GAME_BOTW2
       if (sscanf(line, "survey clockset %f", &x) == 1) {   // the hits of the last clockscan2 set to x hours (seconds of the day)
           for (size_t i = 0; i < scan_n; i++) *(volatile float *)scan_hits[i].at = x * 3600;
           fprintf(stderr, "[survey] clockset %.2f h: %zu values\n", x, scan_n); return 1; }
-      if (sscanf(line, "survey clockscan %f %f", &x, &y) == 2) { clock_scan(x, y, 0, 0, 0); return 1; } }
+      if (sscanf(line, "survey clockscan %f %f", &x, &y) == 2) { clock_scan(x, y, 0, 0, 0); return 1; }
+#endif
+    }
     if (!strncmp(line, "survey clocks", 13)) {   // diagnostic: the objects main+0xab92cc was last called with, and their +0x20..+0x3c
+#ifdef GAME_BOTW2
+        fprintf(stderr, "[survey] clocks diagnostic not used on BotW NS2\n");
+        return 1;
+#else
         if (!runtime_bench_cam) return 1;
         uintptr_t seen[16]; unsigned n = 0, calls = 0;
         read_mem((uintptr_t)runtime_bench_cam + 108, &calls, 4);
@@ -600,6 +744,7 @@ int runtime_survey_command(const char *line) {
                     (unsigned long long)p, calls, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]);
         }
         return 1;
+#endif
     }
     char op[16], tag[64]; float xyz[3] = {0}; unsigned hold = 0; int used = 0, kind = 0;
     if (sscanf(line, "survey %15s %63s %n", op, tag, &used) == 2 && used && !line[used] && !strcmp(op, "pos")) kind = 1;
@@ -631,12 +776,28 @@ int runtime_survey_command(const char *line) {
 void runtime_survey_cancel_user(void) {
     if (!atomic_load_explicit(&runtime_survey_pending, memory_order_relaxed)) return;
     pthread_mutex_lock(&survey_lock);
+#ifdef GAME_BOTW2
+    bw2_clock_req_pending = 0;
+#endif
     request.kind = 0; hold_left = 0; route_on = 0; cam_off(); atomic_store(&runtime_survey_pending, 0);
     fprintf(stderr, "[survey] cancelled: user input\n");
     pthread_mutex_unlock(&survey_lock);
 }
-/* Puts the player at xyz with his current rotation (forceSetMatrix); 0 when the rotation does not read back sane. */
+/* Puts the player at xyz with his current rotation (forceSetMatrix / Player::setMtx); 0 when the rotation does not read back sane. */
 static int force_at(uintptr_t actor, const float xyz[3]) {
+#ifdef GAME_BOTW2
+    float matrix[12] = {0};
+    if (!read_mem(actor + BOTW2_PLAYER_MTX, matrix, sizeof matrix)) return 0;
+    for (unsigned row = 0; row < 3; row++) {
+        for (unsigned col = 0; col < 3; col++) {
+            float v = matrix[row * 4 + col];
+            if (!isfinite(v) || fabsf(v) > 2) return 0;
+        }
+        matrix[row * 4 + 3] = xyz[row];
+    }
+    survey_force((void *)actor, matrix, 1, 0);
+    return 1;
+#else
     float rot[9] = {0}, matrix[12];
     if (!read_mem(actor + ACTOR_ROT, rot, sizeof rot)) return 0;
     for (unsigned i = 0; i < 9; i++) if (!isfinite(rot[i]) || fabsf(rot[i]) > 2) return 0;
@@ -646,11 +807,27 @@ static int force_at(uintptr_t actor, const float xyz[3]) {
     }
     survey_force((void *)actor, matrix, 0);
     return 1;
+#endif
 }
 void runtime_survey_tick(uint64_t frame) {
     if (in_tick || !atomic_load_explicit(&runtime_survey_pending, memory_order_acquire)) return;
     in_tick = 1;
     pthread_mutex_lock(&survey_lock);
+#ifdef GAME_BOTW2
+    if (bw2_clock_req_pending) {
+        bw2_clock_req_pending = 0;
+        if (bw2_clock_write_deg(bw2_clock_req_deg))
+            fprintf(stderr, "[survey] time of day applied at frame-end (TimeMgr %.1f deg)\n", bw2_clock_req_deg);
+        else
+            fprintf(stderr, "[survey] time of day not applied (TimeMgr unavailable)\n");
+    }
+    if (!request.kind && !hold_left && !route_on) {
+        atomic_store_explicit(&runtime_survey_pending, bw2_clock_req_pending, memory_order_release);
+        pthread_mutex_unlock(&survey_lock);
+        in_tick = 0;
+        return;
+    }
+#endif
     uintptr_t actor = player_actor();
     if (!actor) {
         report(request.kind ? request.tag : hold_tag, "no_player", frame, 0);
@@ -664,7 +841,11 @@ void runtime_survey_tick(uint64_t frame) {
             route_hour = route_next_hour; memcpy(route_freeze, route_next_freeze, sizeof route_freeze); route_freezes = route_next_freezes;
             route_pose = 0; route_held = 0; route_frozen = 0; route_holdfor = route_next_holdfor; drop[0] = route_start[0]; drop[1] = route_start[1] + 5; drop[2] = route_start[2];
             strcpy(hold_tag, request.tag); request.kind = 0; route_on = 1; route_wait = 10; route_last = now_seconds();
+#ifdef GAME_BOTW2
+            if (route_hour >= 0) clock_write(route_hour);
+#else
             if (route_hour >= 0) { if (clock_state == 3) clock_write(route_hour); else fprintf(stderr, "[survey] time of day not set: survey clockfind first\n"); }
+#endif
             if (!force_at(actor, drop)) { report(hold_tag, "invalid_rotation", frame, actor); route_on = 0; }
             else report(hold_tag, "route_begin", frame, actor);
         }
@@ -680,10 +861,25 @@ void runtime_survey_tick(uint64_t frame) {
                 }
                 if (route_wait <= 0) {
                     route_on = 2; route_t = 0; report(hold_tag, "route_measure", frame, actor);
+#ifdef GAME_BOTW2
+                    route_clock0 = -1;
+                    if (route_hour >= 0) {
+                        uintptr_t tm = bw2_time_mgr();
+                        float next_t = -1.0f, cur_t = -1.0f;
+                        if (tm && read_mem(tm + BOTW2_TIME_MGR_NEXT_TIME_OFF, &next_t, 4) && isfinite(next_t) && next_t >= 0.0f && next_t < 360.0f)
+                            route_clock0 = next_t;
+                        else if (tm && read_mem(tm + BOTW2_TIME_MGR_TIME_OFF, &cur_t, 4) && isfinite(cur_t) && cur_t >= 0.0f && cur_t < 360.0f)
+                            route_clock0 = cur_t;
+                        else
+                            route_clock0 = (float)(route_hour % 24) * 15.0f;
+                    }
+#else
                     route_clock0 = route_hour >= 0 && clock_n ? *(volatile float *)clock_at[0] : -1;
+#endif
                 }
             } else {
                 route_t += dt;
+                int holding_freeze = 0;
                 if (route_pose < route_freezes && route_t >= route_freeze[route_pose]) {
                     route_t = route_freeze[route_pose]; route_held += dt;
                     if (route_held >= 3 && !route_frozen) {
@@ -691,12 +887,18 @@ void runtime_survey_tick(uint64_t frame) {
                         fprintf(stderr, "[survey] tag=%s status=route_frozen pose=%u frame=%llu\n", hold_tag, route_pose, (unsigned long long)frame);
                     }
                     if (route_held >= route_holdfor) { route_pose++; route_held = 0; route_frozen = 0; }
+                    else holding_freeze = 1;
                 }
                 /* The time of day follows the flight's own clock (a game minute per second, as an uninterrupted flight
                    has it), so a pose held for its screenshots shows the light of that moment of the flight. */
-                if (route_clock0 >= 0)
+                if (route_clock0 >= 0) {
+#ifdef GAME_BOTW2
+                    bw2_clock_write_deg(route_clock0 + 0.25f * route_t);
+#else
                     for (unsigned i = 0; i < clock_n; i++) *(volatile float *)clock_at[i] = route_clock0 + 60 * route_t;
-                if (route_t >= route_length()) { route_on = 0; cam_off(); report(hold_tag, "route_done", frame, actor); }
+#endif
+                }
+                if (!holding_freeze && route_t >= route_length()) { route_on = 0; cam_off(); report(hold_tag, "route_done", frame, actor); }
                 else { CamFrame c = route_sample(route_t); cam_set(&c); }
             }
         }
@@ -727,7 +929,11 @@ void runtime_survey_tick(uint64_t frame) {
 /* VR first person (zeldaVR): the address of the player's position (actor + ACTOR_POS), which the camera hook reads
    each frame on the game's own thread (game_patches_v143.c). Read-only: no survey, no test profile needed. */
 void runtime_player_init(Module *m) {
+#ifdef GAME_BOTW2
+    if (m && !strcmp(m->name, "main") && BOTW2_PLAYER_INFO_SLOT + 8u <= m->size && !survey_main) survey_main = (uintptr_t)m->base;
+#else
     if (!strcmp(m->name, "main") && SCENE_SLOT + 8u <= m->size && !survey_main) survey_main = (uintptr_t)m->base;
+#endif
 }
 uintptr_t runtime_player_pos_address(void) {
     uintptr_t actor = survey_main ? player_actor() : 0;

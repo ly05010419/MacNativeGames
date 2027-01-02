@@ -17,6 +17,7 @@
 #pragma once
 #include "game_patches.h"
 #include "runtime.h"
+#include "world_survey.h"
 #include <TargetConditionals.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -49,6 +50,9 @@ enum {   /* the veneer block, in bytes from its start */
     BW2_FONT_TYPING = 976, BW2_FONT_TYPING_WORDS = 27,   /* bw2_patch_font_size: typewriter speed (976..1084) */
     BW2_CAPTURE = 1088, BW2_CAPTURE_WORDS = 33,          /* bw2_patch_capture_res: UI capture A+B (1088..1220) */
     BW2_VENEERS_ALL = BW2_CAPTURE + BW2_CAPTURE_WORDS * 4,
+    /* 1280..1535 reserved for zeldaVR (bw2_vr.h). */
+    BW2_BENCH_CAM = 1536, BW2_BENCH_CAM_WORDS = 30,      /* bw2_patch_bench_cam: survey-only LookAt+FOV (1536..1656) */
+    BW2_BENCH_CAM_DATA = 0x200,                          /* data page +0x200..+0x26f (112-byte survey camera block) */
     BW2_PICKED_TAIL = 80,                         /* botw_picked.h: 5 x 16-byte jump pads at end - 80..end (1792..1872) */
 };
 _Static_assert(BW2_BLEND + BW2_BLEND_WORDS * 4 <= BW2_SOUND && BW2_SOUND + BW2_SOUND_WORDS * 4 <= BW2_ARROW &&
@@ -66,6 +70,9 @@ _Static_assert(BW2_MOUSE >= BW2_VENEERS && (BW2_MOUSE & 15) == 0 &&
                (BW2_CAPTURE & 15) == 0 &&
                BW2_VENEERS_ALL <= 1264 && BW2_VENEERS_ALL <= 1872 - BW2_PICKED_TAIL,
                "bw2 font/capture veneers must follow mouse camera and end by 1264, before the 80-byte picked-object tail");
+_Static_assert(BW2_BENCH_CAM >= 1536 && (BW2_BENCH_CAM & 15) == 0 &&
+               BW2_BENCH_CAM + BW2_BENCH_CAM_WORDS * 4 <= 1872 - BW2_PICKED_TAIL,
+               "bw2 bench-cam veneer must stay in 1536..1792 (after VR 1280..1535, before picked tail 1792..1872)");
 #define BW2_COUNT(a) ((unsigned)(sizeof(a) / sizeof *(a)))
 #define BW2_NOP 0xd503201fu
 
@@ -669,6 +676,80 @@ _Static_assert(BW2_MOUSE_WORDS == BW2_MOUSE_CAMERA_VENEER_WORDS, "bw2 mouse came
 #include "botw_picked.h"
 #include "bw2_font_capture.h"
 
+_Static_assert(BW2_BENCH_CAM_DATA >= MOUSE_CAMERA_PAGE_OFFSET + sizeof(BotwMouseCameraPage) &&
+               (BW2_BENCH_CAM_DATA & 15) == 0 && BW2_BENCH_CAM_DATA + 112 <= BW2_FONT_TABLE,
+               "bw2 bench-cam data block must sit between mouse camera and font table");
+
+/* Weak defaults for standalone unit tests that compile game_patches_ns2.c without world_survey.c;
+   build/totk-native-bw2 links world_survey.c which provides strong definitions. */
+__attribute__((weak)) uint8_t *runtime_bench_cam;
+__attribute__((weak)) void runtime_survey_init(Module *m) { (void)m; }
+
+/* Benchmark camera (survey sessions only, TOTK_SURVEY=1, macOS only):
+   CameraState::updateViewMatrix (main+0xdb5760) saves x29/x30/x19, moves x19 = x0 (Camera*), calls the NaN/zero-up
+   validator main+0xdb7508 at main+0xdb5774, then calls virtual doUpdateMatrix at main+0xdb5778..0xdb5788 (which
+   computes the 3x4 view matrix at [x19+0x8] from float eye/at/up at [x19+0x38/+0x44/+0x50]) and tail-calls main+0xdb5708
+   at main+0xdb579c (which updates MainCamera's PerspectiveProjection fovy from [x19+0x74]).
+   Hooking main+0xdb5774 leaves main+0xdb5778..0xdb5788 untouched for VR and main+0xdb6de8..0xdb6e20 untouched for FOV/aspect.
+   When runtime_bench_cam->active != 0 and x19 matches the selected main camera from [main+UW_CAMERA_SINGLETON], the stub
+   writes eye/at/up (+0x38..+0x5b) and fovy (+0x74) before replaying bl 0xdb7508 and branching to 0xdb5778. */
+enum { BW2_BENCH_CAM_SITE = 0xdb5774u };
+static void bw2_patch_bench_cam(Module *m, uint64_t page, uint64_t block) {
+    const char *survey = getenv("TOTK_SURVEY");
+    if (getenv("TOTK_EXPORT_IOS") || !survey || strcmp(survey, "1")) return;
+    const uint64_t stub = block + BW2_BENCH_CAM;
+    const uintptr_t b = (uintptr_t)m->base;
+    const uint32_t code[BW2_BENCH_CAM_WORDS] = {
+        edition_adrp(8, b + stub + 0, b + page),
+        0x91000108u | (BW2_BENCH_CAM_DATA << 10),                /* add   x8, x8, #0x200 */
+        0x88dffd09u,                                             /* ldar  w9, [x8]: active? */
+        0x34000309u,                                             /* cbz   w9, .done (+96 -> idx 27) */
+        edition_adrp(9, b + stub + 16, b + (UW_CAMERA_SINGLETON & ~0xfffULL)),
+        0xf9400129u | (((UW_CAMERA_SINGLETON & 0xfffu) / 8u) << 10), /* ldr x9, [x9, #0xc30]: manager */
+        0xb40002a9u,                                             /* cbz   x9, .done (+84 -> idx 27) */
+        0xb981052au,                                             /* ldrsw x10, [x9, #0x104]: selector.index */
+        0x37f8026au,                                             /* tbnz  w10, #31, .done (+76 -> idx 27) */
+        0x7100095fu,                                             /* cmp   w10, #2 */
+        0x9a9f314au,                                             /* csel  x10, x10, xzr, lo */
+        0x91042129u,                                             /* add   x9, x9, #0x108: selector.cameras */
+        0xf86a7929u,                                             /* ldr   x9, [x9, x10, lsl #3]: selected */
+        0xeb13013fu,                                             /* cmp   x9, x19 */
+        0x540001a1u,                                             /* b.ne  .done (+52 -> idx 27) */
+        0xf9402509u,                                             /* ldr   x9, [x8, #72]: eye.x, eye.y */
+        0xf940290au,                                             /* ldr   x10, [x8, #80]: eye.z, at.x */
+        0xf9402d0bu,                                             /* ldr   x11, [x8, #88]: at.y, at.z */
+        0xf9001e69u,                                             /* str   x9, [x19, #0x38] */
+        0xf900226au,                                             /* str   x10, [x19, #0x40] */
+        0xf900266bu,                                             /* str   x11, [x19, #0x48] */
+        0xf9401d09u,                                             /* ldr   x9, [x8, #56]: up.x, up.y */
+        0xb940410au,                                             /* ldr   w10, [x8, #64]: up.z */
+        0xf9002a69u,                                             /* str   x9, [x19, #0x50] */
+        0xb9005a6au,                                             /* str   w10, [x19, #0x58] */
+        0xb9406109u,                                             /* ldr   w9, [x8, #96]: fovy (rad) */
+        0xb9007669u,                                             /* str   w9, [x19, #0x74] */
+        0xaa1303e0u,                                             /* .done: mov x0, x19 */
+        edition_branch(stub + 28 * 4, 0xdb7508u) | 0x80000000u,  /* bl    main+0xdb7508 */
+        edition_branch(stub + 29 * 4, 0xdb5778u),                /* b     main+0xdb5778 */
+    };
+    const EditionWord words[] = {
+        {0xdb5770, 0xaa0003f3u /* mov x19, x0 */, 0xaa0003f3u},
+        {BW2_BENCH_CAM_SITE, 0x94000765u /* bl main+0xdb7508 */, edition_branch(BW2_BENCH_CAM_SITE, stub)},
+        {0xdb578c, 0xaa1303e0u /* mov x0, x19 */, 0xaa1303e0u},
+        {0xdb579c, 0x17ffffdbu /* b main+0xdb5708 */, 0x17ffffdbu},
+    };
+    edition_check(m, words, BW2_COUNT(words), EDITION_NAME ": benchmark camera code differs from verified 1.9.0");
+    if (stub + sizeof code > page - BW2_PICKED_TAIL || page + BW2_BENCH_CAM_DATA + 112 > m->size)
+        runtime_fail(EDITION_NAME ": benchmark camera layout");
+    for (unsigned i = 0; i < 112; i++)
+        if (m->base[page + BW2_BENCH_CAM_DATA + i]) runtime_fail(EDITION_NAME ": benchmark camera data page slot in use");
+    edition_place(m, stub, code, sizeof code, EDITION_NAME ": benchmark camera veneer space in use");
+    memset(m->base + page + BW2_BENCH_CAM_DATA, 0, 112);
+    edition_write(m, words, BW2_COUNT(words));
+    runtime_bench_cam = m->base + page + BW2_BENCH_CAM_DATA;
+    fprintf(stderr, "[totk] " EDITION_NAME " benchmark camera: look-at and FOV override at main+%#x, stub +%#llx\n",
+            BW2_BENCH_CAM_SITE, (unsigned long long)stub);
+}
+
 /* Pre-rendered movies (the memories, the intro; 30 WebM files in Movie/, all 1920x1080 at 30.000 fps): as in 1.9.0
    (game_patches_botw.c:2585), the movie player advances one movie frame per game frame, and MoviePlayer::start
    (main+0x12a6dc0) sets ksys::VFR's fixed interval to 2 (30 fps = 60/2, main+0x12a6fd4 -> bl main+0x13cc858) and
@@ -700,6 +781,7 @@ int runtime_game_fps_limit(void) {
 }
 
 static void bw2_patches(Module *m) {
+    runtime_survey_init(m);
     const uint64_t page = (m->file_size + 0x3fff) & ~0x3fffULL;
     if (page + 0x4000 != m->size) runtime_fail(EDITION_NAME ": data page layout");
     if (BW2_MOVIE_WORD + 8 <= m->size) atomic_store_explicit(&g_bw2_main, m->base, memory_order_release);
@@ -712,6 +794,7 @@ static void bw2_patches(Module *m) {
     bw2_patch_pouch(m, page, block + BW2_POUCH);
     bw2_patch_fov(m, page, block + BW2_FOV);
     bw2_patch_mouse_camera(m, page, block + BW2_MOUSE);
+    bw2_patch_bench_cam(m, page, block);
     patch_picked(m);
     if (bw2_off("TOTK_REALTIME")) {   /* the others read the page the step fills */
         fprintf(stderr, "[totk] " EDITION_NAME " frame step as shipped (TOTK_REALTIME=0): one fixed step per frame\n");
