@@ -280,7 +280,7 @@ void *front_metal_layer(void){return (__bridge void *)metalLayer;}
 static _Atomic uint32_t windowDisplay;
 static _Atomic int windowDisplayHz;
 int front_display_hz(void){return atomic_load(&windowDisplayHz);}
-#ifdef GAME_BOTW2
+#if defined(GAME_BOTW2) || defined(GAME_TOTK2)
 static _Atomic int windowDisplayHolds80;   /* the window's display (ProMotion) can show a picture for 12.5 ms: 40+40 evenly (nvn_mtl.m mtl_link_hz) */
 int front_display_holds_80(void){return atomic_load(&windowDisplayHolds80);}
 static _Atomic int windowDisplayVariable;   /* the window's display can vary its refresh: ProMotion, or Adaptive-Sync on another one */
@@ -295,7 +295,7 @@ static void note_window_screen(void){
  NSScreen *scr=window.screen;
  NSNumber *n=scr.deviceDescription[@"NSScreenNumber"];uint32_t d=n?n.unsignedIntValue:CGMainDisplayID();
  CGDisplayModeRef m=CGDisplayCopyDisplayMode(d);int hz=m?(int)(CGDisplayModeGetRefreshRate(m)+0.5):0;if(m)CGDisplayModeRelease(m);
-#ifdef GAME_BOTW2
+#if defined(GAME_BOTW2) || defined(GAME_TOTK2)
  atomic_store(&windowDisplayHolds80,screen_holds_80(scr));
  atomic_store(&windowDisplayVariable,scr&&scr.maximumRefreshInterval>scr.minimumRefreshInterval+1e-5);
 #endif

@@ -28,24 +28,27 @@ class PresentRepeat(unittest.TestCase):
         again = again[:again.index('\n}\n')]
         self.assertEqual(again.count('return;'), 2, 'a repeat is left out only when it does not fit or cannot be drawn, never to catch up')
         self.assertIn('!(i == g_pring_last && present_repeat_on())', mtl, 'the picture shown again is never written meanwhile')
-        self.assertIn('#if defined(GAME_OOT) || (defined(GAME_BOTW2) && !TARGET_OS_IPHONE)\nenum { PRESENT_REPEAT_DEFAULT = 1 };\n#else\nenum { PRESENT_REPEAT_DEFAULT = 0 };\n#endif', mtl)
+        self.assertIn('#if defined(GAME_OOT) || ((defined(GAME_BOTW2) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE)\nenum { PRESENT_REPEAT_DEFAULT = 1 };\n#else\nenum { PRESENT_REPEAT_DEFAULT = 0 };\n#endif', mtl)
         fe = TOTK_FRONTEND.read_text()
-        self.assertIn('#ifdef GAME_BOTW2\nstatic _Atomic int windowDisplayHolds80;', fe)
+        self.assertIn('#if defined(GAME_BOTW2) || defined(GAME_TOTK2)\nstatic _Atomic int windowDisplayHolds80;', fe)
         self.assertIn('int front_display_variable(void){return atomic_load(&windowDisplayVariable);}', fe)
 
     @unittest.skipUnless(shutil.which('xcrun'), 'needs the Xcode command line tools')
     def test_present_repeat_default_per_game(self):
-        """PRESENT_REPEAT_DEFAULT is 1 for GAME_OOT and GAME_BOTW2 on macOS, 0 for iOS, GAME_TOTK2, GAME_BOTW190, and Switch 1 totk."""
+        """PRESENT_REPEAT_DEFAULT is 1 for GAME_OOT, GAME_BOTW2, and GAME_TOTK2 on macOS; 0 for iOS and Switch 1 Zelda builds."""
         mtl = (NVN / 'nvn_mtl.m').read_text()
-        start = mtl.index('#if defined(GAME_OOT) || (defined(GAME_BOTW2) && !TARGET_OS_IPHONE)\nenum { PRESENT_REPEAT_DEFAULT = 1 };')
+        start = mtl.index('#if defined(GAME_OOT) || ((defined(GAME_BOTW2) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE)\nenum { PRESENT_REPEAT_DEFAULT = 1 };')
         snippet = mtl[start:mtl.index('#endif', start) + len('#endif')]
         src = (f'#include <stdio.h>\n#ifdef TEST_IOS\n#undef TARGET_OS_IPHONE\n#define TARGET_OS_IPHONE 1\n#elif !defined(TARGET_OS_IPHONE)\n#define TARGET_OS_IPHONE 0\n#endif\n'
                f'{snippet}\nint main(void) {{ printf("%d\\n", PRESENT_REPEAT_DEFAULT); return 0; }}\n')
         for name, flags, expected in (('botw2_mac', ['-DGAME_BOTW2=1', '-DGAME_NS2=1'], '1'),
                                       ('botw2_ios', ['-DGAME_BOTW2=1', '-DGAME_NS2=1', '-DTEST_IOS=1'], '0'),
+                                      ('totk2_mac', ['-DGAME_TOTK2=1', '-DGAME_NS2=1'], '1'),
+                                      ('totk2_ios', ['-DGAME_TOTK2=1', '-DGAME_NS2=1', '-DTEST_IOS=1'], '0'),
                                       ('oot', ['-DGAME_OOT=1'], '1'),
                                       ('botw190', ['-DGAME_BOTW=1', '-DGAME_BOTW190=1'], '0'),
-                                      ('totk2', ['-DGAME_TOTK2=1', '-DGAME_NS2=1'], '0'),
+                                      ('botw_ns1', ['-DGAME_BOTW=1'], '0'),
+                                      ('totk143', ['-DTOTK_GAME_V143=1'], '0'),
                                       ('totk_ns1', [], '0')):
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 cfile, exe = Path(tmp) / 'check.c', Path(tmp) / 'check'
