@@ -24554,7 +24554,7 @@ int mtl_display_hz(void) {
    display that can hold a picture for 12.5 ms (nvn_pair_link_hz). */
 int mtl_link_hz(void) {
     int hz = mtl_display_hz();
-#if TARGET_OS_OSX && (defined(GAME_OOT) || defined(GAME_BOTW2))
+#if TARGET_OS_OSX && (defined(GAME_OOT) || defined(GAME_BOTW2) || defined(GAME_TOTK2))
     return nvn_pair_link_hz(hz, mfx_enabled() == MFX_40 ? 40 : 0, front_display_holds_80());
 #else
     return hz;
@@ -25112,7 +25112,7 @@ static id<MTLTexture> g_pring[PRING_N]; static uint64_t g_pring_tk[PRING_N]; sta
 static int g_pring_pic[PRING_N];   // the slot is the present's crop alone (nvn_present_ring_region.h): written while the slot is being filled, read by the present of its ticket
 static __thread int t_pn_ring = -1;   // the slot present_now shows instead of the game's image (set by its callers)
 static uint64_t g_pring_n, g_pring_full;
-/* TOTK_PRESENT_REPEAT (Ocarina of Time: on; =0 / flag present_repeat 0 off): at 60 a second on a display that can vary its
+/* TOTK_PRESENT_REPEAT (Ocarina of Time, Breath of the Wild NS2, and Tears of the Kingdom NS2 on macOS: on; =0 / flag present_repeat 0 off): at 60 a second on a display that can vary its
    refresh (ProMotion, Adaptive-Sync; nvn_present_repeat.h), a refresh
    with no new picture shows the last one again, so macOS gets a picture at every refresh, as with 60+60. Given one at every
    second refresh it shows them for 12.5 and 20.8 ms in turn, for tens of seconds at a time (2026-12-27). Each picture then
@@ -25121,7 +25121,7 @@ static int g_pring_last = -1, g_repeat_run; static uint64_t g_pring_last_tk, g_r
 #define REPEAT_MAX_S 0.05   // in a row; a game that stopped presenting is left alone
 static nvn_give_back g_give_back; static uint64_t g_give_back_n;   // g_pq_mu
 __attribute__((weak)) int front_display_variable(void) { return 0; }   // runtime/frontend.m: the window's display can vary its refresh
-#if defined(GAME_OOT) || (defined(GAME_BOTW2) && !TARGET_OS_IPHONE)
+#if defined(GAME_OOT) || ((defined(GAME_BOTW2) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE)
 enum { PRESENT_REPEAT_DEFAULT = 1 };
 #else
 enum { PRESENT_REPEAT_DEFAULT = 0 };

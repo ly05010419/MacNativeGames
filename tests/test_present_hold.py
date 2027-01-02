@@ -89,27 +89,30 @@ class HoldWiring(unittest.TestCase):
         self.assertIn('if (link_paced) { if (mtl_link_wait_tick(', acquire, 'the same condition paces the frame')
         self.assertIn('atomic_load(&g_link_paced_ticks)}', function_body(self.mtl, 'uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {'))
 
-    def test_own_clock_at_60_is_oot_and_botw2_macos_on_promotion_only(self):
+    def test_own_clock_at_60_is_oot_and_ns2_zelda_macos_on_promotion_only(self):
         """30 a second stays on the refreshes (measured worse by our clock), as do other games, iOS, and fixed displays."""
         self.assertIn('(r == 60 && g_paced_hz == 120 && own_clock_on() && mtl_display_holds_any())', function_body(self.hle, 'static int mfx_own_clock(void) {'))
-        self.assertIn('#if defined(GAME_OOT) || (defined(GAME_BOTW2) && !TARGET_OS_IPHONE)\nenum { OWN_CLOCK_DEFAULT = 1 };\n#else\nenum { OWN_CLOCK_DEFAULT = 0 };\n#endif', self.hle)
+        self.assertIn('#if defined(GAME_OOT) || ((defined(GAME_BOTW2) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE)\nenum { OWN_CLOCK_DEFAULT = 1 };\n#else\nenum { OWN_CLOCK_DEFAULT = 0 };\n#endif', self.hle)
         self.assertIn('front_display_holds_80() && mtl_display_hz() == 120', function_body(self.mtl, 'int mtl_display_holds_any(void) {'))
         link_hz = function_body(self.mtl, 'int mtl_link_hz(void) {')
-        self.assertIn('#if TARGET_OS_OSX && (defined(GAME_OOT) || defined(GAME_BOTW2))', link_hz)
+        self.assertIn('#if TARGET_OS_OSX && (defined(GAME_OOT) || defined(GAME_BOTW2) || defined(GAME_TOTK2))', link_hz)
         self.assertIn('nvn_pair_link_hz(hz, mfx_enabled() == MFX_40 ? 40 : 0, front_display_holds_80())', link_hz)
 
     @unittest.skipUnless(shutil.which('xcrun'), 'needs the Xcode command line tools')
     def test_own_clock_default_per_game(self):
-        """OWN_CLOCK_DEFAULT is 1 for GAME_OOT and GAME_BOTW2 on macOS, 0 for iOS, GAME_TOTK2, GAME_BOTW190, and Switch 1 totk."""
-        start = self.hle.index('#if defined(GAME_OOT) || (defined(GAME_BOTW2) && !TARGET_OS_IPHONE)\nenum { OWN_CLOCK_DEFAULT = 1 };')
+        """OWN_CLOCK_DEFAULT is 1 for GAME_OOT, GAME_BOTW2, and GAME_TOTK2 on macOS; 0 for iOS and Switch 1 Zelda builds."""
+        start = self.hle.index('#if defined(GAME_OOT) || ((defined(GAME_BOTW2) || defined(GAME_TOTK2)) && !TARGET_OS_IPHONE)\nenum { OWN_CLOCK_DEFAULT = 1 };')
         snippet = self.hle[start:self.hle.index('#endif', start) + len('#endif')]
         src = (f'#include <stdio.h>\n#ifdef TEST_IOS\n#undef TARGET_OS_IPHONE\n#define TARGET_OS_IPHONE 1\n#elif !defined(TARGET_OS_IPHONE)\n#define TARGET_OS_IPHONE 0\n#endif\n'
                f'{snippet}\nint main(void) {{ printf("%d\\n", OWN_CLOCK_DEFAULT); return 0; }}\n')
         for name, flags, expected in (('botw2_mac', ['-DGAME_BOTW2=1', '-DGAME_NS2=1'], '1'),
                                       ('botw2_ios', ['-DGAME_BOTW2=1', '-DGAME_NS2=1', '-DTEST_IOS=1'], '0'),
+                                      ('totk2_mac', ['-DGAME_TOTK2=1', '-DGAME_NS2=1'], '1'),
+                                      ('totk2_ios', ['-DGAME_TOTK2=1', '-DGAME_NS2=1', '-DTEST_IOS=1'], '0'),
                                       ('oot', ['-DGAME_OOT=1'], '1'),
                                       ('botw190', ['-DGAME_BOTW=1', '-DGAME_BOTW190=1'], '0'),
-                                      ('totk2', ['-DGAME_TOTK2=1', '-DGAME_NS2=1'], '0'),
+                                      ('botw_ns1', ['-DGAME_BOTW=1'], '0'),
+                                      ('totk143', ['-DTOTK_GAME_V143=1'], '0'),
                                       ('totk_ns1', [], '0')):
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 cfile, exe = Path(tmp) / 'check.c', Path(tmp) / 'check'
@@ -119,13 +122,13 @@ class HoldWiring(unittest.TestCase):
                 self.assertEqual(out, expected)
 
     def test_totk_frontend_exports_display_capabilities(self):
-        """games/totk/runtime/frontend.m scopes front_display_holds_80 and front_display_variable to GAME_BOTW2."""
+        """games/totk/runtime/frontend.m scopes front_display_holds_80 and front_display_variable to GAME_BOTW2 and GAME_TOTK2."""
         fe = TOTK_FRONTEND.read_text()
-        self.assertIn('#ifdef GAME_BOTW2\nstatic _Atomic int windowDisplayHolds80;', fe)
+        self.assertIn('#if defined(GAME_BOTW2) || defined(GAME_TOTK2)\nstatic _Atomic int windowDisplayHolds80;', fe)
         self.assertIn('int front_display_holds_80(void){return atomic_load(&windowDisplayHolds80);}', fe)
         self.assertIn('int front_display_variable(void){return atomic_load(&windowDisplayVariable);}', fe)
         note = function_body(fe, 'static void note_window_screen(void){')
-        self.assertIn('#ifdef GAME_BOTW2\n atomic_store(&windowDisplayHolds80,screen_holds_80(scr));\n atomic_store(&windowDisplayVariable,scr&&scr.maximumRefreshInterval>scr.minimumRefreshInterval+1e-5);\n#endif', note)
+        self.assertIn('#if defined(GAME_BOTW2) || defined(GAME_TOTK2)\n atomic_store(&windowDisplayHolds80,screen_holds_80(scr));\n atomic_store(&windowDisplayVariable,scr&&scr.maximumRefreshInterval>scr.minimumRefreshInterval+1e-5);\n#endif', note)
         self.assertIn('-(void)windowDidChangeScreen:(NSNotification *)n{(void)n;note_window_screen();', fe)
         self.assertIn('NSApplicationDidChangeScreenParametersNotification', fe)
         self.assertGreaterEqual(fe.count('note_window_screen();'), 3, 'updated on startup, screen change, and display reconfiguration')
