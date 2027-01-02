@@ -188,9 +188,22 @@ int main(void) {
     check(survey_enabled == 1, "survey enabled after verified init");
     survey_force = mock_force;
 
-    /* survey clockfind resolves TimeMgr immediately */
+    /* survey clockfind resolves TimeMgr immediately; clockscan disabled; clockset deferred to frame-end tick */
     check(runtime_survey_command("survey clockfind\n") == 1 && clock_state == 3 && clock_n == 1 &&
           clock_at[0] == (uintptr_t)(time_mgr + BOTW2_TIME_MGR_NEXT_TIME_OFF), "clockfind binds TimeMgr::mNextTime");
+    check(runtime_survey_command("survey clockscan 0 86400\n") == 1 && !runtime_survey_pending, "clockscan disabled on BW2");
+    check(runtime_survey_command("survey clockscan2 1 2\n") == 1 && !runtime_survey_pending, "clockscan2 disabled on BW2");
+    check(runtime_survey_command("survey clocks\n") == 1 && !runtime_survey_pending, "clocks diagnostic disabled on BW2");
+    check(runtime_survey_command("survey clockset -1\n") == 1 && !runtime_survey_pending, "negative clockset rejected");
+    check(runtime_survey_command("survey clockset 25\n") == 1 && !runtime_survey_pending, "out-of-range clockset rejected");
+    float before_deg = -1.0f; memcpy(&before_deg, time_mgr + BOTW2_TIME_MGR_NEXT_TIME_OFF, 4);
+    check(runtime_survey_command("survey clockset 6\n") == 1 && runtime_survey_pending, "clockset queued for frame-end");
+    float mid_deg = -1.0f; memcpy(&mid_deg, time_mgr + BOTW2_TIME_MGR_NEXT_TIME_OFF, 4);
+    check(mid_deg == before_deg, "clockset does NOT write TimeMgr from command thread");
+    runtime_survey_tick(1);
+    float after_deg = -1.0f; memcpy(&after_deg, time_mgr + BOTW2_TIME_MGR_NEXT_TIME_OFF, 4);
+    check(!runtime_survey_pending && fabsf(after_deg - 90.0f) < 1e-4f, "clockset applied 90.0 deg at frame-end");
+    memcpy(time_mgr + BOTW2_TIME_MGR_NEXT_TIME_OFF, &neg1, 4);
 
     /* survey pos */
     check(runtime_survey_command("survey pos check1\n") == 1 && runtime_survey_pending, "survey pos queued");
@@ -268,6 +281,43 @@ int main(void) {
     runtime_survey_cancel_user();
     memcpy(&cam_active, bench_cam, 4);
     check(!runtime_survey_pending && route_on == 0 && cam_active == 0, "user input cancels route and turns bench cam off");
+
+    /* Regression: 2-keyframe route (0, 2 -> route_length() == 3.0) with freeze at T == route_length() (3.0)
+       must hold the freeze through route_frozen and holdfor before terminating with route_done. */
+    rf = fopen(rpath, "w");
+    check(rf != NULL, "rewrite route file for end-freeze regression");
+    fprintf(rf, "start 50 60 70\n");
+    fprintf(rf, "holdfor 4\n");
+    fprintf(rf, "freeze 3\n");
+    fprintf(rf, "k 0 50 65 70 0 0 1 0 1 0 0.8\n");
+    fprintf(rf, "k 2 70 65 90 0 0 1 0 1 0 1.0\n");
+    fclose(rf);
+    check(runtime_survey_command(cmd) == 1 && runtime_survey_pending, "end-freeze route accepted");
+    runtime_survey_tick(13);
+    memcpy(player + BOTW2_PLAYER_POS, landed, sizeof landed);
+    route_wait = 0.0f;
+    runtime_survey_tick(14);
+    check(route_on == 2 && fabsf(route_length() - 3.0f) < 1e-4f, "end-freeze route length is 3.0");
+    route_last -= 2.5;
+    runtime_survey_tick(15);
+    route_last -= 0.6;
+    runtime_survey_tick(16);
+    memcpy(&cam_active, bench_cam, 4);
+    check(route_on == 2 && cam_active == 1 && fabsf(route_t - 3.0f) < 1e-4f && route_frozen == 0,
+          "freeze at route_length() holds route active instead of terminating early");
+    float end_eye[3]; memcpy(end_eye, bench_cam + 72, sizeof end_eye);
+    check(isfinite(end_eye[0]) && fabsf(end_eye[0] - 70.0f) < 1e-3f && fabsf(end_eye[2] - 90.0f) < 1e-3f,
+          "freeze at route_length() samples final keyframe cleanly without NaN");
+    float past_end = ease_last(nextafterf(1.5f, 2.0f));
+    check(isfinite(past_end) && past_end == 1.0f, "ease_last clamps just past 1.5 without NaN");
+    route_last -= 2.6;
+    runtime_survey_tick(17);
+    check(route_on == 2 && route_frozen == 1 && route_pose == 0, "end-freeze emits route_frozen after 3 s");
+    route_last -= 1.0;
+    runtime_survey_tick(18);
+    memcpy(&cam_active, bench_cam, 4);
+    check(route_on == 0 && !runtime_survey_pending && cam_active == 0 && route_pose == 1,
+          "end-freeze finishes with route_done after holdfor completes");
 
     unlink(rpath);
     rmdir(tmp);

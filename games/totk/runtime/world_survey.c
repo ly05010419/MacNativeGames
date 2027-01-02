@@ -302,7 +302,7 @@ static CamFrame cam_blend(float x, const CamFrame *a, const CamFrame *b) {
     o.fov = deg > 160 ? 2.7925f : fmaxf(deg, 5) * 0.0174533f;
     return o;
 }
-static float ease_last(float x) { return 1.0f - (float)pow(1.0 - x / 1.5, 1.55); }
+static float ease_last(float x) { double r = 1.0 - (double)x / 1.5; return r <= 0.0 ? 1.0f : 1.0f - (float)pow(r, 1.55); }
 static float route_length(void) { return route[route_n - 2].t + 1.5f * (route[route_n - 1].t - route[route_n - 2].t); }
 /* UltraCam's benchmark tick (9a250): the frame at t seconds into the flight. */
 static CamFrame route_sample(float t) {
@@ -494,6 +494,8 @@ static int bw2_clock_write_deg(float deg) {
     *(volatile float *)(tm + BOTW2_TIME_MGR_NEXT_TIME_OFF) = deg;
     return 1;
 }
+static int bw2_clock_req_pending;
+static float bw2_clock_req_deg;
 #else
 #error "world_survey.c: unexpected survey target"
 #endif
@@ -560,6 +562,7 @@ static void report(const char *tag, const char *status, uint64_t frame, uintptr_
                 tag, status, (unsigned long long)frame, (unsigned long long)actor, xyz[0], xyz[1], xyz[2]);
     else fprintf(stderr, "[survey] tag=%s status=%s frame=%llu actor=0\n", tag, status, (unsigned long long)frame);
 }
+#ifndef GAME_BOTW2
 /* survey clockscan <lo> <hi> / survey clockscan2 <dmin> <dmax> (diagnostic): floats in the guest's writable memory
    between lo and hi, then those of them that changed by dmin..dmax since; finds the time of day by its rate. */
 static struct { uintptr_t at; float v; } *scan_hits;
@@ -602,6 +605,7 @@ static void clock_scan(float lo, float hi, int second, float dmin, float dmax) {
     }
     fprintf(stderr, "[survey] clockscan: %zu floats in %.4f..%.4f over %zu regions, %zu MB (%zu dense regions left out)\n", scan_n, lo, hi, regions, bytes >> 20, dense);
 }
+#endif
 /* The time of day (seconds, a float the game advances by 60 a second) has no fixed address: the first route with an
    "hour" needs it found first, while the player stands in the world (survey clockfind; the clock stops while an area
    loads, as after a teleport): any float in 1..24 h in the guest's memory, then twice more, 2 s apart, only those. The clock is the largest group of values that advanced by 40..130 a second and agree
@@ -678,8 +682,31 @@ int runtime_survey_command(const char *line) {
     if (strncmp(line, "survey ", 7)) return 0;
     if (!atomic_load(&survey_enabled)) { fprintf(stderr, "[survey] status=disabled\n"); return 1; }
     { float x, y;
+#ifdef GAME_BOTW2
+      if (sscanf(line, "survey clockscan2 %f %f", &x, &y) == 2 || sscanf(line, "survey clockscan %f %f", &x, &y) == 2) {
+          fprintf(stderr, "[survey] clockscan disabled on BotW NS2: TimeMgr is resolved directly\n");
+          return 1;
+      }
+      if (!strncmp(line, "survey clockfind", 16)) { clock_find(); return 1; }
+      if (sscanf(line, "survey clockset %f", &x) == 1) {
+          if (!isfinite(x) || x < 0.0f || x > 24.0f) {
+              fprintf(stderr, "[survey] rejected: clockset expects 0..24 hours\n");
+              return 1;
+          }
+          float deg = fmodf(x * 15.0f, 360.0f);
+          if (deg < 0.0f) deg += 360.0f;
+          pthread_mutex_lock(&survey_lock);
+          bw2_clock_req_deg = deg;
+          bw2_clock_req_pending = 1;
+          atomic_store_explicit(&runtime_survey_pending, 1, memory_order_release);
+          pthread_mutex_unlock(&survey_lock);
+          fprintf(stderr, "[survey] clockset %.2f h queued for frame-end TimeMgr update (%.1f deg)\n", x, deg);
+          return 1;
+      }
+#else
       if (sscanf(line, "survey clockscan2 %f %f", &x, &y) == 2) { clock_scan(0, 0, 1, x, y); return 1; }
       if (!strncmp(line, "survey clockfind", 16)) { clock_find(); return 1; }   // the clock for route hours (about 6 s)
+#endif
       { unsigned long long pa; unsigned pn;   // diagnostic: survey peek <hex address> <bytes>, words and module offsets
         if (sscanf(line, "survey peek %llx %u", &pa, &pn) == 2 && pn <= 4096) {
             for (unsigned o = 0; o < pn; o += 8) { uint64_t w = 0; if (!read_mem((uintptr_t)pa + o, &w, 8)) break;
@@ -693,11 +720,18 @@ int runtime_survey_command(const char *line) {
           for (unsigned i = 0; i < clock_n; i++) if ((clock_at[i] & 0xffffff) == 0xc0f7b0) { runtime_watch_set(clock_at[i], 4); return 1; }
           if (clock_n) runtime_watch_set(clock_at[0], 4);
           return 1; }
+#ifndef GAME_BOTW2
       if (sscanf(line, "survey clockset %f", &x) == 1) {   // the hits of the last clockscan2 set to x hours (seconds of the day)
           for (size_t i = 0; i < scan_n; i++) *(volatile float *)scan_hits[i].at = x * 3600;
           fprintf(stderr, "[survey] clockset %.2f h: %zu values\n", x, scan_n); return 1; }
-      if (sscanf(line, "survey clockscan %f %f", &x, &y) == 2) { clock_scan(x, y, 0, 0, 0); return 1; } }
+      if (sscanf(line, "survey clockscan %f %f", &x, &y) == 2) { clock_scan(x, y, 0, 0, 0); return 1; }
+#endif
+    }
     if (!strncmp(line, "survey clocks", 13)) {   // diagnostic: the objects main+0xab92cc was last called with, and their +0x20..+0x3c
+#ifdef GAME_BOTW2
+        fprintf(stderr, "[survey] clocks diagnostic not used on BotW NS2\n");
+        return 1;
+#else
         if (!runtime_bench_cam) return 1;
         uintptr_t seen[16]; unsigned n = 0, calls = 0;
         read_mem((uintptr_t)runtime_bench_cam + 108, &calls, 4);
@@ -710,6 +744,7 @@ int runtime_survey_command(const char *line) {
                     (unsigned long long)p, calls, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]);
         }
         return 1;
+#endif
     }
     char op[16], tag[64]; float xyz[3] = {0}; unsigned hold = 0; int used = 0, kind = 0;
     if (sscanf(line, "survey %15s %63s %n", op, tag, &used) == 2 && used && !line[used] && !strcmp(op, "pos")) kind = 1;
@@ -741,6 +776,9 @@ int runtime_survey_command(const char *line) {
 void runtime_survey_cancel_user(void) {
     if (!atomic_load_explicit(&runtime_survey_pending, memory_order_relaxed)) return;
     pthread_mutex_lock(&survey_lock);
+#ifdef GAME_BOTW2
+    bw2_clock_req_pending = 0;
+#endif
     request.kind = 0; hold_left = 0; route_on = 0; cam_off(); atomic_store(&runtime_survey_pending, 0);
     fprintf(stderr, "[survey] cancelled: user input\n");
     pthread_mutex_unlock(&survey_lock);
@@ -775,6 +813,21 @@ void runtime_survey_tick(uint64_t frame) {
     if (in_tick || !atomic_load_explicit(&runtime_survey_pending, memory_order_acquire)) return;
     in_tick = 1;
     pthread_mutex_lock(&survey_lock);
+#ifdef GAME_BOTW2
+    if (bw2_clock_req_pending) {
+        bw2_clock_req_pending = 0;
+        if (bw2_clock_write_deg(bw2_clock_req_deg))
+            fprintf(stderr, "[survey] time of day applied at frame-end (TimeMgr %.1f deg)\n", bw2_clock_req_deg);
+        else
+            fprintf(stderr, "[survey] time of day not applied (TimeMgr unavailable)\n");
+    }
+    if (!request.kind && !hold_left && !route_on) {
+        atomic_store_explicit(&runtime_survey_pending, bw2_clock_req_pending, memory_order_release);
+        pthread_mutex_unlock(&survey_lock);
+        in_tick = 0;
+        return;
+    }
+#endif
     uintptr_t actor = player_actor();
     if (!actor) {
         report(request.kind ? request.tag : hold_tag, "no_player", frame, 0);
@@ -826,6 +879,7 @@ void runtime_survey_tick(uint64_t frame) {
                 }
             } else {
                 route_t += dt;
+                int holding_freeze = 0;
                 if (route_pose < route_freezes && route_t >= route_freeze[route_pose]) {
                     route_t = route_freeze[route_pose]; route_held += dt;
                     if (route_held >= 3 && !route_frozen) {
@@ -833,6 +887,7 @@ void runtime_survey_tick(uint64_t frame) {
                         fprintf(stderr, "[survey] tag=%s status=route_frozen pose=%u frame=%llu\n", hold_tag, route_pose, (unsigned long long)frame);
                     }
                     if (route_held >= route_holdfor) { route_pose++; route_held = 0; route_frozen = 0; }
+                    else holding_freeze = 1;
                 }
                 /* The time of day follows the flight's own clock (a game minute per second, as an uninterrupted flight
                    has it), so a pose held for its screenshots shows the light of that moment of the flight. */
@@ -843,7 +898,7 @@ void runtime_survey_tick(uint64_t frame) {
                     for (unsigned i = 0; i < clock_n; i++) *(volatile float *)clock_at[i] = route_clock0 + 60 * route_t;
 #endif
                 }
-                if (route_t >= route_length()) { route_on = 0; cam_off(); report(hold_tag, "route_done", frame, actor); }
+                if (!holding_freeze && route_t >= route_length()) { route_on = 0; cam_off(); report(hold_tag, "route_done", frame, actor); }
                 else { CamFrame c = route_sample(route_t); cam_set(&c); }
             }
         }
