@@ -34,6 +34,20 @@
 #define GAME_ADDR_0xe995c4 0xc617e8   /* return address of nnMain's only call to nn::oe::SetFocusHandlingMode */
 #define GAME_ADDR_0x2aa4fa0 0x15a01a0 /* nn::swkbd::ShowKeyboard: main's PLT stub */
 #define GAME_ADDR_0x453f648 0x1d78198 /* nn::swkbd::ShowKeyboard: main's GOT slot */
+/* Survey (world_survey.c): PlayerMgr singleton main+0x1e13ed0 (+0x60 = Player actor, +0x88 = contiguous pos[3];
+   verified at main+0xbd4d40 / 0xc61088 / 0xcc7014 / 0xcc7598), Actor::mName +0x10 ("GameROMPlayer", verified at
+   main+0x152c2b0), Actor::mMtx 3x4 row-major +0x398 (translation at +0x3a4 / +0x3b4 / +0x3c4, verified at
+   main+0x5756ac / 0xc610b8 / 0x15337d0), Actor::setMtx main+0x15337ac (Player vtable+0x2a8, called with (actor,
+   mtx34, 1, 1) at main+0xc610d0 / 0x1544734 to update matrix, model and Havok body), GraphicsNvn singleton
+   main+0x1e34748 -> DisplayBufferNvn at +0x50 (set at main+0xe93e3c -> 0xe9bb1c) -> frame-end NVNsync* at +0x70
+   (waited once per frame at main+0xe94a7c -> 0xe9af08 inside GameFrameworkNvn::waitForGpu). */
+#define BOTW190_PLAYER_ROOT       0x1e13ed0u
+#define BOTW190_PLAYER_STEP       0x60u
+#define BOTW190_PLAYER_POS        0x88u
+#define BOTW190_ACTOR_NAME        0x10u
+#define BOTW190_ACTOR_MTX         0x398u
+#define BOTW190_SET_MTX           0x15337acu
+#define BOTW190_GRAPHICS_NVN_SLOT 0x1e34748u
 #elif defined(GAME_DKB)
 /* Donkey Kong Bananza (040074A01BF12000), update v458752 (SDK 20.5.19 for the Switch 2, NVN2), docs/ns2-port.md: a Switch 2
    game (GAME_NS2) on this host. runtime/game_patches_ns2.c replaces game_patches.c; TOTK's crash fixups and survey are

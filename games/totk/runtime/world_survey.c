@@ -14,10 +14,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <TargetConditionals.h>
 #include <time.h>
 #include <unistd.h>
 
-#if defined(GAME_BOTW) || (defined(GAME_NS2) && !defined(GAME_TOTK2))   /* no survey: TOTK's offsets */
+#if (defined(GAME_BOTW) && !defined(GAME_BOTW190)) || (defined(GAME_NS2) && !defined(GAME_TOTK2))   /* no survey: TOTK's offsets */
 /* Breath of the Wild 1.6.0: no frame-end hook (the survey sync object is never found, see runtime_survey_sync), so
    "survey pos" reads and "survey move" writes the player's position from the command thread. The pointer chains from
    main's data segment are the ones Bloom (Swiffy22) found for 1.6.0 (the botw-save-state tool uses them); the code is
@@ -202,16 +203,25 @@ uintptr_t runtime_player_pos_address(void) {
 }
 #endif
 #else
+#if defined(GAME_BOTW190)
+static uintptr_t survey_main;
+static void (*survey_force)(void *, const float *, uint32_t, uint32_t);
+#else
 enum { SCENE_SLOT = GAME_ADDR(0x4663f08), FORCE_MATRIX = GAME_ADDR(0x69a18c), ACTOR_POS = GAME_ACTOR_POS, ACTOR_ROT = GAME_ACTOR_ROT };
 static uintptr_t survey_main;
 static void (*survey_force)(void *, const float *, uint32_t);
+#endif
 static _Atomic int survey_enabled;
 _Atomic int runtime_survey_pending;
 /* The frame-end sync, read by hle_nvn.c (built once for all versions): *(sys+[0]), then +[1] through one more pointer if
    [1] >= 0. 1.4.3's frame controller (main+0x2db94c) waits on *(*(sys+0x150)+0x78), found with TOTK_SURVEY_DEBUG;
-   NS2 1.4.3's frame-end (main+0x6ae034 / 0x6ae208) waits on *(*(sys+0x168)+0x78). */
+   NS2 1.4.3's frame-end (main+0x6ae034 / 0x6ae208) waits on *(*(sys+0x168)+0x78);
+   BotW 1.9.0's GameFrameworkNvn::waitForGpu (main+0xe94a7c -> 0xe9af08) waits on *(*(sys+0x130)+0x70), also resolved
+   statically via GraphicsNvn::sInstance (main+0x1e34748 -> +0x50 -> +0x70). */
 #if defined(GAME_TOTK2)
 const int32_t runtime_survey_sync[2] = {0x168, 0x78};
+#elif defined(GAME_BOTW190)
+const int32_t runtime_survey_sync[2] = {0x130, 0x70};
 #elif defined(TOTK_GAME_V143)
 const int32_t runtime_survey_sync[2] = {0x150, 0x78};
 #else
@@ -354,6 +364,7 @@ static int route_load(const char *path) {
     }
     return 1;
 }
+#if !defined(GAME_BOTW190)
 static void survey_debug_layout(uintptr_t module, uintptr_t scene) {
     static unsigned reports;
     if (!getenv("TOTK_SURVEY_DEBUG") || reports++ >= 3) return;
@@ -375,6 +386,7 @@ static void survey_debug_layout(uintptr_t module, uintptr_t scene) {
         }
     }
 }
+#endif
 #if defined(GAME_TOTK)
 static uintptr_t player_actor(void) {
     uintptr_t module = read_ptr(survey_main + SCENE_SLOT);
@@ -422,9 +434,38 @@ uintptr_t runtime_survey_sync_address(void) {
     uintptr_t disp = gfx ? read_ptr(gfx + 0x80) : 0;
     return disp ? read_ptr(disp + 0x78) : 0;
 }
+#elif defined(GAME_BOTW190)
+/* Breath of the Wild 1.9.0: PlayerMgr singleton main+0x1e13ed0 -> +0x60 = Player actor ("GameROMPlayer" at +0x10,
+   3x4 world matrix at +0x398); frame-end NVNsync* via GraphicsNvn main+0x1e34748 -> +0x50 -> +0x70. */
+static uintptr_t player_actor(void) {
+    uintptr_t mgr = survey_main ? read_ptr(survey_main + BOTW190_PLAYER_ROOT) : 0;
+    uintptr_t actor = mgr ? read_ptr(mgr + BOTW190_PLAYER_STEP) : 0;
+    uintptr_t name = actor ? read_ptr(actor + BOTW190_ACTOR_NAME) : 0;
+    char text[14];
+    if (!name || !read_mem(name, text, sizeof text) || memcmp(text, "GameROMPlayer", 14)) return 0;
+    float m[12];
+    if (!read_mem(actor + BOTW190_ACTOR_MTX, m, sizeof m)) return 0;
+    float xyz[3] = {m[3], m[7], m[11]};
+    return valid_xyz(xyz) ? actor : 0;
+}
+uintptr_t runtime_survey_sync_address(void) {
+    uintptr_t gfx = survey_main ? read_ptr(survey_main + BOTW190_GRAPHICS_NVN_SLOT) : 0;
+    uintptr_t disp = gfx ? read_ptr(gfx + 0x50) : 0;
+    return disp ? read_ptr(disp + 0x70) : 0;
+}
 #else
 #error "world_survey.c: unexpected TOTK survey target"
 #endif
+static int read_actor_pos(uintptr_t actor, float xyz[3]) {
+#if defined(GAME_BOTW190)
+    float m[12];
+    if (!actor || !read_mem(actor + BOTW190_ACTOR_MTX, m, sizeof m)) return 0;
+    xyz[0] = m[3]; xyz[1] = m[7]; xyz[2] = m[11];
+    return valid_xyz(xyz);
+#else
+    return actor && read_mem(actor + ACTOR_POS, xyz, sizeof(float) * 3) && valid_xyz(xyz);
+#endif
+}
 /* The roots have fixed, normalized suffixes. Resolve the base first so the fallback is still an absolute,
    normalized path when a user profile has not been created yet; existing roots also resolve symlinks. */
 static int profile_within_user_root(const char *target, const char *base, const char *suffix) {
@@ -443,6 +484,10 @@ static int profile_within_user_root(const char *target, const char *base, const 
 void runtime_survey_init(Module *m) {
     const char *enabled = getenv("TOTK_SURVEY");
     if (!enabled || strcmp(enabled, "1")) return;
+#if defined(GAME_BOTW190) && TARGET_OS_IPHONE
+    (void)m;
+    runtime_fail("TOTK_SURVEY is not supported on iOS");
+#endif
     const char *owner = getenv("TOTK_SLOT_OWNER"), *profile = getenv("TOTK_PROFILE_DIR");
     char target[PATH_MAX];
     if (!owner || !owner[0] || !strcmp(owner, "user") || !profile || !realpath(profile, target))
@@ -450,6 +495,17 @@ void runtime_survey_init(Module *m) {
     if (profile_within_user_root(target, getenv("HOME"), "/Library/Application Support/MacNativeGames/" GAME_FOLDER "/profile") ||
         profile_within_user_root(target, ".", "/analysis/phase6-profile"))
         runtime_fail("TOTK_SURVEY requires an agent-owned session and a separate test profile");
+#if defined(GAME_BOTW190)
+    const uint32_t expected[] = {0xa9bd7bfd, 0xa90157f6, 0xa9024ff4, 0x910003fd, 0x2a0303f3};   // BotW 1.9.0 Actor::setMtx
+    if (strcmp(m->name, "main") || BOTW190_PLAYER_ROOT + 8u > m->size || BOTW190_GRAPHICS_NVN_SLOT + 8u > m->size ||
+        BOTW190_SET_MTX + sizeof expected > m->text_end ||
+        memcmp(m->base + BOTW190_SET_MTX, expected, sizeof expected))
+        runtime_fail("survey requires verified BotW 1.9.0 Actor::setMtx entry");
+    survey_main = (uintptr_t)m->base;
+    survey_force = (void (*)(void *, const float *, uint32_t, uint32_t))(m->base + BOTW190_SET_MTX);
+    atomic_store(&survey_enabled, 1);
+    fprintf(stderr, "[survey] enabled (Breath of the Wild 1.9.0): test profile, game frame-end commands, original Actor::setMtx\n");
+#else
 #if defined(GAME_TOTK2)
     const uint32_t expected[] = {0xd503237f, 0xa9bc7bfd, 0xa9015ff8, 0xa90257f6, 0xa9034ff4};   // NS2 1.4.3: pacibsp + 1.4.3 frame
 #elif defined(TOTK_GAME_V143)
@@ -464,10 +520,11 @@ void runtime_survey_init(Module *m) {
     survey_force = (void (*)(void *, const float *, uint32_t))(m->base + FORCE_MATRIX);
     survey_enabled = 1;
     fprintf(stderr, "[survey] enabled: test profile, game frame-end commands, original forceSetMatrix\n");
+#endif
 }
 static void report(const char *tag, const char *status, uint64_t frame, uintptr_t actor) {
     float xyz[3];
-    if (actor && read_mem(actor + ACTOR_POS, xyz, sizeof xyz) && valid_xyz(xyz))
+    if (read_actor_pos(actor, xyz))
         fprintf(stderr, "[survey] tag=%s status=%s frame=%llu actor=%#llx xyz=%.6f,%.6f,%.6f\n",
                 tag, status, (unsigned long long)frame, (unsigned long long)actor, xyz[0], xyz[1], xyz[2]);
     else fprintf(stderr, "[survey] tag=%s status=%s frame=%llu actor=0\n", tag, status, (unsigned long long)frame);
@@ -635,8 +692,21 @@ void runtime_survey_cancel_user(void) {
     fprintf(stderr, "[survey] cancelled: user input\n");
     pthread_mutex_unlock(&survey_lock);
 }
-/* Puts the player at xyz with his current rotation (forceSetMatrix); 0 when the rotation does not read back sane. */
+/* Puts the player at xyz with his current rotation (forceSetMatrix / Actor::setMtx); 0 when the rotation does not read back sane. */
 static int force_at(uintptr_t actor, const float xyz[3]) {
+#if defined(GAME_BOTW190)
+    float matrix[12];
+    if (!read_mem(actor + BOTW190_ACTOR_MTX, matrix, sizeof matrix)) return 0;
+    for (unsigned row = 0; row < 3; row++) {
+        for (unsigned col = 0; col < 3; col++) {
+            float v = matrix[row * 4 + col];
+            if (!isfinite(v) || fabsf(v) > 2) return 0;
+        }
+        matrix[row * 4 + 3] = xyz[row];
+    }
+    survey_force((void *)actor, matrix, 1, 1);
+    return 1;
+#else
     float rot[9] = {0}, matrix[12];
     if (!read_mem(actor + ACTOR_ROT, rot, sizeof rot)) return 0;
     for (unsigned i = 0; i < 9; i++) if (!isfinite(rot[i]) || fabsf(rot[i]) > 2) return 0;
@@ -646,6 +716,7 @@ static int force_at(uintptr_t actor, const float xyz[3]) {
     }
     survey_force((void *)actor, matrix, 0);
     return 1;
+#endif
 }
 void runtime_survey_tick(uint64_t frame) {
     if (in_tick || !atomic_load_explicit(&runtime_survey_pending, memory_order_acquire)) return;
@@ -672,7 +743,7 @@ void runtime_survey_tick(uint64_t frame) {
             double now = now_seconds(); float dt = (float)(now - route_last); route_last = now;
             if (route_on == 1) {   // wait 10 s at the first keyframe once Link has landed (UltraCam's bench+0xa4)
                 cam_set(&route[0].f);
-                if (read_mem(actor + ACTOR_POS, at, sizeof at) && valid_xyz(at)) {
+                if (read_actor_pos(actor, at)) {
                     float dx = at[0] - route_start[0], dy = at[1] - route_start[1], dz = at[2] - route_start[2];
                     if (dx * dx + dy * dy + dz * dz > 25 * 25) force_at(actor, drop);
                     if (at[1] > route_start[1] + 2) route_wait = 10;
@@ -705,7 +776,7 @@ void runtime_survey_tick(uint64_t frame) {
             hold_left = request.hold; request.kind = 0; fly_total = 0;
             report(hold_tag, "move_begin", frame, actor);
         } else if (request.kind == 3) {   // fly: start where the player is now
-            if (!read_mem(actor + ACTOR_POS, fly_from, sizeof fly_from) || !valid_xyz(fly_from)) memcpy(fly_from, request.xyz, sizeof fly_from);
+            if (!read_actor_pos(actor, fly_from)) memcpy(fly_from, request.xyz, sizeof fly_from);
             memcpy(fly_to, request.xyz, sizeof fly_to); strcpy(hold_tag, request.tag);
             hold_left = fly_total = request.hold; request.kind = 0;
             report(hold_tag, "fly_begin", frame, actor);
@@ -724,13 +795,24 @@ void runtime_survey_tick(uint64_t frame) {
     pthread_mutex_unlock(&survey_lock);
     in_tick = 0;
 }
-/* VR first person (zeldaVR): the address of the player's position (actor + ACTOR_POS), which the camera hook reads
-   each frame on the game's own thread (game_patches_v143.c). Read-only: no survey, no test profile needed. */
+/* VR first person (zeldaVR): the address of the player's position (actor + ACTOR_POS, or PlayerMgr + 0x88 on BotW 1.9.0),
+   which the camera hook reads each frame on the game's own thread. Read-only: no survey, no test profile needed. */
 void runtime_player_init(Module *m) {
+#if defined(GAME_BOTW190)
+    if (!strcmp(m->name, "main") && BOTW190_PLAYER_ROOT + 8u <= m->size && !survey_main) survey_main = (uintptr_t)m->base;
+#else
     if (!strcmp(m->name, "main") && SCENE_SLOT + 8u <= m->size && !survey_main) survey_main = (uintptr_t)m->base;
+#endif
 }
 uintptr_t runtime_player_pos_address(void) {
+#if defined(GAME_BOTW190)
+    uintptr_t mgr = survey_main ? read_ptr(survey_main + BOTW190_PLAYER_ROOT) : 0;
+    if (!mgr || !player_actor()) return 0;
+    float xyz[3];
+    return read_mem(mgr + BOTW190_PLAYER_POS, xyz, sizeof xyz) && valid_xyz(xyz) ? mgr + BOTW190_PLAYER_POS : 0;
+#else
     uintptr_t actor = survey_main ? player_actor() : 0;
     return actor ? actor + ACTOR_POS : 0;
+#endif
 }
 #endif   /* GAME_BOTW */

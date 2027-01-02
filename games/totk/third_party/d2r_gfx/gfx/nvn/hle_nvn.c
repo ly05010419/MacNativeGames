@@ -886,7 +886,7 @@ static void survey_wait_debug(const NVNsync *s) {
     }
     guest_chain("survey wait");
 }
-#ifdef GAME_TOTK2
+#if defined(GAME_TOTK2) || defined(GAME_BOTW190)
 extern uintptr_t runtime_survey_sync_address(void);
 #endif
 static void survey_after_wait(const NVNsync *s) {
@@ -894,7 +894,7 @@ static void survey_after_wait(const NVNsync *s) {
         survey_wait_debug(s);
         uintptr_t at = g_game_sys ? *(const uintptr_t *)(uintptr_t)(g_game_sys + runtime_survey_sync[0]) : 0;
         if (at && runtime_survey_sync[1] >= 0) at = *(const uintptr_t *)(at + runtime_survey_sync[1]);
-#ifdef GAME_TOTK2
+#if defined(GAME_TOTK2) || defined(GAME_BOTW190)
         if (!at) at = runtime_survey_sync_address();
 #endif
         if (at && (uintptr_t)s == at) runtime_survey_tick(__atomic_load_n(&g_frame, __ATOMIC_RELAXED));

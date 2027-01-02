@@ -12,9 +12,9 @@ void runtime_survey_cancel_user(void);
 /* VR first person (zeldaVR): the player's position field for the camera hook; 0 until the player is in the scene. */
 void runtime_player_init(Module *main_module);
 uintptr_t runtime_player_pos_address(void);
-/* Set by the 1.4.3 / NS2 patches in survey sessions: the benchmark camera block (world_survey.c). */
+/* Set by the 1.4.3 / NS2 / BotW 1.9.0 patches in survey sessions: the benchmark camera block (world_survey.c). */
 extern uint8_t *runtime_bench_cam;
-#ifdef GAME_TOTK2
+#if defined(GAME_TOTK2) || defined(GAME_BOTW190)
 /* Static fallback for the frame-end NVNsync* via GraphicsNvn::sInstance (world_survey.c, hle_nvn.c). */
 uintptr_t runtime_survey_sync_address(void);
 #endif
