@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime.h"
+#include <TargetConditionals.h>
 #include <stdatomic.h>
 
 /* Test-profile-only control, executed on the game's frame-end thread after its GPU fence. */
@@ -14,7 +15,7 @@ void runtime_player_init(Module *main_module);
 uintptr_t runtime_player_pos_address(void);
 /* Set by the 1.4.3 / NS2 patches in survey sessions: the benchmark camera block (world_survey.c). */
 extern uint8_t *runtime_bench_cam;
-#ifdef GAME_TOTK2
-/* Static fallback for the frame-end NVNsync* via GraphicsNvn::sInstance (world_survey.c, hle_nvn.c). */
+#if defined(GAME_TOTK2) || (defined(GAME_BOTW2) && !TARGET_OS_IPHONE)
+/* Static fallback for the frame-end NVNsync* (world_survey.c, hle_nvn.c). */
 uintptr_t runtime_survey_sync_address(void);
 #endif

@@ -54,7 +54,8 @@ class Bw2Patches(unittest.TestCase):
     def run_mode(self, *arguments, cwd=None, **env):
         environment = {k: v for k, v in os.environ.items()
                        if k not in SWITCHES and k not in ('TOTK_REALTIME', 'TOTK_FOV_SCALE', 'TEST_FOV_FILE',
-                                                          'TOTK_SHADOW_RES', 'TEST_SHADOW_FILE', 'TOTK_MOVIE_30')}
+                                                          'TOTK_SHADOW_RES', 'TEST_SHADOW_FILE', 'TOTK_MOVIE_30',
+                                                          'TOTK_SURVEY', 'TOTK_EXPORT_IOS')}
         environment['TOTK_MOUSE_DIRECT'] = '0'   # non-mouse patch fixture; mouse camera is tested in test_bw2_mouse_camera.py
         environment['TOTK_PICKED'] = '0'   # non-picked patch fixture; picked object is tested in test_bw2_picked.py
         environment['TOTK_FONT_RES'] = '0'       # non-font/capture fixture; tested in test_bw2_font_capture.py
@@ -167,6 +168,22 @@ class Bw2Patches(unittest.TestCase):
                 result = self.run_mode('tail-in-use', str(at))
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
                 self.assertIn('veneer space in use', result.stdout)
+
+    def test_bench_cam(self):
+        """TOTK_SURVEY=1 installs the LookAt+FOV override at main+0xdb5774 (slot 1536..1656); off and export-ios leave it untouched."""
+        res = self.run_mode('bench-cam', TOTK_SURVEY='1')
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn('0 failures; bench-cam', res.stdout)
+        self.assertIn('Breath of the Wild NS2 benchmark camera: look-at and FOV override at main+0xdb5774', res.stderr)
+        exported = self.run_mode('patch', TOTK_SURVEY='1', TOTK_EXPORT_IOS='1')
+        self.assertEqual(exported.returncode, 0, exported.stdout + exported.stderr)
+        self.assertNotIn('benchmark camera', exported.stderr)
+        bad = self.run_mode('mismatch', 'db5774', TOTK_SURVEY='1')
+        self.assertEqual(bad.returncode, 3, bad.stdout + bad.stderr)
+        self.assertIn('benchmark camera code differs', bad.stdout)
+        occupied = self.run_mode('tail-in-use', '1540', TOTK_SURVEY='1')
+        self.assertEqual(occupied.returncode, 3, occupied.stdout + occupied.stderr)
+        self.assertIn('benchmark camera veneer space in use', occupied.stdout)
 
 
 if __name__ == '__main__':

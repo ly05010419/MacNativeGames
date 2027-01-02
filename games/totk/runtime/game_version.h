@@ -133,6 +133,29 @@
 #define GAME_ADDR_0xe995c4 0xffffffffu
 #define GAME_ADDR_0x2aa4fa0 0xffffffffu
 #define GAME_ADDR_0x453f648 0xffffffffu
+/* Survey (world_survey.c): PlayerInfo::sInstance main+0x1efd308 -> +0x60 live Player* (vtable main+0x1d90698),
+   Actor::mMtx (3x4 row-major float) at +0x398 (translation at +0x3a4/+0x3b4/+0x3c4) and Player::mPos (float[3]) at
+   +0x1788, Player::setMtx main+0x970a54 (vtable +0x2a8, calls Actor::setMtx main+0x13e2e64 + updates mPos/Havok).
+   Frame-end NVNsync*: RootTask main+0x1f25f40 (vtable main+0x1dd8a78) -> +0xb0 TaskMgr* (vtable main+0x1dc1af8) ->
+   +0x48 GameFrameworkNvn* (vtable main+0x1ddf200) -> +0x1d0 NVNsync* (waited every frame at main+0xb4d1dc..0xb4d1f0).
+   Time-of-day: WorldMgr::sInstance main+0x1f52f20 (vtable main+0x1e2e8c0) -> +0x5c8 sub-managers[0] TimeMgr*
+   (vtable main+0x1e2de78) -> +0xb8 mTime / +0xc0 mNextTime (degrees 0..360, 15 deg/hour, +0.25 deg/real-sec). */
+#define BOTW2_PLAYER_MTX 0x398
+#define BOTW2_PLAYER_POS 0x1788
+#define BOTW2_PLAYER_SET_MTX 0x970a54
+#define BOTW2_ROOT_TASK_SLOT 0x1f25f40
+#define BOTW2_ROOT_TASK_VTABLE 0x1dd8a78
+#define BOTW2_TASK_MGR_OFF 0xb0
+#define BOTW2_TASK_MGR_VTABLE 0x1dc1af8
+#define BOTW2_FRAMEWORK_OFF 0x48
+#define BOTW2_FRAMEWORK_VTABLE 0x1ddf200
+#define BOTW2_FRAMEWORK_SYNC_OFF 0x1d0
+#define BOTW2_WORLD_MGR_SLOT 0x1f52f20
+#define BOTW2_WORLD_MGR_VTABLE 0x1e2e8c0
+#define BOTW2_WORLD_MGR_MANAGERS_OFF 0x5c8
+#define BOTW2_TIME_MGR_VTABLE 0x1e2de78
+#define BOTW2_TIME_MGR_TIME_OFF 0xb8
+#define BOTW2_TIME_MGR_NEXT_TIME_OFF 0xc0
 #elif defined(GAME_SPLR)
 /* Splatoon Raiders (0400380020056000), update v65536 (SDK 21.4.4 for the Switch 2, NVN2 231.39; modules main, subsdk0, sdk):
    uses the GAME_NS2 host like Donkey Kong Bananza. */

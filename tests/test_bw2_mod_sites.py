@@ -229,7 +229,7 @@ class Bw2RuntimeSitesTable(unittest.TestCase):
                        0xdb6df0, 0xdb6e20, 0xf36900, 0xf38f4c, 0xf3da48, 0xf59070,
                        0x1125f68, 0x13cc988, 0x1400fa8, 0x16606d0,
                        0xf26600, 0xdb6de8, 0xfbfb6c, 0x1450f24, 0xfc3124, 0xfc4160, 0x1421464, 0x13cc998, 0x9ff660, 0x88a350,
-                       0x7c03c0, 0xf3c7a4, 0x13ce22c, 0x13cfa50):
+                       0x7c03c0, 0xf3c7a4, 0x13ce22c, 0x13cfa50, 0xdb5774):
             self.assertTrue(patch_sites.overlaps([(offset, 4)], reserved), hex(offset))
 
     @unittest.skipUnless(sys.platform == 'darwin', 'compiles game_patches_ns2.c on macOS')
@@ -256,6 +256,7 @@ class Bw2RuntimeSitesTable(unittest.TestCase):
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             clean_env = {k: v for k, v in os.environ.items() if not k.startswith('TOTK_')}
             clean_env['TOTK_SHADOW_RES'] = '2048'   # off by default: its words are checked only when it is on
+            clean_env['TOTK_SURVEY'] = '1'          # off by default: bench-cam words are checked only when survey is on
             for label, five_k in (('4k', False), ('5k', True)):
                 with self.subTest(label):
                     run_dir = root / label
