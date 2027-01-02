@@ -65,7 +65,8 @@ int main(void) {
     check(BOTW2_PLAYER_MTX == 0x398 && BOTW2_PLAYER_POS == 0x1788, "BW2 player mtx/pos offsets");
     check(BOTW2_PLAYER_SET_MTX == 0x970a54, "BW2 Player::setMtx == 0x970a54");
     check(BOTW2_ROOT_TASK_SLOT == 0x1f25f40 && BOTW2_FRAMEWORK_SYNC_OFF == 0x1d0, "BW2 sync chain offsets");
-    check(BOTW2_WORLD_MGR_SLOT == 0x1f52f20 && BOTW2_TIME_MGR_TIME_OFF == 0xb8 && BOTW2_TIME_MGR_NEXT_TIME_OFF == 0xc0,
+    check(BOTW2_WORLD_MGR_SLOT == 0x1f52f20 && BOTW2_WORLD_MGR_VTABLE == 0x1e2e950 &&
+          BOTW2_TIME_MGR_TIME_OFF == 0xb8 && BOTW2_TIME_MGR_NEXT_TIME_OFF == 0xc0,
           "BW2 TimeMgr offsets");
     check(runtime_survey_sync[0] == 0 && runtime_survey_sync[1] == -1, "BW2 runtime_survey_sync == {0, -1}");
 

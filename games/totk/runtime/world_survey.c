@@ -469,7 +469,7 @@ uintptr_t runtime_survey_sync_address(void) {
     if (fw_vt != survey_main + BOTW2_FRAMEWORK_VTABLE) return 0;
     return read_ptr(fw + BOTW2_FRAMEWORK_SYNC_OFF);
 }
-/* TimeMgr*: WorldMgr::sInstance (main+0x1f52f20, vtable main+0x1e2e8c0) -> +0x5c8 sub-managers[0] (vtable main+0x1e2de78).
+/* TimeMgr*: WorldMgr::sInstance (main+0x1f52f20, vtable main+0x1e2e950) -> +0x5c8 sub-managers[0] (vtable main+0x1e2de78).
    TimeMgr::mTime (+0xb8) is in degrees 0..360 (15 deg/hour, +0.25 deg/real-sec). Writing mNextTime (+0xc0 >= 0) lets
    TimeMgr::calc (main+0x12d22a8) apply the new time, notify WeatherMgr, and sync back to GameDataMgr on the next frame. */
 static uintptr_t bw2_time_mgr(void) {
